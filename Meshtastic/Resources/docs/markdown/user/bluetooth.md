@@ -40,7 +40,7 @@ You can connect up to four radios at once, over Bluetooth, TCP, or serial in any
 Each window works with one radio, as if it were its own copy of the app. That radio is the one at the top of the window's Connect tab, the one whose settings you see and change, and the one its messages go through. A channel your radios share shows the same history in every window; direct messages belong to the radio that sent or received them. With **Share Location** on, every connected radio gets your phone's position, and each radio with MQTT **Proxy to Client** on gets its own MQTT connection (see [MQTT](mqtt.md)).
 
 - **iPhone and iPad:** the window shows one radio at a time. The other connected radios keep receiving in the background and are listed under **Also Connected**, with their battery, Bluetooth signal and unread direct messages. In a conversation on a channel several of your radios share, **Via** sends through another of them (see [Messages](messages.md)).
-- **Mac:** each radio has its own window, so your radios can sit side by side. Closing a radio's window only hides it: the radio stays connected, and the **Radios** menu or the Connect window opens it again.
+- **Mac:** each radio has its own window, so your radios can sit side by side. Closing a radio's window only hides it: the radio stays connected, and the **Window** menu, the **Radios** menu or the Connect window brings it back. With every window closed, clicking Meshtastic in the Dock opens the radio window you closed last.
 
 ![A radio listed under Also Connected](../assets/screenshots/additionalRadioRow_connected.png)
 
@@ -52,7 +52,7 @@ While a radio is connected, the Connect tab lists nearby radios and your saved m
 
 ### Showing Another Radio
 
-On iPhone and iPad, the window switches between your connected radios. Switching never disconnects anything.
+On iPhone and iPad, the window switches between your connected radios. Switching never disconnects anything. When you open the app, the window goes back to the radio it showed last as soon as that radio connects; until then it shows the first radio to connect, unless you pick one yourself.
 
 > **Tip — Show another radio**
 > In **Also Connected**, tap the **⋯** button next to a radio and choose **Show This Radio**. The window switches to it, and the radio it showed before moves to **Also Connected**. Both keep receiving.
@@ -68,11 +68,11 @@ With more than one radio connected, the passphrase sheet and the update screen s
 
 ### Reconnecting
 
-A radio you've connected is remembered. If it drops out of range or restarts, the app keeps trying to reconnect it, and its window keeps showing it meanwhile. When you open the app and your usual radio connects, the other remembered radios are connected again too. A network radio that isn't found right then is connected when the app next sees it. Choosing **Disconnect** on a radio stops this until you connect it again yourself.
+A radio you've connected is remembered. If it drops out of range or restarts, the app reconnects it as soon as it sees it again, and its window keeps showing it meanwhile. When you open the app, each remembered radio is connected as soon as the app sees it. Choosing **Disconnect** on a radio stops this until you connect it again yourself.
 
 If iOS closes the app in the background while Bluetooth radios are connected, it relaunches the app when one of them has something to send. The app reconnects your radios, and the window keeps the radio it was showing. A radio the app doesn't bring back within a few minutes is let go, so it's free for another connection.
 
-If your usual radio isn't around when you open the app, a remembered radio that's in range is connected after about 30 seconds, and your usual radio joins when it appears.
+If your usual radio isn't around when you open the app, the others don't wait for it, and it joins them when it appears.
 
 ### Disconnecting a Radio
 

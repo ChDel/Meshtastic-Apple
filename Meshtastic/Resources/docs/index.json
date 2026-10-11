@@ -14,29 +14,29 @@
             "connect",
             "messages",
             "bluetooth",
-            "settings",
             "shows",
-            "another",
+            "settings",
             "them",
+            "another",
             "own",
-            "isn",
+            "open",
             "device",
             "reset",
-            "other",
-            "open",
             "only",
             "mac",
+            "isn",
             "disconnect",
             "tap",
+            "other",
             "off",
+            "each",
             "data",
             "also",
+            "until",
             "tab",
-            "once",
-            "from",
-            "each"
+            "once"
         ],
-        "charCount": 11907
+        "charCount": 12062
     },
     {
         "id": "carplay",
@@ -372,6 +372,7 @@
             "firmware",
             "messages",
             "shown",
+            "hardware",
             "direct",
             "remove",
             "list",
@@ -384,10 +385,9 @@
             "settings",
             "section",
             "map",
-            "lora",
-            "link"
+            "lora"
         ],
-        "charCount": 15894
+        "charCount": 16000
     },
     {
         "id": "settings",

@@ -184,7 +184,7 @@ struct MeshBeaconConfig: View {
 				broadcastSection
 			}
 		}
-		.scrollDismissesKeyboard(.interactively)
+		.dismissesKeyboardOnScroll(.interactively)
 		.disabled(!accessoryManager.isConnected(windowRadio) || node?.meshBeaconConfig == nil)
 		.safeAreaInset(edge: .bottom, alignment: .center) {
 			SaveConfigButton(node: node, hasChanges: $hasChanges) {
