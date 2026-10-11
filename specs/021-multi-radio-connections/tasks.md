@@ -495,10 +495,9 @@ BLE radios advertise at their own pace, so nobody expects them to connect in a s
 ## Splitting into pull requests (D-20, owner, 2026-10-11)
 
 - [X] T439 Merge `main` up to `5e382d0a` (visionOS build #2591 and #2593, maker hardware #2574, message lists kept on the selected conversation #2590). `MeshBeaconConfig` takes `main`'s keyboard modifier with the branch's per-window check; the bundled docs index is rebuilt from the merged sources. The merged branch builds for visionOS too (`476a6e70`).
-- [ ] T440 PR 0: the add-contact snapshot tests on the shared test container (`7da17e89`), on its own from `main`.
-- [ ] T441 PR 1: the per-radio data model (every schema change, the writers, the backfill) from `main`, with `main`'s single-radio code otherwise unchanged.
-- [ ] T442 PR 2: keeping every radio's data when switching: no clear and restore, the backup merge (D-09), resets and removal per radio (D-18), the node list still the connected radio's. Once PR 1 has merged.
-- [ ] T443 PR 3: whatever of backups PR 2 sheds, if any.
+- [-] T440 PR 0 (the snapshot-test fix on its own): dropped by the owner, not part of this work.
+- [ ] T441 The database and backups pull request (`feature/per-radio-data-model`, from `main`): every schema change, the writers, the backfill, the backup importer, index and merge, and the per-radio data operations. One radio works exactly as on `main`, switching, backups, restore and resets included; the parts that would change that are only switched on by the later layers.
+- [ ] T442 The later layers, one at a time, once the one before has merged.
 
 ## Phase 10: Hardening
 
