@@ -492,6 +492,14 @@ BLE radios advertise at their own pace, so nobody expects them to connect in a s
 - [X] T437 (V50-3) "%@ (Not Connected)" and "Remove %@…", looked up with `.localized` in the Mac menus, are in the string catalog (manual), as "Disconnect %@" is.
 - [X] T438 (V51-1) The window opener observes `TAKServerManager` as the Choose Radios gate does, so turning TAK on with several radios known opens the Connect window for the choice at once, not at the manager's next change. Needs the check on the Mac (T436's).
 
+## Splitting into pull requests (D-20, owner, 2026-10-11)
+
+- [X] T439 Merge `main` up to `5e382d0a` (visionOS build #2591 and #2593, maker hardware #2574, message lists kept on the selected conversation #2590). `MeshBeaconConfig` takes `main`'s keyboard modifier with the branch's per-window check; the bundled docs index is rebuilt from the merged sources. The merged branch builds for visionOS too (`476a6e70`).
+- [ ] T440 PR 0: the add-contact snapshot tests on the shared test container (`7da17e89`), on its own from `main`.
+- [ ] T441 PR 1: the per-radio data model (every schema change, the writers, the backfill) from `main`, with `main`'s single-radio code otherwise unchanged.
+- [ ] T442 PR 2: keeping every radio's data when switching: no clear and restore, the backup merge (D-09), resets and removal per radio (D-18), the node list still the connected radio's. Once PR 1 has merged.
+- [ ] T443 PR 3: whatever of backups PR 2 sheds, if any.
+
 ## Phase 10: Hardening
 
 - [ ] T130 Four BLE radios for 24 hours (device checklist in `HANDOFF.md`).
