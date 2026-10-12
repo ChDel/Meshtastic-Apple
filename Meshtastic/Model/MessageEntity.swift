@@ -87,19 +87,23 @@ final class MessageEntity {
 }
 
 extension MessageEntity {
-	/// Drops later occurrences of a repeated `messageId`, preserving order.
+	/// The row's identity in a message list: its `messageKey` (sender and packet id), or, for a row
+	/// the backfill hasn't keyed yet, the same key worked out from the row. Two senders' messages
+	/// that share a packet id are two rows; a sent message and its mesh echo are one (review V55-1).
+	var listID: String {
+		messageKey ?? Self.key(fromNum: fromNum ?? fromUser?.num ?? 0, messageId: messageId)
+	}
+
+	/// Drops later occurrences of a repeated `listID`, preserving order.
 	///
-	/// Uniqueness (`messageKey`) is enforced per save:
-	/// a sent message (main context) and its mesh echo (ingest actor) can coexist
-	/// briefly before the constraint merges them. Two senders can also pick the same
-	/// packet id now that `messageId` itself isn't unique (rare: 32-bit random ids).
-	/// The message lists key their
-	/// `ForEach` on `messageId`, and handing SwiftUI duplicate ids corrupts the
-	/// List's collection-view batch update, which crashes. First occurrence wins —
-	/// in the lists' chronological order that is the row the user already sees.
-	static func deduplicatedByMessageId(_ messages: [MessageEntity]) -> [MessageEntity] {
-		var seen = Set<Int64>()
+	/// Uniqueness (`messageKey`) is enforced per save: a sent message (main context) and its mesh
+	/// echo (ingest actor) can coexist briefly before the constraint merges them. The message lists
+	/// key their `ForEach` on `listID`, and handing SwiftUI duplicate ids corrupts the List's
+	/// collection-view batch update, which crashes. First occurrence wins: in the lists'
+	/// chronological order that's the row the user already sees.
+	static func deduplicatedByListID(_ messages: [MessageEntity]) -> [MessageEntity] {
+		var seen = Set<String>()
 		seen.reserveCapacity(messages.count)
-		return messages.filter { seen.insert($0.messageId).inserted }
+		return messages.filter { seen.insert($0.listID).inserted }
 	}
 }

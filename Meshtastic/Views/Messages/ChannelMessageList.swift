@@ -40,7 +40,7 @@ struct ChannelMessageList: View {
 	@State private var searchMatches: [MessageSearchMatch] = []
 	@State private var currentMatchIndex = -1
 	@State private var searchActor: MessageSearchActor?
-	@State private var previousByID: [Int64: MessageEntity] = [:]
+	@State private var previousByID: [String: MessageEntity] = [:]
 	@State private var repliesByID: [Int64: MessageEntity] = [:]
 	@State private var tapbacksByReplyID: [Int64: [MessageEntity]] = [:]
 	@State private var hasEarlierMessages = false
@@ -100,12 +100,11 @@ struct ChannelMessageList: View {
 			let fetchedMessages = try fetchMessages(limit: messageLimit + 1)
 			hasEarlierMessages = fetchedMessages.count > messageLimit
 
-			// The ForEach below keys on messageId. The store can transiently hold two
-			// rows with the same messageId (a sent message and its mesh echo, racing
-			// across contexts before the unique constraint merges them) — duplicate
-			// ForEach ids corrupt the List's collection-view diff and crash. Keep the
-			// first occurrence; the merge collapses the rows moments later.
-			let visibleMessages = MessageEntity.deduplicatedByMessageId(
+			// The ForEach below keys on `listID` (sender and packet id). A sent message and its
+			// mesh echo can briefly be two rows, racing across contexts before the unique
+			// constraint merges them, and duplicate ForEach ids corrupt the List's diff and crash.
+			// Keep the first occurrence.
+			let visibleMessages = MessageEntity.deduplicatedByListID(
 				Array(fetchedMessages.prefix(messageLimit).reversed())
 			)
 			let previousMessage = hasEarlierMessages ? fetchedMessages[messageLimit] : nil
@@ -139,12 +138,12 @@ struct ChannelMessageList: View {
 
 
 
-	private func buildPreviousByID(for visibleMessages: [MessageEntity], previousMessage: MessageEntity?) -> [Int64: MessageEntity] {
-		var result: [Int64: MessageEntity] = [:]
+	private func buildPreviousByID(for visibleMessages: [MessageEntity], previousMessage: MessageEntity?) -> [String: MessageEntity] {
+		var result: [String: MessageEntity] = [:]
 		var previous = previousMessage
 		for message in visibleMessages {
 			if let previous {
-				result[message.messageId] = previous
+				result[message.listID] = previous
 			}
 			previous = message
 		}
@@ -152,7 +151,9 @@ struct ChannelMessageList: View {
 	}
 
 	private func fetchReplies(for visibleMessages: [MessageEntity]) throws -> [Int64: MessageEntity] {
-		var result = Dictionary(uniqueKeysWithValues: visibleMessages.map { ($0.messageId, $0) })
+		// A reply names its target by packet id alone (the protocol carries no sender), so with two
+		// messages sharing an id it attaches to the first, as on `main`.
+		var result = Dictionary(visibleMessages.map { ($0.messageId, $0) }, uniquingKeysWith: { first, _ in first })
 		let missingReplyIDs = Array(Set(visibleMessages.map(\.replyID).filter { $0 > 0 && result[$0] == nil }))
 		guard !missingReplyIDs.isEmpty else {
 			return result
@@ -237,7 +238,7 @@ struct ChannelMessageList: View {
 						.buttonStyle(.borderless)
 						.padding(.vertical, 8)
 					}
-					ForEach(messages, id: \.messageId) { message in
+					ForEach(messages, id: \.listID) { message in
 						if message.isSystemEvent {
 							ChannelChangeRow(message: message)
 						} else {
@@ -245,7 +246,7 @@ struct ChannelMessageList: View {
 							  message: message,
 							  replyMessage: repliesByID[message.replyID],
 							  tapbacks: tapbacksByReplyID[message.messageId] ?? [],
-							  previousMessage: previousByID[message.messageId],
+							  previousMessage: previousByID[message.listID],
 							  preferredPeripheralNum: preferredPeripheralNum,
 							  channel: channel,
 							  replyMessageId: $replyMessageId,
