@@ -343,7 +343,10 @@ pull requests, one layer each.
   layer lists as changing.
 - A layer is cut by bringing the final state of its files across from `feature/multi-radio` and
   removing the code paths that need several radios, as a fresh, short series of commits.
-- After each merge, `main` is merged into `feature/multi-radio`, so it shrinks by what landed.
+- After each merge, `main` is merged into `feature/multi-radio`, so it shrinks by what landed. A
+  layer is re-cut, so that merge conflicts in every file it touched: changes made in a layer's review
+  are made on `feature/multi-radio` too, and the merge back is checked file by file (V55).
+- A layer is cut by removing the code paths of the layers still to come.
 
 ### Checks for every pull request
 - The full suite, with `main`'s own tests passing unchanged. A `main` test that has to change means
@@ -352,7 +355,8 @@ pull requests, one layer each.
 - Builds for iOS, Mac Catalyst and visionOS.
 - SwiftLint with no new warnings, and the XcodeGen check.
 - The single-radio items of the device checklist, on the side-by-side build with a copy of the App
-  Store app's data.
+  Store app's data. From layer 2 on, also the multi-radio items for what the layer turns on, and its
+  in-between state (for example the Mac before layer 3).
 - Docs: the in-app user and developer docs the change touches, and this folder.
 
 Nothing is cut until another agent has reviewed this plan and greenlit it (owner, 2026-10-11).
@@ -373,20 +377,43 @@ Contents:
 - Writers: ingest fills the new columns for the connected radio: an observation per node, a
   reception per packet, message and channel keys, packet ids. Duplicates are removed by
   `messageKey`, and there's one notification per `messageKey`.
+- The message lists key their rows by sender and packet id (`MessageEntity.listID`, T450), so two
+  senders' messages that share a packet id both show. A reply or tapback names its target by
+  packet id alone (the protocol carries no sender), so it attaches to the first of them, as on
+  `main`; the description says so.
 - Channel identity: `ChannelIdentity`, and `LoRaChannelCalculator` for the network part of the key.
 - The backfill (`MultiRadioBackfill`) for rows stored before: at launch, in the background pass,
   and after `main`'s restore on a switch. Errors are caught and logged. It's tried on copies of real
   stores before the pull request opens: a predicate SQLite can't run traps rather than throws (T379).
 - Backups: the importer and copy helpers carry the new entities and fields (T028), and
   `NodeRenumber` moves the new node-number columns.
-- The channel-change note (T377–T383, owner's call 2026-10-11): a channel's change leaves a note in
-  its conversation. If showing it needs the keyed channel query, that query comes too (to confirm
-  when cutting).
-- Fields that ship with nothing writing them yet, which the description lists: `MyInfoEntity`'s
-  `lastConnected`, `autoConnect` and `transport`, written by layer 2's remembered radios.
+- The channel-change note (T377–T382, owner's call 2026-10-11): a channel's change leaves a note in
+  its conversation. It doesn't need the keyed query: with one radio the channel list's query is
+  `main`'s, by slot, and draws the note with `ChannelChangeRow` (V55-4). What comes with it:
+  - the channel list's preview skipping it, and Siri's message search skipping it;
+  - the backup copy carrying it, and the backfill removing notes recorded twice;
+  - Local Mesh Discovery pausing the recording while it steps through presets;
+  - the reads of saved channel keys (T382, `storedChannelKeys`, `updateSavedChannelKeys`), which
+    matter with one radio too: the staged channel refresh at reconnect wrote back a stale key.
+- The settings forms and discovery reading the saved LoRa settings (T383) may fix `main` bugs. That
+  needs a device check on `main` first (T451): if it reproduces there, it's a pull request of its
+  own alongside layer 1; if not, it goes in layer 1.
+- The config completion saves the download's records before the channel commit, which computes the
+  keys from the saved LoRa settings. That order joins layer 1 (keys) and T445 (deferred saves):
+  whichever merges second adds it, with a test that the keys see the new LoRa settings after a
+  download (V55-7).
+- What ships with nothing reading or writing it yet, which the description lists:
+  - `MyInfoEntity`'s `lastConnected`, `autoConnect` and `transport`, written by layer 2's
+    remembered radios;
+  - reception rows, observations, and `packetId` on positions and telemetry: written for the
+    connected radio, read only from layer 2 (Heard By, the node list per radio, de-duplication
+    across radios). Their cost is measured on a large store (`PerformanceSeedData`) before the pull
+    request opens; if it shows, these writes wait for layer 2 at no loss: the backfill seeds
+    observations from the nodes, and receptions only last 30 days (V55-6).
 
 What users see with one radio: as on `main`, apart from two things. Messages from two senders that
-share a packet id stay separate. A channel change leaves a note in the conversation.
+share a packet id stay separate, in the store and in the conversation. A channel change leaves a
+note in the conversation.
 
 Not in it: switching without the clear and restore, the backup merge (D-09), per-radio resets and
 removal (D-18), the per-radio message queries, Heard By. Those come with layer 2, which turns them
@@ -397,7 +424,9 @@ Estimated size: about 35 files, 2,500 lines of app code and 2,000 of tests.
 ### Opened alongside layer 1 (independent of it; the owner's yes, 2026-10-11)
 - `refactor/radio-session` (T443): the connected radio becomes a `RadioSession`. Each event is
   tagged with the connection it came from, and version checks read that radio's firmware. No
-  behaviour change. About 12 files, 350 lines.
+  behaviour change. About 12 files, 350 lines. The description says what it's for (the layers that
+  give each radio its session), and if dropping a previous connection's late events changes what
+  `main` does today, it says that's a fix.
 - `perf/discovery-rssi` (T444): a nearby radio's signal strength in the Connect list updates at
   most every 2 s, rather than on every advertisement (T408, T413). About 4 files, 130 lines.
 - `perf/config-download-saves` (T445): a connect's config download saves at its end rather than
@@ -411,16 +440,20 @@ Estimated size: about 35 files, 2,500 lines of app code and 2,000 of tests.
   eviction spare the user's radios (T424–T426).
 - The Connect screen's Add a Radio, Via, Heard By, notifications per radio. On iPhone and iPad, one
   window that switches radios and follows the radio used last. The scanning rule (T412–T418).
+- The services per radio, which were layer 3 (V55-2): MQTT per radio, the phone's position to every
+  radio, and the radio chosen for TAK, CarPlay & Siri and the Watch (the Choose Radios sheet, W-15).
+  Without them a second radio wouldn't get the phone's position or MQTT as `main`'s radio does, and
+  with two radios known CarPlay, Siri, TAK and the Watch would have no radio.
+- The Mac uses the iPhone and iPad one-window model until layer 3 (`RadioWindows.areEnabled` off
+  until then, V55-3). That model has never run on the Mac on the branch, so it gets its own pass on
+  the Mac.
 - What users see: several radios connected at once, and switching keeps every radio's data. From
   here the node list shows every radio's nodes, with Heard By. One radio: as on `main`.
-- Likely too big for one sitting: it gets split when it's cut, for example the shared store and
-  switching first, then several connections.
+- Likely too big for one sitting. V55 suggests cutting the shared store first, then the
+  connections; but the shared store on its own changes switching with one radio, which the owner
+  wants as on `main` until the multi-radio layer. Open for the owner: where layer 2 splits.
 
-### Layer 3: services per radio (T448)
-MQTT per radio, the phone's position to every radio, and the radio chosen for TAK, CarPlay & Siri
-and the Watch (the Choose Radios sheet, W-15).
-
-### Layer 4: the Mac's windows (T449)
+### Layer 3: the Mac's windows (T449)
 One window per radio (D-19), the Connect window (T409, T411), hidden windows in the Window menu
 (T433), the Dock opening a radio's window (W-16, T434), and the window rules for removals and
 choices (T435–T438).
