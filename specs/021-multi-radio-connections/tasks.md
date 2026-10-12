@@ -496,7 +496,7 @@ BLE radios advertise at their own pace, so nobody expects them to connect in a s
 
 Each layer is a pull request from the latest `main`, checked as plan.md › Delivery in layers says.
 
-Next: review V55 greenlit layer 1 and the three alongside it, once T450 was in and the plan took in V55-4 to V55-6 (both done). T446, then T441 and T443–T445 together. Open for the owner: where layer 2 splits (after layer 1 has merged).
+Next: review V55 greenlit layer 1 and the three alongside it, once T450 was in and the plan took in V55-4 to V55-6 (both done). T446, then T441 and T443–T445 together. Layer 2 splits in two (owner, D-21): 2a one database with switching as on `main`, 2b several radios at once.
 
 - [X] T439 Merge `main` up to `5e382d0a` (visionOS build #2591 and #2593, maker hardware #2574, message lists kept on the selected conversation #2590). `MeshBeaconConfig` takes `main`'s keyboard modifier with the branch's per-window check; the bundled docs index is rebuilt from the merged sources. The merged branch builds for visionOS too (`476a6e70`).
 - [-] T440 A pull request for the snapshot-test fix on its own: dropped by the owner, not part of this work.
@@ -508,9 +508,11 @@ Next: review V55 greenlit layer 1 and the three alongside it, once T450 was in a
 - [ ] T443 `refactor/radio-session`, alongside T441 (owner's yes, 2026-10-11): the connected radio as a `RadioSession`, events tagged with their connection, version checks per session. No behaviour change; the description says what it's for, and calls dropping a previous connection's late events a fix if `main` handles them today.
 - [ ] T444 `perf/discovery-rssi`, alongside T441 (owner's yes, 2026-10-11): T408 and T413 for `main`.
 - [ ] T445 `perf/config-download-saves`, alongside T441 (owner's yes, 2026-10-11): T410 and T415 for one radio. Whichever of T445 and T441 merges second adds the save before the channel commit, with a test (V55-7).
-- [ ] T447 Layer 2, several radios at once, after T441 and T443 have merged: sessions per radio, reconnects as `main`'s, the shared store (no clear and restore, the backup merge D-09, per-radio resets D-18, the per-radio queries), Add a Radio, Via, Heard By, notifications per radio, the iPhone window following the radio used last, the scanning rule, and the services per radio (MQTT, the phone's position, the Choose Radios sheet; V55-2). The Mac uses the one-window model until T449 (V55-3). Where it splits is open for the owner.
+- [ ] T452 (D-21) Layer 1's schema records which radios received each row stored once for several radios (positions, telemetry, waypoints and the like, channel messages), so a screen can show the connected radio's own. The field and the entity list are settled from the writers before the cut; the branch's writers, merge and backfill fill it.
+- [ ] T447 Layer 2a, one database with switching as on `main`, after T441 and T443 have merged: no backup, clear and restore on a switch; every screen shows the connected radio's data only (D-21); the backup merge (D-09) and per-radio resets (D-18).
+- [ ] T453 Layer 2b, several radios at once, after T447: sessions per radio, reconnects as `main`'s, every radio's data shown together (Heard By, shared timelines, Via), Add a Radio, notifications per radio, the iPhone window following the radio used last, the scanning rule, and the services per radio (V55-2). The Mac uses the one-window model until T449 (V55-3).
 - [-] T448 Layer 3, services per radio: merged into T447 (V55-2).
-- [ ] T449 Layer 3 (was 4), the Mac's windows, after T447: D-19, the Connect window, the Window menu, the Dock (W-16), T433–T438; `RadioWindows.areEnabled` back on.
+- [ ] T449 Layer 3 (was 4), the Mac's windows, after T453: D-19, the Connect window, the Window menu, the Dock (W-16), T433–T438; `RadioWindows.areEnabled` back on.
 
 ## Phase 10: Hardening
 

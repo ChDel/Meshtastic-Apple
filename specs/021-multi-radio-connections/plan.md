@@ -373,6 +373,10 @@ Contents:
     `sender:packet`), `systemEvent`, `previousChannelKey`; `messageId` loses `.unique`;
   - `PositionEntity.packetId`, `TelemetryEntity.packetId`;
   - `MyInfoEntity`: `lastConnected`, `autoConnect`, `transport`.
+  - Which radios received each row stored once for several radios (D-21): positions, telemetry,
+    waypoints and the like, and channel messages. Today that link lives only in
+    `PacketReceptionEntity`, which is pruned after 30 days. The field and the exact list of entities
+    are settled at the cut, from the writers (T452).
   - `MyInfoEntity.sortOrder` and `displayColor` are dropped: nothing uses them (T446).
 - Writers: ingest fills the new columns for the connected radio: an observation per node, a
   reception per packet, message and channel keys, packet ids. Duplicates are removed by
@@ -433,26 +437,26 @@ Estimated size: about 35 files, 2,500 lines of app code and 2,000 of tests.
 - `perf/config-download-saves` (T445): a connect's config download saves at its end rather than
   once per record (T410, T415, for one radio). About 5 files, 230 lines.
 
-### Layer 2: several radios at once (T447; after layer 1 and the session refactor)
+### Layer 2a: one database, switching as on `main` (T447; after layer 1 and the session refactor)
+- Switching stops backing up, clearing and restoring: every radio's data stays in the one store.
+- Every screen shows the connected radio's data only (D-21): nodes it has an observation for, with
+  that observation's values; its direct and channel messages; the positions, telemetry and waypoints
+  it received. One radio at a time works exactly as on `main`, switching included.
+- The one-time merge of per-radio backups (D-09), each backup's rows tagged with its radio, and
+  per-radio resets and removal (D-18). Pruning and eviction spare the user's radios (T424–T426).
+- What users see: switching is the same as on `main`, without the copy and clear in between.
+
+### Layer 2b: several radios at once (T453; after layer 2a)
 - A session per radio and the handshake gate. Every radio reconnects as `main`'s does (T419–T432):
   after a drop, at launch, and on a restore.
-- The shared store: switching without the clear and restore, the one-time merge of per-radio
-  backups (D-09), per-radio resets and removal (D-18), the per-radio message queries. Pruning and
-  eviction spare the user's radios (T424–T426).
-- The Connect screen's Add a Radio, Via, Heard By, notifications per radio. On iPhone and iPad, one
-  window that switches radios and follows the radio used last. The scanning rule (T412–T418).
-- The services per radio, which were layer 3 (V55-2): MQTT per radio, the phone's position to every
-  radio, and the radio chosen for TAK, CarPlay & Siri and the Watch (the Choose Radios sheet, W-15).
-  Without them a second radio wouldn't get the phone's position or MQTT as `main`'s radio does, and
-  with two radios known CarPlay, Siri, TAK and the Watch would have no radio.
+- Screens show every radio's data together: one node list with Heard By, shared channel timelines,
+  Via. The Connect screen's Add a Radio, notifications per radio. On iPhone and iPad, one window that
+  switches radios and follows the radio used last. The scanning rule (T412–T418).
+- The services per radio (V55-2): MQTT per radio, the phone's position to every radio, and the radio
+  chosen for TAK, CarPlay & Siri and the Watch (the Choose Radios sheet, W-15).
 - The Mac uses the iPhone and iPad one-window model until layer 3 (`RadioWindows.areEnabled` off
-  until then, V55-3). That model has never run on the Mac on the branch, so it gets its own pass on
-  the Mac.
-- What users see: several radios connected at once, and switching keeps every radio's data. From
-  here the node list shows every radio's nodes, with Heard By. One radio: as on `main`.
-- Likely too big for one sitting. V55 suggests cutting the shared store first, then the
-  connections; but the shared store on its own changes switching with one radio, which the owner
-  wants as on `main` until the multi-radio layer. Open for the owner: where layer 2 splits.
+  until then, V55-3), with its own pass on the Mac.
+- What users see: several radios connected at once. One radio at a time: as on `main` (D-21).
 
 ### Layer 3: the Mac's windows (T449)
 One window per radio (D-19), the Connect window (T409, T411), hidden windows in the Window menu
