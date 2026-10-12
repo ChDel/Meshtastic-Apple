@@ -326,6 +326,103 @@ only one radio known; the services use the only radio.
 - Windows themselves (open, hide, close on disconnect, relaunch) go on the device checklist: the
   Mac build, run by the owner.
 
+## Delivery in layers (D-20, decided 2026-10-11)
+
+`feature/multi-radio` stays the reference for the whole feature. It reaches `main` as a series of
+pull requests, one layer each.
+
+### Rules
+- Each pull request starts from the latest `main`, does one thing, and is described by what the app
+  and the radio do. Its description carries the notes for the admins: what changes with one radio
+  and with several, a table of the entities, fields and keys it adds, how existing data is migrated
+  or backfilled and what happens if that's interrupted, the risks and their tests, and what comes
+  next and why this step is safe on its own.
+- No stacking: a layer that builds on another is opened once that one has merged. Pull requests
+  that don't depend on each other can be open at the same time; whichever merges second is rebased.
+- Every radio behaves as `main`'s one radio, and one radio behaves as on `main`, apart from what a
+  layer lists as changing.
+- A layer is cut by bringing the final state of its files across from `feature/multi-radio` and
+  removing the code paths that need several radios, as a fresh, short series of commits.
+- After each merge, `main` is merged into `feature/multi-radio`, so it shrinks by what landed.
+
+### Checks for every pull request
+- The full suite, with `main`'s own tests passing unchanged. A `main` test that has to change means
+  behaviour changed, and the commit says why.
+- `SchemaHistoryUpgradeTests`.
+- Builds for iOS, Mac Catalyst and visionOS.
+- SwiftLint with no new warnings, and the XcodeGen check.
+- The single-radio items of the device checklist, on the side-by-side build with a copy of the App
+  Store app's data.
+- Docs: the in-app user and developer docs the change touches, and this folder.
+
+### Layer 1: the per-radio data model (`feature/per-radio-data-model`, T441)
+Contents:
+- Schema (V1, additive, D-16), all of the feature's:
+  - `NodeObservationEntity`: each radio's view of a node (hops, SNR/RSSI, last heard, favorite,
+    ignored, key verification, admin session, heard on current LoRa), unique `key` (`radio:node`);
+  - `PacketReceptionEntity`: which radio heard a packet (SNR, RSSI, hops, relay, MQTT), unique `key`
+    (`radio:sender:packet`), pruned at 30 days or 50,000 rows;
+  - `ChannelEntity.channelKey`;
+  - `MessageEntity`: `fromNum`, `toNum`, `localNodeNum`, `channelKey`, `messageKey` (unique,
+    `sender:packet`), `systemEvent`, `previousChannelKey`; `messageId` loses `.unique`;
+  - `PositionEntity.packetId`, `TelemetryEntity.packetId`;
+  - `MyInfoEntity`: `lastConnected`, `autoConnect`, `transport`.
+  - `MyInfoEntity.sortOrder` and `displayColor` are dropped: nothing uses them (T446).
+- Writers: ingest fills the new columns for the connected radio: an observation per node, a
+  reception per packet, message and channel keys, packet ids. Duplicates are removed by
+  `messageKey`, and there's one notification per `messageKey`.
+- Channel identity: `ChannelIdentity`, and `LoRaChannelCalculator` for the network part of the key.
+- The backfill (`MultiRadioBackfill`) for rows stored before: at launch, in the background pass,
+  and after `main`'s restore on a switch. Errors are caught and logged. It's tried on copies of real
+  stores before the pull request opens: a predicate SQLite can't run traps rather than throws (T379).
+- Backups: the importer and copy helpers carry the new entities and fields (T028), and
+  `NodeRenumber` moves the new node-number columns.
+- The channel-change note (T377–T383, owner's call 2026-10-11): a channel's change leaves a note in
+  its conversation. If showing it needs the keyed channel query, that query comes too (to confirm
+  when cutting).
+- Fields that ship with nothing writing them yet, which the description lists: `MyInfoEntity`'s
+  `lastConnected`, `autoConnect` and `transport`, written by layer 2's remembered radios.
+
+What users see with one radio: as on `main`, apart from two things. Messages from two senders that
+share a packet id stay separate. A channel change leaves a note in the conversation.
+
+Not in it: switching without the clear and restore, the backup merge (D-09), per-radio resets and
+removal (D-18), the per-radio message queries, Heard By. Those come with layer 2, which turns them
+on.
+
+Estimated size: about 35 files, 2,500 lines of app code and 2,000 of tests.
+
+### Opened alongside layer 1 (independent of it; each waits for the owner's yes)
+- `refactor/radio-session` (T443): the connected radio becomes a `RadioSession`. Each event is
+  tagged with the connection it came from, and version checks read that radio's firmware. No
+  behaviour change. About 12 files, 350 lines.
+- `perf/discovery-rssi` (T444): a nearby radio's signal strength in the Connect list updates at
+  most every 2 s, rather than on every advertisement (T408, T413). About 4 files, 130 lines.
+- `perf/config-download-saves` (T445): a connect's config download saves at its end rather than
+  once per record (T410, T415, for one radio). About 5 files, 230 lines.
+
+### Layer 2: several radios at once (T447; after layer 1 and the session refactor)
+- A session per radio and the handshake gate. Every radio reconnects as `main`'s does (T419–T432):
+  after a drop, at launch, and on a restore.
+- The shared store: switching without the clear and restore, the one-time merge of per-radio
+  backups (D-09), per-radio resets and removal (D-18), the per-radio message queries. Pruning and
+  eviction spare the user's radios (T424–T426).
+- The Connect screen's Add a Radio, Via, Heard By, notifications per radio. On iPhone and iPad, one
+  window that switches radios and follows the radio used last. The scanning rule (T412–T418).
+- What users see: several radios connected at once, and switching keeps every radio's data. From
+  here the node list shows every radio's nodes, with Heard By. One radio: as on `main`.
+- Likely too big for one sitting: it gets split when it's cut, for example the shared store and
+  switching first, then several connections.
+
+### Layer 3: services per radio (T448)
+MQTT per radio, the phone's position to every radio, and the radio chosen for TAK, CarPlay & Siri
+and the Watch (the Choose Radios sheet, W-15).
+
+### Layer 4: the Mac's windows (T449)
+One window per radio (D-19), the Connect window (T409, T411), hidden windows in the Window menu
+(T433), the Dock opening a radio's window (W-16, T434), and the window rules for removals and
+choices (T435–T438).
+
 ## Testing
 
 - Unit (Swift Testing): session manager lifecycle with mock connections; BLE multi-peripheral

@@ -492,12 +492,21 @@ BLE radios advertise at their own pace, so nobody expects them to connect in a s
 - [X] T437 (V50-3) "%@ (Not Connected)" and "Remove %@…", looked up with `.localized` in the Mac menus, are in the string catalog (manual), as "Disconnect %@" is.
 - [X] T438 (V51-1) The window opener observes `TAKServerManager` as the Choose Radios gate does, so turning TAK on with several radios known opens the Connect window for the choice at once, not at the manager's next change. Needs the check on the Mac (T436's).
 
-## Splitting into pull requests (D-20, owner, 2026-10-11)
+## Delivery in layers (D-20, owner, 2026-10-11; plan.md › Delivery in layers)
+
+Each layer is a pull request from the latest `main`, checked as plan.md › Delivery in layers says.
 
 - [X] T439 Merge `main` up to `5e382d0a` (visionOS build #2591 and #2593, maker hardware #2574, message lists kept on the selected conversation #2590). `MeshBeaconConfig` takes `main`'s keyboard modifier with the branch's per-window check; the bundled docs index is rebuilt from the merged sources. The merged branch builds for visionOS too (`476a6e70`).
-- [-] T440 PR 0 (the snapshot-test fix on its own): dropped by the owner, not part of this work.
-- [ ] T441 The database and backups pull request (`feature/per-radio-data-model`, from `main`): every schema change, the writers, the backfill, the backup importer, index and merge, and the per-radio data operations. One radio works exactly as on `main`, switching, backups, restore and resets included; the parts that would change that are only switched on by the later layers.
-- [ ] T442 The later layers, one at a time, once the one before has merged.
+- [-] T440 A pull request for the snapshot-test fix on its own: dropped by the owner, not part of this work.
+- [ ] T446 Drop `MyInfoEntity.sortOrder` and `displayColor` from the branch: nothing writes or reads them (only the backup copy helper copies them), and layer 1 would make them permanent. Before T441.
+- [-] T442 The later layers: replaced by T447–T449 (review V54-6).
+- [ ] T441 Layer 1, `feature/per-radio-data-model`: every schema change, the writers, the backfill, the backup importer and copy helpers, `NodeRenumber`, channel identity, and the channel-change note (owner's call). One radio as on `main` apart from messages unique by sender and packet id, and the channel-change note. Backfill tried on copies of real stores first.
+- [ ] T443 `refactor/radio-session`, alongside T441 (waits for the owner's yes): the connected radio as a `RadioSession`, events tagged with their connection, version checks per session. No behaviour change.
+- [ ] T444 `perf/discovery-rssi`, alongside T441 (waits for the owner's yes): T408 and T413 for `main`.
+- [ ] T445 `perf/config-download-saves`, alongside T441 (waits for the owner's yes): T410 and T415 for one radio.
+- [ ] T447 Layer 2, several radios at once, after T441 and T443 have merged: sessions per radio, reconnects as `main`'s, the shared store (no clear and restore, the backup merge D-09, per-radio resets D-18, the per-radio queries), Add a Radio, Via, Heard By, notifications per radio, the iPhone window following the radio used last, the scanning rule. Split further when cut.
+- [ ] T448 Layer 3, services per radio, after T447: MQTT per radio, phone position to every radio, the Choose Radios sheet (W-15).
+- [ ] T449 Layer 4, the Mac's windows, after T448: D-19, the Connect window, the Window menu, the Dock (W-16), T433–T438.
 
 ## Phase 10: Hardening
 
