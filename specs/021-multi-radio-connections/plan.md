@@ -395,9 +395,10 @@ Contents:
   - Local Mesh Discovery pausing the recording while it steps through presets;
   - the reads of saved channel keys (T382, `storedChannelKeys`, `updateSavedChannelKeys`), which
     matter with one radio too: the staged channel refresh at reconnect wrote back a stale key.
-- The settings forms and discovery reading the saved LoRa settings (T383) may fix `main` bugs. That
-  needs a device check on `main` first (T451): if it reproduces there, it's a pull request of its
-  own alongside layer 1; if not, it goes in layer 1.
+- The settings forms and discovery reading the saved LoRa settings (T383): in layer 1 (owner's
+  call, 2026-10-11, without the device check on `main`). The description says it may also fix
+  `main`: a LoRa form showing and sending back a preset changed outside Settings, and a discovery
+  scan restoring it.
 - The config completion saves the download's records before the channel commit, which computes the
   keys from the saved LoRa settings. That order joins layer 1 (keys) and T445 (deferred saves):
   whichever merges second adds it, with a test that the keys see the new LoRa settings after a
