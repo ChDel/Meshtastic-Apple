@@ -462,7 +462,8 @@ T383 and `receivedBy`, review V56-3; the count at the cut decides).
   after, with what's connected then.
   - A radio the app is bringing back after a drop still counts: the first radio while it
     reconnects on its own, the others while they wait in their reconnect loops. So only a
-    disconnect, a removal or a switch changes what's shown (review V56-5).
+    disconnect, a removal or a switch changes what's shown (review V56-5). A radio away for good
+    counts until the user disconnects or removes it, as `main` keeps trying (owner, 2026-10-12).
   - None while the store holds one radio, so nothing is filtered, as on `main` (review V56-1).
 - Received by (T452): `receivedBy` on messages, positions, telemetry, PAX (which also gets
   `packetId`), waypoints and trace routes. It lists the radios that received the row
