@@ -280,6 +280,10 @@ actor MeshPackets {
 	/// them: a merged backup's radio doesn't vote on favorite / ignored (T164).
 	var cachedConnectedRadios: Set<Int64> = []
 	var lookupRadiosReadAt = Date.distantPast
+	/// Set once no row waits for the radios that received it (`tagRowsBeforeShowing`): every
+	/// writer tags its rows, so only rows from before the field are untagged, and the check reads
+	/// whole tables (review V57).
+	var receivedByTagged = false
 
 	func invalidate() {
 		invalidated = true

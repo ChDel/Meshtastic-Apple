@@ -477,12 +477,15 @@ T383 and `receivedBy`, review V56-3; the count at the cut decides).
   - Before a radio is first shown, rows still untagged are tagged with the store's own radio (the
     backfill's recorded owner, or the only other radio stored), so none of them show for the new
     one (`tagRowsBeforeShowing`, review V56-2). A joining radio's backfill counts untagged rows as
-    pending too, and the recorded owner is kept until both kinds are done.
+    pending too, and the recorded owner is kept until both kinds are done. Every writer tags its
+    rows, so untagged means from before the field; once none is left the check isn't made again
+    that session, since it reads whole tables (review V57-3).
 - Node rows: with a shown radio, a node's last heard, signal, hops, channel, MQTT, favorite,
   ignored and key verification are that radio's observation. When the shown radio changes, every
   node is rewritten from the new one's observations (`showRadio`), and from all of them with
-  several connected. A node's latest position is fetched again only when its flagged row can be
-  the wrong one (review V56-6).
+  several connected. A node's latest position is fetched again for every node the shown radio
+  observes; a node it doesn't observe isn't listed for it and keeps its flag, and with every radio
+  a node one radio observes keeps it (review V56-6, V57-2).
 - Screens, with a shown radio: the node list, map, contacts and node pickers list the nodes it has
   an observation of, plus itself (the Heard By lookup, which is hidden). Node details, the map's
   positions and waypoints, the logs and charts, trace routes, the channel timelines and unread
@@ -505,8 +508,9 @@ T383 and `receivedBy`, review V56-3; the count at the cut decides).
     stay shared across radios. Messages are capped per radio already. The caps can be raised with
     the number of radios later.
   - On the Mac, a window whose radio is off shows it off in Messages, Nodes and Map, with Connect,
-    unless its radio is the one shown or the user's only one (`showsRadioData`, V56-4). Layer 3
-    carries this; 2a's single window doesn't need it.
+    unless its radio is the one shown or the user's only one (`showsRadioData`, V56-4). A radio
+    coming back after a drop isn't off (V57-1). Layer 3 carries this; 2a's single window doesn't
+    need it.
 
 ### Layer 2b: several radios at once (T453; after layer 2a)
 - A session per radio and the handshake gate. Every radio reconnects as `main`'s does (T419–T432):

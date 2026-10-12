@@ -300,6 +300,48 @@ struct ShownRadioTests {
 		#expect(latestForAll.map(\.latitudeI) == [2])
 	}
 
+	@Test("Switching back finds the newest position the radio received, not one flagged for another (V57-2)")
+	func latestPositionAfterSwitchingBack() async throws {
+		let container = try makeContainer()
+		try seed(radios: [radioA, radioB], nodes: [remote], in: container)
+		let context = ModelContext(container)
+		let stored = try #require(try context.fetch(FetchDescriptor<NodeInfoEntity>(predicate: #Predicate { $0.num == 0x1234_5678 })).first)
+		observe(remote, by: radioA, lastHeard: .now, hops: 1, in: context)
+		observe(remote, by: radioB, lastHeard: .now, hops: 1, in: context)
+		// 1. Heard by both while both were connected.
+		let first = PositionEntity()
+		first.time = Date(timeIntervalSince1970: 1_700_000_000)
+		first.receivedBy = ReceivedBy.adding(radioB, to: ReceivedBy.token(radioA))
+		first.latitudeI = 1
+		first.latest = true
+		first.nodePosition = stored
+		context.insert(first)
+		try context.save()
+		let packets = await makePackets(container)
+
+		// 2. A goes, B is shown and hears a newer one, which the ingest flags.
+		await packets.showRadio(radioB)
+		let edit = ModelContext(container)
+		let node = try #require(try edit.fetch(FetchDescriptor<NodeInfoEntity>(predicate: #Predicate { $0.num == 0x1234_5678 })).first)
+		for row in try edit.fetch(FetchDescriptor<PositionEntity>()) { row.latest = false }
+		let second = PositionEntity()
+		second.time = Date(timeIntervalSince1970: 1_700_000_600)
+		second.receivedBy = ReceivedBy.token(radioB)
+		second.latitudeI = 2
+		second.latest = true
+		second.nodePosition = node
+		edit.insert(second)
+		try edit.save()
+
+		// 3. Switched to A, which didn't hear it; 4. back to B.
+		await packets.showRadio(radioA)
+		var flagged = try ModelContext(container).fetch(FetchDescriptor<PositionEntity>(predicate: #Predicate { $0.latest == true }))
+		#expect(flagged.map(\.latitudeI) == [1])
+		await packets.showRadio(radioB)
+		flagged = try ModelContext(container).fetch(FetchDescriptor<PositionEntity>(predicate: #Predicate { $0.latest == true }))
+		#expect(flagged.map(\.latitudeI) == [2])
+	}
+
 	// MARK: - Ingest
 
 	@Test("A packet from the shown radio writes the node as on main; another radio's only its observation")

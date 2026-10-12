@@ -353,13 +353,17 @@ class AccessoryManager: ObservableObject {
 	/// Reconnect loops for additional radios that dropped, by device id (T063). A radio waiting in
 	/// one still counts for the shown radio (review V56-5).
 	var additionalRadioReconnects: [UUID: Task<Void, Never>] = [:] {
+		// A Mac window reads it too (`showsRadioData`, review V57-1).
+		willSet { objectWillChange.send() }
 		didSet { updateShownRadio() }
 	}
 	/// The first radio's node number after it dropped, while the app brings it back: it still
 	/// counts for the shown radio, so a short drop doesn't switch every screen to the other
 	/// radios' data and back (review V56-5). Cleared when a first radio connects or the user
 	/// disconnects it.
-	var firstRadioComingBack: Int64?
+	var firstRadioComingBack: Int64? {
+		willSet { if newValue != firstRadioComingBack { objectWillChange.send() } }
+	}
 	/// The pending update of the shown radio (`updateShownRadio`).
 	var shownRadioUpdate: Task<Void, Never>?
 	/// Counts the updates, so an older one that finishes late doesn't win.

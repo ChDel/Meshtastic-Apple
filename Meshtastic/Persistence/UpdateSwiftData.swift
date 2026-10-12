@@ -598,6 +598,7 @@ extension MeshPackets {
 						telemetry.channelUtilization = nodeInfoMessage.deviceMetrics.channelUtilization
 						telemetry.airUtilTx = nodeInfoMessage.deviceMetrics.airUtilTx
 						telemetry.nodeTelemetry = fetchedNode[0]
+						telemetry.receivedBy = ReceivedBy.adding(receivedBy, to: "")
 					}
 					if nodeInfoMessage.hasUser {
 						fetchedNode[0].user?.userId = nodeInfoMessage.num.toHex()

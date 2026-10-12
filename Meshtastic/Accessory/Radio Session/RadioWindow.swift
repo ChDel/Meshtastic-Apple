@@ -261,22 +261,24 @@ extension AccessoryManager {
 
 	// MARK: - Radios that are off (W-02)
 
-	/// On the Mac, whether `window` shows radio data (D-22): while its radio is connected, or is
-	/// the radio the app shows (`shown`, `ShownRadio`). A window whose radio is off shows it off
-	/// rather than another radio's data. With the user's only radio it shows its own, as `main`
-	/// shows the last radio's data while it's disconnected. Always true on iPhone and iPad, whose
-	/// one window shows the radio it's on.
+	/// On the Mac, whether `window` shows radio data (D-22): while its radio is connected or the
+	/// app is bringing it back after a drop (review V57-1), or it's the radio the app shows
+	/// (`shown`, `ShownRadio`). A window whose radio is off (the user disconnected it, or it hasn't
+	/// connected this session) shows it off rather than another radio's data. With the user's only
+	/// radio it shows its own, as `main` shows the last radio's data while it's disconnected.
+	/// Always true on iPhone and iPad, whose one window shows the radio it's on.
 	func showsRadioData(in window: RadioWindow, shown: Int64?) -> Bool {
 		guard RadioWindows.areEnabled, window.deviceId != nil else { return true }
+		let radioNum = radioNodeNum(for: window)
 		return Self.windowShowsRadioData(
-			connected: isConnected(window),
+			connected: isConnected(window) || (radioNum != 0 && radiosComingBack.contains(radioNum)),
 			severalRadios: hasSeveralRadios,
-			radioNum: radioNodeNum(for: window),
+			radioNum: radioNum,
 			shown: shown
 		)
 	}
 
-	/// `showsRadioData`'s rule for a Mac radio window.
+	/// `showsRadioData`'s rule for a Mac radio window. `connected` counts a radio coming back.
 	nonisolated static func windowShowsRadioData(connected: Bool, severalRadios: Bool, radioNum: Int64, shown: Int64?) -> Bool {
 		if connected || !severalRadios { return true }
 		return radioNum != 0 && radioNum == shown

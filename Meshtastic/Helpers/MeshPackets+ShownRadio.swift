@@ -26,12 +26,17 @@ extension MeshPackets {
 		return radio
 	}
 
-	/// Before `radio` is first shown: rows without the radios that received them yet belong to
-	/// the store's own radio, so they're tagged with it first, or they'd show for `radio` too
+	/// Before `radio` is shown, while rows from before the `receivedBy` field remain: they belong
+	/// to the store's own radio, so they're tagged with it first, or they'd show for `radio` too
 	/// (review V56-2). The owner is the one the backfill recorded (`recordedOwner`), or the only
-	/// other radio stored. Nothing when it's `radio` itself or unknown.
+	/// other radio stored. Nothing when it's `radio` itself or unknown. Every writer tags its rows,
+	/// so once none is left this isn't looked at again (review V57-3).
 	func tagRowsBeforeShowing(_ radio: Int64, recordedOwner: Int64) async {
-		guard !invalidated, hasPendingReceivedBy() else { return }
+		guard !invalidated, !receivedByTagged else { return }
+		guard hasPendingReceivedBy() else {
+			receivedByTagged = true
+			return
+		}
 		let others = localRadioNums().subtracting([radio])
 		let owner: Int64
 		if recordedOwner != 0, recordedOwner != radio, others.contains(recordedOwner) {
@@ -58,6 +63,7 @@ extension MeshPackets {
 			}
 			await Task.yield()
 		}
+		receivedByTagged = !hasPendingReceivedBy()
 		Logger.data.info("🧭 [MultiRadio] Tagged \(filled) rows with \(owner.toHex(), privacy: .public) before showing \(radio.toHex(), privacy: .public)")
 	}
 
@@ -92,7 +98,7 @@ extension MeshPackets {
 				for node in nodes {
 					guard let all = byNode[node.num] else { continue }
 					NodeObservationEntity.show(all, on: node, radio: radio, voting: voting, firstRadio: PreferredRadio.nodeNum)
-					try flagLatestPosition(of: node, radio: radio, flagged: flagged[node.num] ?? [], observations: all.count)
+					try flagLatestPosition(of: node, radio: radio, flagged: flagged[node.num] ?? [], observedBy: all.map(\.radioNum))
 					rewritten += 1
 				}
 			}
@@ -108,14 +114,12 @@ extension MeshPackets {
 	/// Flags the newest position of `node` that `radio` received (any radio's, with nil) as its
 	/// latest, in place of `flagged`, the rows flagged now.
 	///
-	/// No fetch when nothing can move (review V56-6): the ingest flags each new row, so a flagged
-	/// row the radio received is its newest; with every radio, so is the one flagged row of a node
-	/// one radio observes.
-	private func flagLatestPosition(of node: NodeInfoEntity, radio: Int64?, flagged: [PositionEntity], observations: Int) throws {
-		if flagged.count == 1, let only = flagged.first {
-			if let radio, ReceivedBy.shows(only.receivedBy, for: radio) { return }
-			if radio == nil, observations == 1 { return }
-		}
+	/// No fetch where nothing can be wrong (review V56-6, V57-2): a node the radio hasn't observed
+	/// isn't listed for it, so its flag is left for the radios that have; and with every radio, a
+	/// node one radio observes has had its flag set only for that radio or by the ingest.
+	private func flagLatestPosition(of node: NodeInfoEntity, radio: Int64?, flagged: [PositionEntity], observedBy: [Int64]) throws {
+		if let radio, !observedBy.contains(radio) { return }
+		if radio == nil, observedBy.count == 1, flagged.count == 1 { return }
 		let nodeNum = node.num
 		var descriptor = FetchDescriptor<PositionEntity>(
 			predicate: ShownRows.positions(#Predicate<PositionEntity> { $0.nodePosition?.num == nodeNum }, radio: radio),

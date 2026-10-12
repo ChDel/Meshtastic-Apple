@@ -107,7 +107,16 @@ extension MeshPackets {
 		if ((try? modelContext.fetchCount(positions)) ?? 0) > 0 { return true }
 		var telemetry = FetchDescriptor<TelemetryEntity>(predicate: #Predicate { $0.receivedBy == "" })
 		telemetry.fetchLimit = 1
-		return ((try? modelContext.fetchCount(telemetry)) ?? 0) > 0
+		if ((try? modelContext.fetchCount(telemetry)) ?? 0) > 0 { return true }
+		var pax = FetchDescriptor<PaxCounterEntity>(predicate: #Predicate { $0.receivedBy == "" })
+		pax.fetchLimit = 1
+		if ((try? modelContext.fetchCount(pax)) ?? 0) > 0 { return true }
+		var waypoints = FetchDescriptor<WaypointEntity>(predicate: #Predicate { $0.receivedBy == "" })
+		waypoints.fetchLimit = 1
+		if ((try? modelContext.fetchCount(waypoints)) ?? 0) > 0 { return true }
+		var routes = FetchDescriptor<TraceRouteEntity>(predicate: #Predicate { $0.receivedBy == "" })
+		routes.fetchLimit = 1
+		return ((try? modelContext.fetchCount(routes)) ?? 0) > 0
 	}
 
 	/// Merges each backup into the shared store, on the ingest actor so no packet write can race it.
