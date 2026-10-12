@@ -2777,6 +2777,9 @@
     "%@ is now the radio for Siri and CarPlay." : {
 
     },
+    "%@ isn't connected. Its nodes, messages and map show here once it connects." : {
+      "extractionState" : "manual"
+    },
     "%@ left %@" : {
       "comment" : "Geofence notification body. First %@ is the node name, second %@ is the waypoint name.",
       "extractionState" : "stale",
@@ -133616,6 +133619,9 @@
     },
     "This radio is managed and cannot be configured here" : {
       "comment" : "Why a settings search result is de-emphasised"
+    },
+    "This radio isn't connected. Its nodes, messages and map show here once it connects." : {
+      "extractionState" : "manual"
     },
     "This radio uses a newer region that this app does not support. Choose a supported region before saving." : {
       "comment" : "A warning that a region is not supported by the app.",

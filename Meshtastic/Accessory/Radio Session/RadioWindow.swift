@@ -261,6 +261,27 @@ extension AccessoryManager {
 
 	// MARK: - Radios that are off (W-02)
 
+	/// On the Mac, whether `window` shows radio data (D-22): while its radio is connected, or is
+	/// the radio the app shows (`shown`, `ShownRadio`). A window whose radio is off shows it off
+	/// rather than another radio's data. With the user's only radio it shows its own, as `main`
+	/// shows the last radio's data while it's disconnected. Always true on iPhone and iPad, whose
+	/// one window shows the radio it's on.
+	func showsRadioData(in window: RadioWindow, shown: Int64?) -> Bool {
+		guard RadioWindows.areEnabled, window.deviceId != nil else { return true }
+		return Self.windowShowsRadioData(
+			connected: isConnected(window),
+			severalRadios: hasSeveralRadios,
+			radioNum: radioNodeNum(for: window),
+			shown: shown
+		)
+	}
+
+	/// `showsRadioData`'s rule for a Mac radio window.
+	nonisolated static func windowShowsRadioData(connected: Bool, severalRadios: Bool, radioNum: Int64, shown: Int64?) -> Bool {
+		if connected || !severalRadios { return true }
+		return radioNum != 0 && radioNum == shown
+	}
+
 	/// The name of radio `deviceId`, connected or not: its long name while it's connected, else the
 	/// name the store has for it, else what discovery calls it.
 	func radioName(of deviceId: UUID) -> String? {

@@ -18,6 +18,8 @@ struct ContentView: View {
 	// effect on the next incidental re-render (e.g. an unread-count change) — instant on a busy live
 	// mesh, but a 20–60s stall in a quiet/seeded session.
 	@ObservedObject var router: Router
+	/// Which radio's data the app shows (D-21), for a Mac window whose radio is off (D-22).
+	@ObservedObject private var shownRadio = ShownRadio.shared
 	@State var isShowingDeviceOnboardingFlow: Bool = false
 	@State private var isShowingEventFirmwareInfo: Bool = false
 
@@ -383,28 +385,52 @@ struct ContentView: View {
 		}
 	}
 
+	/// False in a Mac window whose radio is off while another radio's data is shown: its Messages,
+	/// Nodes and Map show the radio as off instead (D-22).
+	private var showsRadioData: Bool {
+		accessoryManager.showsRadioData(in: windowRadio, shown: shownRadio.radio)
+	}
+
+	private var radioOff: some View {
+		RadioOffPlaceholder(name: windowRadio.deviceId.flatMap { accessoryManager.radioName(of: $0) }) {
+			router.selectedTab = .connect
+		}
+	}
+
 	@ViewBuilder
 	private var tabContent: some View {
 		if #available(iOS 18.0, macCatalyst 18.0, *) {
 			TabView(selection: tabSelection) {
 				Tab("Messages", systemImage: "message", value: NavigationState.Tab.messages) {
-					Messages(
-						router: router,
-						unreadChannelMessages: $appState.unreadChannelMessages,
-						unreadDirectMessages: $appState.unreadDirectMessages
-					)
-					.trackScreen(NavigationState.Tab.messages.screenName)
+					if showsRadioData {
+						Messages(
+							router: router,
+							unreadChannelMessages: $appState.unreadChannelMessages,
+							unreadDirectMessages: $appState.unreadDirectMessages
+						)
+						.trackScreen(NavigationState.Tab.messages.screenName)
+					} else {
+						radioOff
+					}
 				}
-				.badge(appState.totalUnreadMessages)
+				.badge(showsRadioData ? appState.totalUnreadMessages : 0)
 
 				Tab("Nodes", image: "custom.mesh.radio", value: NavigationState.Tab.nodes) {
-					NodeList()
-						.trackScreen(NavigationState.Tab.nodes.screenName)
+					if showsRadioData {
+						NodeList()
+							.trackScreen(NavigationState.Tab.nodes.screenName)
+					} else {
+						radioOff
+					}
 				}
 
 				Tab("Map", systemImage: "map", value: NavigationState.Tab.map) {
-					MeshMapMK(router: router)
-						.trackScreen(NavigationState.Tab.map.screenName)
+					if showsRadioData {
+						MeshMapMK(router: router)
+							.trackScreen(NavigationState.Tab.map.screenName)
+					} else {
+						radioOff
+					}
 				}
 
 				Tab("Settings", systemImage: "gear", value: NavigationState.Tab.settings) {
@@ -436,7 +462,7 @@ struct ContentView: View {
 					}
 					.tabItem { tab.label }
 					.tag(tab.value)
-					.badge(tab == .messages ? appState.totalUnreadMessages : 0)
+					.badge(tab == .messages && showsRadioData ? appState.totalUnreadMessages : 0)
 				}
 			}
 		}
@@ -472,6 +498,15 @@ struct ContentView: View {
 
 	@ViewBuilder
 	private func legacyContent(for tab: LegacyTab) -> some View {
+		if !showsRadioData, tab == .messages || tab == .nodes || tab == .map {
+			radioOff
+		} else {
+			legacyTabView(for: tab)
+		}
+	}
+
+	@ViewBuilder
+	private func legacyTabView(for tab: LegacyTab) -> some View {
 		switch tab {
 		case .messages:
 			Messages(
@@ -487,6 +522,29 @@ struct ContentView: View {
 		}
 	}
 
+}
+
+// MARK: - Radio off (D-22)
+
+/// A Mac window's Messages, Nodes and Map while its radio is off and another radio's data is
+/// shown: the radio as off, with Connect, rather than the other radio's data (D-22).
+private struct RadioOffPlaceholder: View {
+	let name: String?
+	let connect: () -> Void
+
+	var body: some View {
+		ContentUnavailableView {
+			Label("Not connected", systemImage: "antenna.radiowaves.left.and.right.slash")
+		} description: {
+			if let name {
+				Text("\(name) isn't connected. Its nodes, messages and map show here once it connects.")
+			} else {
+				Text("This radio isn't connected. Its nodes, messages and map show here once it connects.")
+			}
+		} actions: {
+			Button("Connect", action: connect)
+		}
+	}
 }
 
 // MARK: - Reset Placeholder

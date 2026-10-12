@@ -151,6 +151,16 @@ struct ShownRadioTests {
 		#expect(!(await packets.hasPendingReceivedBy()))
 	}
 
+	@Test("A Mac window whose radio is off shows it off, unless it's the radio shown or the only one (D-22)")
+	func offRadioWindow() {
+		#expect(AccessoryManager.windowShowsRadioData(connected: true, severalRadios: true, radioNum: radioB, shown: radioA))
+		#expect(!AccessoryManager.windowShowsRadioData(connected: false, severalRadios: true, radioNum: radioB, shown: radioA))
+		#expect(!AccessoryManager.windowShowsRadioData(connected: false, severalRadios: true, radioNum: radioB, shown: nil))
+		#expect(AccessoryManager.windowShowsRadioData(connected: false, severalRadios: true, radioNum: radioB, shown: radioB))
+		#expect(AccessoryManager.windowShowsRadioData(connected: false, severalRadios: false, radioNum: radioB, shown: nil))
+		#expect(!AccessoryManager.windowShowsRadioData(connected: false, severalRadios: true, radioNum: 0, shown: nil))
+	}
+
 	@Test("Received by lists each radio once and renames one")
 	func receivedByValue() {
 		var value = ReceivedBy.adding(radioA, to: "")

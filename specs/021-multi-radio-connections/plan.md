@@ -500,13 +500,13 @@ T383 and `receivedBy`, review V56-3; the count at the cut decides).
 - Known limits: Siri's message search isn't limited to the shown radio; a waypoint is one row,
   so an edit heard by one radio shows for the others; rows from before `receivedBy` whose
   receptions have expired (30 days) are credited to the store's radio.
-- Open, for the owner (review V56):
+- Settled by the owner (D-22, review V56):
   - The position and telemetry history caps (25,000 positions a node, 5,000 readings a type)
-    count every radio's rows together, so one radio's history can end up shorter than in its own
-    store on `main`. Messages are capped per radio already.
-  - On the Mac, the window of a radio that's off shows the connected radio's data. The node rows
-    hold one radio's view at a time, so two windows can't show two radios' views of a node
-    (V56-4). Settle before 2a is cut.
+    stay shared across radios. Messages are capped per radio already. The caps can be raised with
+    the number of radios later.
+  - On the Mac, a window whose radio is off shows it off in Messages, Nodes and Map, with Connect,
+    unless its radio is the one shown or the user's only one (`showsRadioData`, V56-4). Layer 3
+    carries this; 2a's single window doesn't need it.
 
 ### Layer 2b: several radios at once (T453; after layer 2a)
 - A session per radio and the handshake gate. Every radio reconnects as `main`'s does (T419–T432):
