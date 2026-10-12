@@ -355,6 +355,8 @@ pull requests, one layer each.
   Store app's data.
 - Docs: the in-app user and developer docs the change touches, and this folder.
 
+Nothing is cut until another agent has reviewed this plan and greenlit it (owner, 2026-10-11).
+
 ### Layer 1: the per-radio data model (`feature/per-radio-data-model`, T441)
 Contents:
 - Schema (V1, additive, D-16), all of the feature's:
@@ -392,7 +394,7 @@ on.
 
 Estimated size: about 35 files, 2,500 lines of app code and 2,000 of tests.
 
-### Opened alongside layer 1 (independent of it; each waits for the owner's yes)
+### Opened alongside layer 1 (independent of it; the owner's yes, 2026-10-11)
 - `refactor/radio-session` (T443): the connected radio becomes a `RadioSession`. Each event is
   tagged with the connection it came from, and version checks read that radio's firmware. No
   behaviour change. About 12 files, 350 lines.

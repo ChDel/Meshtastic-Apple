@@ -496,14 +496,16 @@ BLE radios advertise at their own pace, so nobody expects them to connect in a s
 
 Each layer is a pull request from the latest `main`, checked as plan.md › Delivery in layers says.
 
+Next: the owner has another agent review the plan (greenlight) before anything is cut. T446, then T441 and T443–T445 together.
+
 - [X] T439 Merge `main` up to `5e382d0a` (visionOS build #2591 and #2593, maker hardware #2574, message lists kept on the selected conversation #2590). `MeshBeaconConfig` takes `main`'s keyboard modifier with the branch's per-window check; the bundled docs index is rebuilt from the merged sources. The merged branch builds for visionOS too (`476a6e70`).
 - [-] T440 A pull request for the snapshot-test fix on its own: dropped by the owner, not part of this work.
 - [ ] T446 Drop `MyInfoEntity.sortOrder` and `displayColor` from the branch: nothing writes or reads them (only the backup copy helper copies them), and layer 1 would make them permanent. Before T441.
 - [-] T442 The later layers: replaced by T447–T449 (review V54-6).
 - [ ] T441 Layer 1, `feature/per-radio-data-model`: every schema change, the writers, the backfill, the backup importer and copy helpers, `NodeRenumber`, channel identity, and the channel-change note (owner's call). One radio as on `main` apart from messages unique by sender and packet id, and the channel-change note. Backfill tried on copies of real stores first.
-- [ ] T443 `refactor/radio-session`, alongside T441 (waits for the owner's yes): the connected radio as a `RadioSession`, events tagged with their connection, version checks per session. No behaviour change.
-- [ ] T444 `perf/discovery-rssi`, alongside T441 (waits for the owner's yes): T408 and T413 for `main`.
-- [ ] T445 `perf/config-download-saves`, alongside T441 (waits for the owner's yes): T410 and T415 for one radio.
+- [ ] T443 `refactor/radio-session`, alongside T441 (owner's yes, 2026-10-11): the connected radio as a `RadioSession`, events tagged with their connection, version checks per session. No behaviour change.
+- [ ] T444 `perf/discovery-rssi`, alongside T441 (owner's yes, 2026-10-11): T408 and T413 for `main`.
+- [ ] T445 `perf/config-download-saves`, alongside T441 (owner's yes, 2026-10-11): T410 and T415 for one radio.
 - [ ] T447 Layer 2, several radios at once, after T441 and T443 have merged: sessions per radio, reconnects as `main`'s, the shared store (no clear and restore, the backup merge D-09, per-radio resets D-18, the per-radio queries), Add a Radio, Via, Heard By, notifications per radio, the iPhone window following the radio used last, the scanning rule. Split further when cut.
 - [ ] T448 Layer 3, services per radio, after T447: MQTT per radio, phone position to every radio, the Choose Radios sheet (W-15).
 - [ ] T449 Layer 4, the Mac's windows, after T448: D-19, the Connect window, the Window menu, the Dock (W-16), T433–T438.
