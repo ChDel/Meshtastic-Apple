@@ -16,9 +16,9 @@ extension ChannelEntity {
 		// NOTE: toUser == nil is intentionally absent from the predicate — comparing an optional
 		// relationship to nil in a #Predicate crashes SwiftData on iOS 26. Filter in Swift instead.
 		var descriptor = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> { msg in
+			predicate: ShownRows.messages(#Predicate<MessageEntity> { msg in
 				msg.channel == channelIndex && msg.isEmoji == false
-			},
+			}),
 			sortBy: [SortDescriptor(\.messageTimestamp, order: .forward)]
 		)
 		let messages = (try? context.fetch(descriptor)) ?? []

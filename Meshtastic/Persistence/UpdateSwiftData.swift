@@ -35,12 +35,23 @@ extension MeshPackets {
 			// The user's own radios stay: one that's been off a while keeps its node and the config
 			// stored with it. With one radio, as on `main`, it's the connected one.
 			let radioNums = Set(try modelContext.fetch(FetchDescriptor<MyInfoEntity>()).map(\.myNodeNum))
-			let staleNodes = candidates.filter { node in
+			var staleNodes = candidates.filter { node in
 				guard !radioNums.contains(node.num), let lastHeard = node.lastHeard else { return false }
 				if node.user?.pkiEncrypted == true {
 					return lastHeard < pkiExpireDate
 				} else {
 					return lastHeard < expireDate
+				}
+			}
+			// With one radio shown the row holds its values only: a node another radio keeps or
+			// heard since stays (D-21).
+			if ShownRadio.nodeNum != nil {
+				let acrossRadios = valuesAcrossRadios(of: staleNodes.map(\.num))
+				staleNodes = staleNodes.filter { node in
+					guard let values = acrossRadios[node.num] else { return true }
+					guard !values.kept else { return false }
+					let expiry = node.user?.pkiEncrypted == true ? pkiExpireDate : expireDate
+					return (values.lastHeard ?? .distantPast) < expiry
 				}
 			}
 			guard !staleNodes.isEmpty else {
@@ -298,6 +309,7 @@ extension MeshPackets {
 				// radios hearing the node, the node holds their aggregate instead.
 				let observations = try self.observations(ofNode: node.num, radioNum: activeDeviceNum)
 				let observation = self.observation(of: node, by: activeDeviceNum, among: observations)
+				let isNewObservation = !observations.contains { $0 === observation }
 				let heardTime: Date? = isImplicitAck ? nil : (packet.rxTime > 0 ? Date(timeIntervalSince1970: TimeInterval(Int64(packet.rxTime))) : Date())
 				if let heardTime { observation.lastHeard = heardTime }
 				observation.snr = packet.rxSnr
@@ -315,7 +327,14 @@ extension MeshPackets {
 					observation.heardOnCurrentLora = true
 					noteHeardOnCurrentLoraChange()
 				}
-				if allObservations.count > 1 {
+				if let shown = ShownRadio.nodeNum {
+					// One radio at a time (D-21): the node is the shown radio's view, written below as on
+					// `main`. A packet another radio delivered only updates that radio's observation.
+					guard shown == activeDeviceNum else { return }
+					if isNewObservation && !observations.isEmpty {
+						observation.show(on: node)
+					}
+				} else if allObservations.count > 1 {
 					NodeObservationEntity.applyAggregate(allObservations, to: node, firstRadio: PreferredRadio.nodeNum)
 					if heardOnCurrentLoraNow {
 						node.heardOnCurrentLora = true
@@ -683,7 +702,10 @@ extension MeshPackets {
 		return parts.isEmpty ? "" : " — " + parts.joined(separator: " ")
 	}
 
-	func upsertPositionPacket (packet: MeshPacket) {
+	/// `radioNum` is the radio that delivered it: a fix close to the last one updates that row only
+	/// when the radio received the row too, and a fuzzed node's history is cleared only of rows no
+	/// other radio received (D-21).
+	func upsertPositionPacket (packet: MeshPacket, radioNum: Int64? = nil) {
 
 		Logger.mesh.info("📍 [Position] packet received from \(packet.from.toHex(), privacy: .public)\(self.positionLogDetails(from: packet), privacy: .public)")
 		
@@ -723,6 +745,7 @@ extension MeshPackets {
 						)
 						let reusePreviousLatest: Bool = {
 							guard let previousLatest, let prevCoord = previousLatest.nodeCoordinate else { return false }
+							if let radioNum, !ReceivedBy.shows(previousLatest.receivedBy, for: radioNum) { return false }
 							return prevCoord.distance(from: newCoordinate) < 9.0
 						}()
 
@@ -736,6 +759,7 @@ extension MeshPackets {
 						}
 						position.latest = true
 						position.packetId = Int64(packet.id)
+						position.receivedBy = ReceivedBy.adding(radioNum ?? 0, to: position.receivedBy)
 						position.snr = packet.rxSnr
 						position.rssi = packet.rxRssi
 						// All of these protobuf fields are UInt32; convert with truncatingIfNeeded
@@ -771,7 +795,7 @@ extension MeshPackets {
 							// Delete this node's older positions via its own relationship (small for
 							// reduced-accuracy nodes) instead of a global table scan. When the row was
 							// reused (the common, stationary case) there is nothing to delete.
-							for old in fetchedNode[0].positions where !old.latest {
+							for old in fetchedNode[0].positions where !old.latest && (radioNum.map { ReceivedBy.onlyBy($0, old.receivedBy) } ?? true) {
 								modelContext.delete(old)
 							}
 						}

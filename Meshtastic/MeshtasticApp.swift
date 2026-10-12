@@ -151,6 +151,12 @@ struct MeshtasticAppleApp: App {
 			// Before anything connects: the radio the store's old rows belong to (T193).
 			BackfillOwner.recordIfNeeded()
 			let manager = accessoryManager
+			// With nothing connected yet, the app shows the last radio's data, as `main` (D-21).
+			// Not in a test host: a test's radios would set it for every other test.
+			if !Self.isRunningTests {
+				ShownRadio.followsConnections = true
+				manager.updateShownRadio()
+			}
 			// Each radio's node number, for a window whose radio isn't connected yet (review V11 W7).
 			Task { @MainActor in
 				await manager.seedKnownNodeNums()
@@ -159,12 +165,16 @@ struct MeshtasticAppleApp: App {
 			let mergesBackups = NodeBackupManager.shared.unmergedBackups.contains(where: { ($0.mergeAttempts ?? 0) < NodeBackupManager.maxMergeAttempts })
 			Task { @MainActor in
 				let packets = MeshPackets.shared
-				let pendingBackfill = await packets.hasPendingBackfill()
+				var pendingBackfill = await packets.hasPendingBackfill()
+				if !pendingBackfill { pendingBackfill = await packets.hasPendingReceivedBy() }
 				let severalRadios = await packets.storedRadios().count > 1
 				let backfills = pendingBackfill && severalRadios
 				guard mergesBackups || backfills else { return }
 				await manager.handshakeGate.acquire()
 				defer { manager.handshakeGate.release() }
+				// The merge and the backfill add observations and tags: rewrite the nodes for the
+				// shown radio once they're in (D-21).
+				defer { Task { await packets.showRadio(ShownRadio.nodeNum) } }
 				if mergesBackups {
 					await NodeBackupManager.shared.mergePendingBackups(using: packets, ownRadio: BackfillOwner.current().nodeNum)
 				} else {

@@ -95,6 +95,7 @@ enum ChannelChangeEvents {
 		row.channelKey = key
 		row.previousChannelKey = previous
 		row.localNodeNum = radio
+		row.receivedBy = ReceivedBy.adding(radio, to: "")
 		// Not from anyone. A set `fromNum` also tells the backfill the row needs nothing.
 		row.fromNum = 0
 		row.toNum = MultiRadioBackfill.broadcastNum

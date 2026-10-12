@@ -12,14 +12,28 @@ import SwiftUI
 
 extension NodeFilterParameters {
 
-	/// Looks up the nodes the chosen radio has heard, for `matches(…, heardByNodeNums:)`. Nil
-	/// when the filter is off, or when the chosen radio is no longer one of the user's radios,
-	/// so a stale choice never empties the lists. Only assigned when it changed.
+	/// Looks up the nodes the listed radio has heard (`listedRadio`), for
+	/// `matches(…, heardByNodeNums:)`. Nil when the filter is off, or when the radio is no longer
+	/// one of the user's radios, so a stale choice never empties the lists. Only assigned when it
+	/// changed.
 	func refreshHeardByNodeNums(in context: ModelContext) {
-		let nodeNums = heardByRadio == 0 ? nil : Self.nodeNums(heardBy: heardByRadio, in: context)
+		let radio = Self.listedRadio(chosen: heardByRadio, in: context)
+		let nodeNums = radio == 0 ? nil : Self.nodeNums(heardBy: radio, in: context)
 		if nodeNums != heardByNodeNums {
-			setHeardByNodeNums(nodeNums)
+			setHeardByNodeNums(nodeNums, radio: radio)
 		}
+	}
+
+	/// The radio whose nodes the lists and the map show: with one radio shown and the store
+	/// holding several, that radio's (D-21), as `main` shows the connected radio's store.
+	/// Otherwise the Heard By choice, 0 for every node. A store with one radio shows every node,
+	/// as on `main`: nodes stored before feature 021 have no observation until the backfill runs,
+	/// which it does once a second radio joins.
+	static func listedRadio(chosen: Int64, in context: ModelContext) -> Int64 {
+		if let shown = ShownRadio.nodeNum, ((try? context.fetchCount(FetchDescriptor<MyInfoEntity>())) ?? 0) > 1 {
+			return shown
+		}
+		return chosen
 	}
 
 	/// Every node `radioNum` has an observation of, plus the radio itself. Nil when `radioNum`
@@ -36,16 +50,18 @@ extension NodeFilterParameters {
 }
 
 /// Keeps `NodeFilterParameters.heardByNodeNums` current for a list or map: looked up when the
-/// chosen radio changes and every 15 s while the filter is on, as the radio hears more nodes.
+/// chosen or shown radio changes and every 15 s while the filter is on, as the radio hears more
+/// nodes.
 struct HeardByRefresh: ViewModifier {
 	@Environment(\.modelContext) private var context
 	@ObservedObject var filters: NodeFilterParameters
+	@ObservedObject private var shownRadio = ShownRadio.shared
 
 	func body(content: Content) -> some View {
-		content.task(id: filters.heardByRadio) {
+		content.task(id: [filters.heardByRadio, shownRadio.radio ?? 0]) {
 			while !Task.isCancelled {
 				filters.refreshHeardByNodeNums(in: context)
-				guard filters.heardByRadio != 0 else { return }
+				guard filters.heardByNodeNums != nil else { return }
 				try? await Task.sleep(for: .seconds(15))
 			}
 		}
@@ -58,16 +74,17 @@ extension View {
 	}
 }
 
-/// "Heard By" picker for the node, map and contact filters. Only shown once the user has more
-/// than one radio; with one, every node is heard by it.
+/// "Heard By" picker for the node, map and contact filters. Only shown with several radios
+/// connected: with one radio at a time the lists show that radio's nodes (D-21).
 struct NodeHeardByFilterPicker: View {
 	@EnvironmentObject var accessoryManager: AccessoryManager
 	@ObservedObject var filters: NodeFilterParameters
+	@ObservedObject private var shownRadio = ShownRadio.shared
 	@Query(sort: \MyInfoEntity.myNodeNum) private var radios: [MyInfoEntity]
 
 	var body: some View {
 		let radioNums = radios.map(\.myNodeNum).filter { $0 != 0 }
-		if radioNums.count > 1 {
+		if radioNums.count > 1 && shownRadio.radio == nil {
 			Picker(selection: $filters.heardByRadio) {
 				Text("Any Radio").tag(Int64(0))
 				ForEach(radioNums, id: \.self) { radioNum in

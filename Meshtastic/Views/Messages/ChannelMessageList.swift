@@ -51,6 +51,8 @@ struct ChannelMessageList: View {
 	/// channel (each with its own slot for it).
 	@State private var ownRadioNums: Set<Int64> = []
 	@State private var channelSlots: [ChannelSlot] = []
+	/// Reloads when the shown radio changes (D-21).
+	@ObservedObject private var shownRadio = ShownRadio.shared
 	/// The radio picked in the "Via" control; nil is this channel list's radio.
 	@State private var chosenRadio: Int64?
 
@@ -382,6 +384,7 @@ struct ChannelMessageList: View {
 		}
 		}
 		.onChange(of: accessoryManager.connectedRadioNums) { loadMessages(markReadAfterLoad: routerIsShowingThisChannel()) }
+		.onChange(of: shownRadio.radio) { loadMessages(markReadAfterLoad: routerIsShowingThisChannel()) }
 		.navigationBarTitleDisplayMode(.inline)
 		.searchable(text: $searchQuery, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find in conversation")
 		.autocorrectionDisabled()

@@ -29,8 +29,10 @@ extension NodeInfoEntity {
 		// handle's liveness first — a row the ingest context deleted can linger here until this
 		// context processes the merge, and touching a persisted property on it traps in SwiftData.
 		// (The ingest side now reuses the latest row for near-duplicate fixes, so stale caches are
-		// rare; this is the reader-side backstop.)
-		if let cached = latestPositionCache, cached.modelContext != nil, !cached.isDeleted {
+		// rare; this is the reader-side backstop.) With one radio shown, the cached row must be one
+		// it received (D-21).
+		if let cached = latestPositionCache, cached.modelContext != nil, !cached.isDeleted,
+		   ShownRows.shows(cached.receivedBy) {
 			return cached
 		}
 		// Fallback for data created without the cache (migrated / restored / seeded), or when the
@@ -39,7 +41,7 @@ extension NodeInfoEntity {
 		guard let ctx = modelContext else { return nil }
 		let nodeNum = self.num
 		var descriptor = FetchDescriptor<PositionEntity>(
-			predicate: #Predicate<PositionEntity> { $0.nodePosition?.num == nodeNum },
+			predicate: ShownRows.positions(#Predicate<PositionEntity> { $0.nodePosition?.num == nodeNum }),
 			sortBy: [SortDescriptor(\PositionEntity.time, order: .reverse)]
 		)
 		descriptor.fetchLimit = 1
@@ -50,7 +52,7 @@ extension NodeInfoEntity {
 		guard let ctx = context ?? modelContext else { return 0 }
 		let nodeNum = self.num
 		let descriptor = FetchDescriptor<PositionEntity>(
-			predicate: #Predicate<PositionEntity> { $0.nodePosition?.num == nodeNum }
+			predicate: ShownRows.positions(#Predicate<PositionEntity> { $0.nodePosition?.num == nodeNum })
 		)
 		return (try? ctx.fetchCount(descriptor)) ?? 0
 	}
@@ -59,7 +61,7 @@ extension NodeInfoEntity {
 		guard let ctx = context ?? modelContext else { return [] }
 		let nodeNum = self.num
 		var descriptor = FetchDescriptor<PositionEntity>(
-			predicate: #Predicate<PositionEntity> { $0.nodePosition?.num == nodeNum },
+			predicate: ShownRows.positions(#Predicate<PositionEntity> { $0.nodePosition?.num == nodeNum }),
 			sortBy: [SortDescriptor(\PositionEntity.time, order: ascending ? .forward : .reverse)]
 		)
 		if let limit {
@@ -72,7 +74,7 @@ extension NodeInfoEntity {
 		guard let ctx = context ?? modelContext else { return 0 }
 		let nodeNum = self.num
 		let descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: #Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType }
+			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType })
 		)
 		return (try? ctx.fetchCount(descriptor)) ?? 0
 	}
@@ -81,7 +83,7 @@ extension NodeInfoEntity {
 		guard let ctx = context ?? modelContext else { return 0 }
 		let nodeNum = self.num
 		let descriptor = FetchDescriptor<PaxCounterEntity>(
-			predicate: #Predicate<PaxCounterEntity> { $0.paxNode?.num == nodeNum }
+			predicate: ShownRows.pax(#Predicate<PaxCounterEntity> { $0.paxNode?.num == nodeNum })
 		)
 		return (try? ctx.fetchCount(descriptor)) ?? 0
 	}
@@ -90,7 +92,7 @@ extension NodeInfoEntity {
 		guard let ctx = context ?? modelContext else { return [] }
 		let nodeNum = self.num
 		var descriptor = FetchDescriptor<PaxCounterEntity>(
-			predicate: #Predicate<PaxCounterEntity> { $0.paxNode?.num == nodeNum },
+			predicate: ShownRows.pax(#Predicate<PaxCounterEntity> { $0.paxNode?.num == nodeNum }),
 			sortBy: [SortDescriptor(\PaxCounterEntity.time, order: ascending ? .forward : .reverse)]
 		)
 		if let limit {
@@ -104,7 +106,7 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 0
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: #Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType },
+			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType }),
 			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
 		)
 		descriptor.fetchLimit = 1
@@ -116,7 +118,7 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 1
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: #Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType },
+			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType }),
 			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
 		)
 		descriptor.fetchLimit = 1
@@ -128,7 +130,7 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 3
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: #Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType },
+			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType }),
 			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
 		)
 		descriptor.fetchLimit = 1
@@ -152,7 +154,7 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 3
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: #Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType }
+			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType })
 		)
 		descriptor.fetchLimit = 1
 		return ((try? ctx.fetch(descriptor)) ?? []).isEmpty == false
@@ -163,7 +165,7 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 2
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: #Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType },
+			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType }),
 			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
 		)
 		descriptor.fetchLimit = 1
@@ -174,7 +176,7 @@ extension NodeInfoEntity {
 		guard let ctx = modelContext else { return false }
 		let nodeNum = self.num
 		var descriptor = FetchDescriptor<PositionEntity>(
-			predicate: #Predicate<PositionEntity> { $0.nodePosition?.num == nodeNum }
+			predicate: ShownRows.positions(#Predicate<PositionEntity> { $0.nodePosition?.num == nodeNum })
 		)
 		descriptor.fetchLimit = 1
 		return ((try? ctx.fetch(descriptor)) ?? []).isEmpty == false
@@ -185,7 +187,7 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 0
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: #Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType }
+			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType })
 		)
 		descriptor.fetchLimit = 1
 		return ((try? ctx.fetch(descriptor)) ?? []).isEmpty == false
@@ -196,7 +198,7 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 1
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: #Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType }
+			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType })
 		)
 		descriptor.fetchLimit = 1
 		return ((try? ctx.fetch(descriptor)) ?? []).isEmpty == false
@@ -225,7 +227,7 @@ extension NodeInfoEntity {
 		guard let ctx = modelContext, let userNum = user?.num else { return false }
 		let portNum: Int32 = 10
 		var descriptor = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> { $0.fromUser?.num == userNum && $0.portNum == portNum }
+			predicate: ShownRows.messages(#Predicate<MessageEntity> { $0.fromUser?.num == userNum && $0.portNum == portNum })
 		)
 		descriptor.fetchLimit = 1
 		return ((try? ctx.fetch(descriptor)) ?? []).isEmpty == false
@@ -236,7 +238,7 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 2
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: #Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType }
+			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType })
 		)
 		descriptor.fetchLimit = 1
 		return ((try? ctx.fetch(descriptor)) ?? []).isEmpty == false
@@ -247,7 +249,7 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 4
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: #Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType },
+			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType }),
 			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
 		)
 		descriptor.fetchLimit = 1
@@ -274,7 +276,7 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 4
 		let descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: #Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType }
+			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType })
 		)
 		return (try? ctx.fetchCount(descriptor)) ?? 0 > 0
 	}
@@ -283,7 +285,7 @@ extension NodeInfoEntity {
 		guard let ctx = modelContext else { return false }
 		let nodeNum = self.num
 		var descriptor = FetchDescriptor<TraceRouteEntity>(
-			predicate: #Predicate<TraceRouteEntity> { $0.node?.num == nodeNum }
+			predicate: ShownRows.traceRoutes(#Predicate<TraceRouteEntity> { $0.node?.num == nodeNum })
 		)
 		descriptor.fetchLimit = 1
 		return ((try? ctx.fetch(descriptor)) ?? []).isEmpty == false
@@ -293,7 +295,7 @@ extension NodeInfoEntity {
 		guard let ctx = modelContext else { return false }
 		let nodeNum = self.num
 		var descriptor = FetchDescriptor<PaxCounterEntity>(
-			predicate: #Predicate<PaxCounterEntity> { $0.paxNode?.num == nodeNum }
+			predicate: ShownRows.pax(#Predicate<PaxCounterEntity> { $0.paxNode?.num == nodeNum })
 		)
 		descriptor.fetchLimit = 1
 		return ((try? ctx.fetch(descriptor)) ?? []).isEmpty == false
@@ -309,7 +311,7 @@ extension NodeInfoEntity {
 		guard let ctx = modelContext else { return [] }
 		let nodeNum = self.num
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: #Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType },
+			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType }),
 			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
 		)
 		descriptor.fetchLimit = 500
@@ -322,7 +324,7 @@ extension NodeInfoEntity {
 		guard let ctx = modelContext else { return [] }
 		let nodeNum = self.num
 		var descriptor = FetchDescriptor<TraceRouteEntity>(
-			predicate: #Predicate<TraceRouteEntity> { $0.node?.num == nodeNum },
+			predicate: ShownRows.traceRoutes(#Predicate<TraceRouteEntity> { $0.node?.num == nodeNum }),
 			sortBy: [SortDescriptor(\TraceRouteEntity.time, order: .reverse)]
 		)
 		descriptor.fetchLimit = 500

@@ -76,9 +76,9 @@ enum MessageSearch {
 		// so any message the user can see is a search candidate — the content test is the only
 		// difference, and it runs via `contentMatches` (see its note for why not in the predicate).
 		let descriptor = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> {
+			predicate: ShownRows.messages(#Predicate<MessageEntity> {
 				$0.channel == channelIndex && $0.toUser == nil && $0.isEmoji == false
-			},
+			}),
 			sortBy: [
 				SortDescriptor(\MessageEntity.messageTimestamp, order: .forward),
 				SortDescriptor(\MessageEntity.messageId, order: .forward)
@@ -96,15 +96,15 @@ enum MessageSearch {
 		let ts = match.timestamp
 		let mid = match.messageId
 		let newerByTimestamp = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> {
+			predicate: ShownRows.messages(#Predicate<MessageEntity> {
 				$0.channel == channelIndex && $0.toUser == nil && $0.isEmoji == false && $0.messageTimestamp > ts
-			}
+			})
 		)
 		let sameTimestampNewerId = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> {
+			predicate: ShownRows.messages(#Predicate<MessageEntity> {
 				$0.channel == channelIndex && $0.toUser == nil && $0.isEmoji == false
 					&& $0.messageTimestamp == ts && $0.messageId > mid
-			}
+			})
 		)
 		return try context.fetchCount(newerByTimestamp) + context.fetchCount(sameTimestampNewerId)
 	}
@@ -122,16 +122,16 @@ enum MessageSearch {
 		// `toUser != nil` is safe for the same reason as the channel search: a concrete scalar term
 		// (`fromUser?.num == userNum`) leads the predicate, mirroring fetchIncomingMessages' shipping shape.
 		let incoming = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> {
+			predicate: ShownRows.messages(#Predicate<MessageEntity> {
 				$0.fromUser?.num == userNum && $0.toUser != nil
 					&& $0.isEmoji == false && $0.admin == false && $0.portNum != detectionSensorPortNum
-			}
+			})
 		)
 		let outgoing = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> {
+			predicate: ShownRows.messages(#Predicate<MessageEntity> {
 				$0.toUser?.num == userNum
 					&& $0.isEmoji == false && $0.admin == false && $0.portNum != detectionSensorPortNum
-			}
+			})
 		)
 		let matches = try (context.fetch(incoming) + context.fetch(outgoing))
 			.filter { contentMatches($0, query: trimmed) }
@@ -149,32 +149,32 @@ enum MessageSearch {
 		let mid = match.messageId
 		let detectionSensorPortNum: Int32 = 10
 		let incomingNewer = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> {
+			predicate: ShownRows.messages(#Predicate<MessageEntity> {
 				$0.fromUser?.num == userNum && $0.toUser != nil
 					&& $0.isEmoji == false && $0.admin == false && $0.portNum != detectionSensorPortNum
 					&& $0.messageTimestamp > ts
-			}
+			})
 		)
 		let incomingSame = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> {
+			predicate: ShownRows.messages(#Predicate<MessageEntity> {
 				$0.fromUser?.num == userNum && $0.toUser != nil
 					&& $0.isEmoji == false && $0.admin == false && $0.portNum != detectionSensorPortNum
 					&& $0.messageTimestamp == ts && $0.messageId > mid
-			}
+			})
 		)
 		let outgoingNewer = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> {
+			predicate: ShownRows.messages(#Predicate<MessageEntity> {
 				$0.toUser?.num == userNum
 					&& $0.isEmoji == false && $0.admin == false && $0.portNum != detectionSensorPortNum
 					&& $0.messageTimestamp > ts
-			}
+			})
 		)
 		let outgoingSame = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> {
+			predicate: ShownRows.messages(#Predicate<MessageEntity> {
 				$0.toUser?.num == userNum
 					&& $0.isEmoji == false && $0.admin == false && $0.portNum != detectionSensorPortNum
 					&& $0.messageTimestamp == ts && $0.messageId > mid
-			}
+			})
 		)
 		return try context.fetchCount(incomingNewer) + context.fetchCount(incomingSame)
 			+ context.fetchCount(outgoingNewer) + context.fetchCount(outgoingSame)

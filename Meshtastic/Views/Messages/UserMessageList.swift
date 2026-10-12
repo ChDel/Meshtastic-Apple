@@ -52,6 +52,9 @@ struct UserMessageList: View {
 	/// The radio picked in the "Via" control; nil follows the window's radio.
 	@State private var chosenRadio: Int64?
 	@State private var unreadByRadio: [Int64: Int] = [:]
+	/// With one radio shown and the store holding several, the conversation is that radio's (D-21).
+	@State private var shownRadioThread: Int64?
+	@ObservedObject private var shownRadio = ShownRadio.shared
 	/// Short and long names of the conversation's radios, looked up with them rather than while
 	/// the picker renders (T163).
 	@State private var storedRadioNames: [Int64: (short: String?, long: String?)] = [:]
@@ -190,9 +193,9 @@ struct UserMessageList: View {
 		}
 
 		let descriptor = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> { message in
+			predicate: ShownRows.messages(#Predicate<MessageEntity> { message in
 				missingReplyIDs.contains(message.messageId)
-			}
+			})
 		)
 		for reply in try context.fetch(descriptor) {
 			result[reply.messageId] = reply
@@ -207,9 +210,9 @@ struct UserMessageList: View {
 		}
 
 		let descriptor = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> { message in
+			predicate: ShownRows.messages(#Predicate<MessageEntity> { message in
 				message.isEmoji == true && visibleMessageIDs.contains(message.replyID)
-			},
+			}),
 			sortBy: [SortDescriptor(\MessageEntity.messageTimestamp, order: .forward)]
 		)
 		return try context.fetch(descriptor)
@@ -419,6 +422,7 @@ struct UserMessageList: View {
 		}
 		.onChange(of: chosenRadio) { loadMessages(markReadAfterLoad: routerIsShowingThisUser()) }
 		.onChange(of: accessoryManager.connectedRadioNums) { loadMessages(markReadAfterLoad: routerIsShowingThisUser()) }
+		.onChange(of: shownRadio.radio) { loadMessages(markReadAfterLoad: routerIsShowingThisUser()) }
 		.navigationBarTitleDisplayMode(.inline)
 		.searchable(text: $searchQuery, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find in conversation")
 		.autocorrectionDisabled()
@@ -483,9 +487,11 @@ private extension UserMessageList {
 		accessoryManager.nodeNum(for: windowRadio) ?? accessoryManager.radioNodeNum(for: windowRadio)
 	}
 
-	/// Only filtered when there's a choice; with one radio the queries are exactly as before.
+	/// Only filtered when there's a choice, or one radio is shown in a store with several; with
+	/// one radio the queries are exactly as before.
 	var radioFilter: Int64? {
-		conversationRadios.count > 1 ? selectedRadio : nil
+		if let shownRadioThread { return shownRadioThread }
+		return conversationRadios.count > 1 ? selectedRadio : nil
 	}
 
 	/// The radio replies go out through: the shown thread's, else the window's radio (D-19).
@@ -509,7 +515,11 @@ private extension UserMessageList {
 		let userNum = user.num
 		let known = ((try? context.fetch(FetchDescriptor<MyInfoEntity>())) ?? []).map(\.myNodeNum)
 		let (withHistory, unread) = DirectMessageQuery.radiosWithHistory(userNum: userNum, among: Set(known), in: context)
-		let radios = DirectMessageQuery.conversationRadios(
+		let shown = known.count > 1 ? ShownRadio.nodeNum : nil
+		if shown != shownRadioThread {
+			shownRadioThread = shown
+		}
+		let radios = shown.map { [$0] } ?? DirectMessageQuery.conversationRadios(
 			connected: accessoryManager.connectedRadioNums,
 			withHistory: withHistory,
 			windowRadio: windowRadioNum,

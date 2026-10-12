@@ -17,7 +17,8 @@ import SwiftData
 /// change rows between them, plus this radio's rows in the slot the backfill hasn't keyed yet.
 /// Each segment is every message with that channel's key, whichever radio heard it. Without a key
 /// yet, it's this radio's messages in this slot. With one radio it's the single-radio query by
-/// slot, as before.
+/// slot, as before. With one radio shown (`ShownRadio`, D-21) a timeline holds only the rows
+/// that radio received.
 struct ChannelMessageQuery {
 	let channelIndex: Int32
 	let channelKey: String?
@@ -108,10 +109,10 @@ struct ChannelMessageQuery {
 			}
 		}
 		guard let key = channelKey else {
-			return #Predicate<MessageEntity> {
+			return ShownRows.messages(#Predicate<MessageEntity> {
 				$0.channel == channelIndex && ($0.localNodeNum ?? radioNum) == radioNum
 				&& $0.toUser == nil && $0.isEmoji == false && (!unreadOnly || $0.read == false)
-			}
+			})
 		}
 		// Composed from parts: as one expression it's too much for the type checker.
 		let base = #Predicate<MessageEntity> {
@@ -120,9 +121,9 @@ struct ChannelMessageQuery {
 		let bySegment = Self.inSegments(effectiveSegments(key: key), radio: radioNum)
 		let unkeyed = unkeyedInSlot()
 		let events = ownEvents()
-		return #Predicate<MessageEntity> {
+		return ShownRows.messages(#Predicate<MessageEntity> {
 			base.evaluate($0) && (bySegment.evaluate($0) || unkeyed.evaluate($0) || events.evaluate($0))
-		}
+		})
 	}
 
 	/// Reactions to `messageIDs`. Grouped by key, a reaction can arrive through another radio in
@@ -138,18 +139,18 @@ struct ChannelMessageQuery {
 			}
 		}
 		guard channelKey != nil else {
-			return #Predicate<MessageEntity> { message in
+			return ShownRows.messages(#Predicate<MessageEntity> { message in
 				message.channel == channelIndex
 				&& (message.localNodeNum ?? radioNum) == radioNum
 				&& message.isEmoji == true
 				&& messageIDs.contains(message.replyID)
-			}
+			})
 		}
-		return #Predicate<MessageEntity> { message in
+		return ShownRows.messages(#Predicate<MessageEntity> { message in
 			message.toUser == nil
 			&& message.isEmoji == true
 			&& messageIDs.contains(message.replyID)
-		}
+		})
 	}
 
 	/// Unread messages on the channel, without the `toUser == nil` test, which the badge counts do
@@ -163,17 +164,17 @@ struct ChannelMessageQuery {
 			}
 		}
 		guard let key = channelKey else {
-			return #Predicate<MessageEntity> { msg in
+			return ShownRows.messages(#Predicate<MessageEntity> { msg in
 				msg.channel == channelIndex && (msg.localNodeNum ?? radioNum) == radioNum
 				&& msg.isEmoji == false && msg.read == false
-			}
+			})
 		}
 		let base = #Predicate<MessageEntity> { $0.isEmoji == false && $0.read == false }
 		let bySegment = Self.inSegments(effectiveSegments(key: key), radio: radioNum)
 		let unkeyed = unkeyedInSlot()
-		return #Predicate<MessageEntity> {
+		return ShownRows.messages(#Predicate<MessageEntity> {
 			base.evaluate($0) && (bySegment.evaluate($0) || unkeyed.evaluate($0))
-		}
+		})
 	}
 
 	/// True when the store knows more than one of the user's radios.

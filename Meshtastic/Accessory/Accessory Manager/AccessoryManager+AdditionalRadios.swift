@@ -77,6 +77,16 @@ extension AccessoryManager {
 		return result + additionalRadioDevices
 	}
 
+	/// Recomputes the radio whose data the app shows (`ShownRadio`, D-21) from the connected
+	/// radios. When it changes, the node rows are rewritten for it (`showRadio`).
+	func updateShownRadio() {
+		guard ShownRadio.followsConnections else { return }
+		let radio = ShownRadio.radio(connected: connectedRadioNums, preferred: PreferredRadio.nodeNum)
+		guard ShownRadio.shared.set(radio) else { return }
+		Logger.data.info("🗄️ [MultiRadio] Showing \(radio.map { $0.toHex() } ?? "every radio", privacy: .public)")
+		Task { await MeshPackets.shared.showRadio(radio) }
+	}
+
 	/// Adds `device` alongside the connected radios (W-12): the others stay connected. The caller
 	/// shows it (`selectWindowRadio`): the one window switches to it on iPhone and iPad; on the Mac
 	/// it opens in its own window once connected. Throws when it can't connect.

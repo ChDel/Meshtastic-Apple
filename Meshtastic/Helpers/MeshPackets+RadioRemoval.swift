@@ -323,6 +323,15 @@ extension NodeObservationEntity {
 	/// with none left.
 	static func reaggregate(_ node: NodeInfoEntity, from remaining: [NodeObservationEntity], preferredRadio: Int64) {
 		guard !remaining.isEmpty else { return }
+		// One radio shown (D-21): the node is its view, or reset when it no longer has one.
+		if let shown = ShownRadio.nodeNum {
+			if let own = remaining.first(where: { $0.radioNum == shown }) {
+				own.show(on: node)
+			} else {
+				resetPerRadioFields(of: node)
+			}
+			return
+		}
 		// What's left may be merged backups' observations from months ago: they only take over
 		// the path when they're current next to what the node last showed, and never move the
 		// node's last heard back (T176 for one left, T195 for several).

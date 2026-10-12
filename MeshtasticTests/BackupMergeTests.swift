@@ -137,6 +137,20 @@ struct BackupMergeTests {
 		}
 	}
 
+	@Test("A backup's rows record its radio, and a row the store has already gains it (D-21)")
+	func mergeRecordsTheBackupsRadio() throws {
+		let live = try makeLive()
+		let backup = try makeBackup()
+		try BackupMerge.merge(from: backup, radioNum: radioB, into: live)
+		let messages = try live.fetch(FetchDescriptor<MessageEntity>())
+		let broadcast = try #require(messages.first { $0.messageId == 1 })
+		#expect(ReceivedBy.radios(in: broadcast.receivedBy) == [radioA, radioB])
+		let directMessage = try #require(messages.first { $0.messageId == 2 })
+		#expect(directMessage.receivedBy == ReceivedBy.token(radioB))
+		let position = try #require(try live.fetch(FetchDescriptor<PositionEntity>()).first)
+		#expect(position.receivedBy == ReceivedBy.token(radioB))
+	}
+
 	@Test("A backup adds its radio, its missing nodes and its own messages; shared rows stay once")
 	func mergesMissingRows() throws {
 		let live = try makeLive()

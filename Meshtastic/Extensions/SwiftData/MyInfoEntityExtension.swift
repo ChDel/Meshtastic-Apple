@@ -13,9 +13,9 @@ extension MyInfoEntity {
 	var messageList: [MessageEntity] {
 		let context = PersistenceController.shared.context
 		let descriptor = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> { msg in
+			predicate: ShownRows.messages(#Predicate<MessageEntity> { msg in
 				msg.isEmoji == false
-			},
+			}),
 			sortBy: [SortDescriptor(\MessageEntity.messageTimestamp, order: .forward)]
 		)
 		let messages = (try? context.fetch(descriptor)) ?? []
@@ -29,9 +29,9 @@ extension MyInfoEntity {
 		// and on other OSes returns a wrong count (broke the channel badge). Fetch the
 		// unread set and split in Swift. Callers must throttle this — it's O(unread).
 		let descriptor = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> { msg in
+			predicate: ShownRows.messages(#Predicate<MessageEntity> { msg in
 				msg.isEmoji == false && msg.read == false
-			}
+			})
 		)
 		let messages = (try? context.fetch(descriptor)) ?? []
 		return messages.filter { $0.toUser == nil }.count

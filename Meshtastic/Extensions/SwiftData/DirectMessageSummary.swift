@@ -101,10 +101,10 @@ actor DirectMessageSummaryActor {
 
 		let detectionSensorPortNum: Int32 = 10
 		let descriptor = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> {
+			predicate: ShownRows.messages(#Predicate<MessageEntity> {
 				$0.isEmoji == false && $0.admin == false && $0.portNum != detectionSensorPortNum
 					&& $0.toUser != nil
-			}
+			})
 		)
 		let messages = try modelContext.fetch(descriptor)
 		try Task.checkCancellation()

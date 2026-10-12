@@ -443,9 +443,9 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 		let nodeNumSet = Set(nodeNums)
 
 		let descriptor = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate { message in
+			predicate: ShownRows.messages(#Predicate<MessageEntity> { message in
 				message.read == false
-			}
+			})
 		)
 		let results = (try? context.fetch(descriptor)) ?? []
 		var counts = [Int64: Int]()
@@ -470,9 +470,9 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 		let channelSet = Set(channelIndices)
 
 		let descriptor = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate { message in
+			predicate: ShownRows.messages(#Predicate<MessageEntity> { message in
 				message.read == false
-			}
+			})
 		)
 		let results = (try? context.fetch(descriptor)) ?? []
 		var counts = [Int32: Int]()
@@ -569,12 +569,12 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 		var descriptor: FetchDescriptor<MessageEntity>
 		if radio == nil {
 			descriptor = FetchDescriptor<MessageEntity>(
-				predicate: #Predicate { message in
+				predicate: ShownRows.messages(#Predicate<MessageEntity> { message in
 					message.read == false &&
 					message.admin == false &&
 					message.isEmoji == false &&
 					message.channel == channelIndex
-				},
+				}),
 				sortBy: [SortDescriptor(\MessageEntity.messageTimestamp, order: .reverse)]
 			)
 			// toUser == nil intentionally absent from predicate (crashes SwiftData on iOS 26).
@@ -583,9 +583,9 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 		} else {
 			// With several radios the channel's messages can sit in another radio's slot (T192).
 			descriptor = FetchDescriptor<MessageEntity>(
-				predicate: #Predicate { message in
+				predicate: ShownRows.messages(#Predicate<MessageEntity> { message in
 					message.read == false && message.admin == false && message.isEmoji == false
-				},
+				}),
 				sortBy: [SortDescriptor(\MessageEntity.messageTimestamp, order: .reverse)]
 			)
 			descriptor.fetchLimit = 50
@@ -610,12 +610,12 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 	/// Posts a Communication Notification for the most recent unread DM.
 	private func donateLatestIncomingDM(nodeNum: Int64, conversationId: String, name: String) {
 		var descriptor = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate { message in
+			predicate: ShownRows.messages(#Predicate<MessageEntity> { message in
 				message.read == false &&
 				message.admin == false &&
 				message.isEmoji == false &&
 				message.fromUser?.num == nodeNum
-			},
+			}),
 			sortBy: [SortDescriptor(\MessageEntity.messageTimestamp, order: .reverse)]
 		)
 		// Small batch + toUser filter in Swift (see channel variant): this donation
@@ -711,9 +711,9 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 		Task { @MainActor in
 			let context = PersistenceController.shared.context
 			var descriptor = FetchDescriptor<MessageEntity>(
-				predicate: #Predicate<MessageEntity> { message in
+				predicate: ShownRows.messages(#Predicate<MessageEntity> { message in
 					message.read == false && message.admin == false && message.isEmoji == false
-				},
+				}),
 				sortBy: [SortDescriptor(\.messageTimestamp, order: .reverse)]
 			)
 			descriptor.fetchLimit = 50

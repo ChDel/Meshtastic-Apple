@@ -449,6 +449,7 @@ extension AccessoryManager {
 					newMessage.fromNum = fromUserNum
 					newMessage.messageKey = MessageEntity.key(fromNum: fromUserNum, messageId: newMessage.messageId)
 					newMessage.localNodeNum = fromUserNum
+newMessage.receivedBy = ReceivedBy.adding(fromUserNum, to: "")
 					if toUserNum > 0 {
 						newMessage.toNum = toUserNum
 					} else {
@@ -1284,6 +1285,7 @@ extension AccessoryManager {
 
 			let wayPointEntity = getWaypoint(id: Int64(waypoint.id), context: context)
 			wayPointEntity.id = Int64(waypoint.id)
+			wayPointEntity.receivedBy = ReceivedBy.adding(deviceNum, to: wayPointEntity.receivedBy)
 			wayPointEntity.name = waypoint.name.count >= 1 ? waypoint.name : "Dropped Pin"
 			wayPointEntity.longDescription = waypoint.description_p
 			wayPointEntity.icon	= Int64(waypoint.icon)
@@ -1369,6 +1371,7 @@ extension AccessoryManager {
 				traceRoute.id = Int64(meshPacket.id)
 				traceRoute.time = Date()
 				traceRoute.node = receivingNode
+				traceRoute.receivedBy = ReceivedBy.adding(fromNodeNum, to: "")
 				do {
 					try context.save()
 					Logger.data.info("💾 Saved TraceRoute sent to node: \(String(receivingNode?.user?.longName ?? "Unknown".localized), privacy: .public)")

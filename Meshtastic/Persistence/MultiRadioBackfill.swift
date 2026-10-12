@@ -23,9 +23,14 @@ import SwiftData
 /// It also converts channel keys stored in the `c1` format, which had no mesh, on channels and
 /// messages (T379).
 ///
+/// - `receivedBy` on messages, positions, telemetry, PAX, waypoints and trace routes (D-21): the
+///   radios whose reception of the packet is still recorded, the message's own radio, or else
+///   `ownRadio`.
+///
 /// It works in chunks and is resumable: a row counts as done once it has its marker (`fromNum`
-/// for messages, `channelKey` for channels, an observation for nodes), so an interrupted pass
-/// picks up where it stopped. Packet ids on old positions and telemetry are unknown and stay 0.
+/// for messages, `channelKey` for channels, an observation for nodes, `receivedBy`), so an
+/// interrupted pass picks up where it stopped. Packet ids on old positions and telemetry are
+/// unknown and stay 0.
 enum MultiRadioBackfill {
 	/// The mesh broadcast address, stored as `toNum` on channel messages.
 	static let broadcastNum: Int64 = 0xFFFF_FFFF
@@ -38,8 +43,10 @@ enum MultiRadioBackfill {
 		var rekeyed = 0
 		/// Change rows removed because the row before them already ended on their channel.
 		var duplicateEvents = 0
+		/// Rows given the radios that received them (`receivedBy`, D-21).
+		var receivedBy = 0
 
-		var total: Int { channels + messages + observations + rekeyed + duplicateEvents }
+		var total: Int { channels + messages + observations + rekeyed + duplicateEvents + receivedBy }
 	}
 
 	/// Runs one chunk of each step and saves. Returns what it filled; zero means done.
@@ -64,6 +71,7 @@ enum MultiRadioBackfill {
 		result.duplicateEvents = try removeDuplicateChangeRows(in: context)
 		if ownRadio != 0 {
 			result.observations = try backfillObservations(in: context, ownRadio: ownRadio, limit: chunkSize, othersObserved: othersObserved)
+			result.receivedBy = try backfillReceivedBy(in: context, ownRadio: ownRadio, limit: chunkSize)
 		}
 		if context.hasChanges {
 			try context.save()
@@ -332,5 +340,97 @@ enum MultiRadioBackfill {
 			filled += 1
 		}
 		return filled
+	}
+
+	// MARK: - Received by (D-21)
+
+	/// Gives up to `limit` rows of each kind without `receivedBy` the radios that received them.
+	/// A row stored before feature 021 is `ownRadio`'s (one radio per store). A later one is the
+	/// radios whose reception of its packet is still recorded (30 days), with a message's own radio
+	/// (`localNodeNum`), or else `ownRadio`.
+	static func backfillReceivedBy(in context: ModelContext, ownRadio: Int64, limit: Int) throws -> Int {
+		var filled = 0
+
+		var messageDescriptor = FetchDescriptor<MessageEntity>(predicate: #Predicate { $0.receivedBy == "" })
+		messageDescriptor.fetchLimit = limit
+		let messages = try context.fetch(messageDescriptor)
+		let messageRadios = try receptionRadios(for: messages.map { ($0.fromNum ?? $0.fromUser?.num ?? 0, $0.messageId) }, in: context)
+		for message in messages {
+			var value = ""
+			let fromNum = message.fromNum ?? message.fromUser?.num ?? 0
+			for radio in [message.localNodeNum ?? 0] + (messageRadios[MessageEntity.key(fromNum: fromNum, messageId: message.messageId)] ?? []) {
+				value = ReceivedBy.adding(radio, to: value)
+			}
+			message.receivedBy = value.isEmpty ? ReceivedBy.token(ownRadio) : value
+		}
+		filled += messages.count
+
+		var positionDescriptor = FetchDescriptor<PositionEntity>(predicate: #Predicate { $0.receivedBy == "" })
+		positionDescriptor.fetchLimit = limit
+		let positions = try context.fetch(positionDescriptor)
+		let positionRadios = try receptionRadios(for: positions.map { ($0.nodePosition?.num ?? 0, $0.packetId) }, in: context)
+		for position in positions {
+			let key = MessageEntity.key(fromNum: position.nodePosition?.num ?? 0, messageId: position.packetId)
+			position.receivedBy = value(radios: position.packetId == 0 ? [] : positionRadios[key] ?? [], ownRadio: ownRadio)
+		}
+		filled += positions.count
+
+		var telemetryDescriptor = FetchDescriptor<TelemetryEntity>(predicate: #Predicate { $0.receivedBy == "" })
+		telemetryDescriptor.fetchLimit = limit
+		let telemetry = try context.fetch(telemetryDescriptor)
+		let telemetryRadios = try receptionRadios(for: telemetry.map { ($0.nodeTelemetry?.num ?? 0, $0.packetId) }, in: context)
+		for reading in telemetry {
+			let key = MessageEntity.key(fromNum: reading.nodeTelemetry?.num ?? 0, messageId: reading.packetId)
+			reading.receivedBy = value(radios: reading.packetId == 0 ? [] : telemetryRadios[key] ?? [], ownRadio: ownRadio)
+		}
+		filled += telemetry.count
+
+		var paxDescriptor = FetchDescriptor<PaxCounterEntity>(predicate: #Predicate { $0.receivedBy == "" })
+		paxDescriptor.fetchLimit = limit
+		let pax = try context.fetch(paxDescriptor)
+		let paxRadios = try receptionRadios(for: pax.map { ($0.paxNode?.num ?? 0, $0.packetId) }, in: context)
+		for count in pax {
+			let key = MessageEntity.key(fromNum: count.paxNode?.num ?? 0, messageId: count.packetId)
+			count.receivedBy = value(radios: count.packetId == 0 ? [] : paxRadios[key] ?? [], ownRadio: ownRadio)
+		}
+		filled += pax.count
+
+		var waypointDescriptor = FetchDescriptor<WaypointEntity>(predicate: #Predicate { $0.receivedBy == "" })
+		waypointDescriptor.fetchLimit = limit
+		let waypoints = try context.fetch(waypointDescriptor)
+		for waypoint in waypoints {
+			waypoint.receivedBy = ReceivedBy.token(ownRadio)
+		}
+		filled += waypoints.count
+
+		var routeDescriptor = FetchDescriptor<TraceRouteEntity>(predicate: #Predicate { $0.receivedBy == "" })
+		routeDescriptor.fetchLimit = limit
+		let routes = try context.fetch(routeDescriptor)
+		let radios = Set(try context.fetch(FetchDescriptor<MyInfoEntity>()).map(\.myNodeNum))
+		for route in routes {
+			// A route the app sent is its radio's; one heard on the mesh, the store's radio's.
+			let sender = route.sent && radios.contains(route.fromNum) ? route.fromNum : ownRadio
+			route.receivedBy = ReceivedBy.token(sender)
+		}
+		filled += routes.count
+		return filled
+	}
+
+	private static func value(radios: [Int64], ownRadio: Int64) -> String {
+		var value = ""
+		for radio in radios { value = ReceivedBy.adding(radio, to: value) }
+		return value.isEmpty ? ReceivedBy.token(ownRadio) : value
+	}
+
+	/// The radios with a recorded reception of each (sender, packet id), keyed `sender:packet`.
+	private static func receptionRadios(for packets: [(Int64, Int64)], in context: ModelContext) throws -> [String: [Int64]] {
+		let packetIds = Array(Set(packets.map(\.1).filter { $0 != 0 }))
+		guard !packetIds.isEmpty else { return [:] }
+		let descriptor = FetchDescriptor<PacketReceptionEntity>(predicate: #Predicate { packetIds.contains($0.packetId) })
+		var result: [String: [Int64]] = [:]
+		for reception in try context.fetch(descriptor) {
+			result[MessageEntity.key(fromNum: reception.fromNum, messageId: reception.packetId), default: []].append(reception.radioNum)
+		}
+		return result
 	}
 }

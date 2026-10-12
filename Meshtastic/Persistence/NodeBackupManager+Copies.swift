@@ -164,6 +164,7 @@ extension NodeBackupManager {
 		dst.speed = src.speed
 		dst.time = src.time
 		dst.packetId = src.packetId
+		dst.receivedBy = src.receivedBy
 		return dst
 	}
 
@@ -173,6 +174,7 @@ extension NodeBackupManager {
 		dst.metricsType = src.metricsType
 		dst.time = src.time
 		dst.packetId = src.packetId
+		dst.receivedBy = src.receivedBy
 		dst.airUtilTx = src.airUtilTx
 		dst.barometricPressure = src.barometricPressure
 		dst.batteryLevel = src.batteryLevel
@@ -257,6 +259,7 @@ extension NodeBackupManager {
 		dst.fromNum = src.fromNum
 		dst.toNum = src.toNum
 		dst.localNodeNum = src.localNodeNum
+		dst.receivedBy = src.receivedBy
 		dst.channelKey = src.channelKey
 		dst.messageKey = src.messageKey
 		dst.systemEvent = src.systemEvent
@@ -279,6 +282,7 @@ extension NodeBackupManager {
 		// Local-only flag: without it a restored private waypoint would be treated as a mesh
 		// waypoint and could be overwritten by ingest.
 		dst.isLocal = src.isLocal
+		dst.receivedBy = src.receivedBy
 		dst.longDescription = src.longDescription
 		dst.longitudeI = src.longitudeI
 		dst.name = src.name
@@ -310,6 +314,7 @@ extension NodeBackupManager {
 		dst.time = src.time
 		dst.fromNum = src.fromNum
 		dst.toNum = src.toNum
+		dst.receivedBy = src.receivedBy
 		return dst
 	}
 
@@ -320,6 +325,8 @@ extension NodeBackupManager {
 		dst.time = src.time
 		dst.uptime = src.uptime
 		dst.wifi = src.wifi
+		dst.packetId = src.packetId
+		dst.receivedBy = src.receivedBy
 		return dst
 	}
 

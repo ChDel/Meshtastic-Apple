@@ -691,14 +691,26 @@ actor MeshPackets {
 			sortBy: [SortDescriptor(\.lastHeard, order: .forward)]
 		)
 		let overage = nodeCount - cap
-		descriptor.fetchLimit = limit.map { Swift.min($0, overage) } ?? overage
+		let evicting = limit.map { Swift.min($0, overage) } ?? overage
+		// With one radio shown the rows hold its values only (D-21): look further, then leave out
+		// nodes another radio keeps, and take the least recently heard by any radio.
+		let shown = ShownRadio.nodeNum != nil
+		descriptor.fetchLimit = shown ? evicting * 2 + 50 : evicting
 		// Only already-persisted rows are eligible for eviction. Caps are enforced inside
 		// `savePendingChanges` *before* the commit, so a node just created this transaction by
 		// `findOrCreateNode` is still a pending insert with a nil `lastHeard` — which sorts first
 		// (stalest) and would otherwise be deleted before it is ever saved. The count above stays
 		// inclusive of pending inserts, so we free enough persisted rows to make room for them.
 		descriptor.includePendingChanges = false
-		guard let stale = try? modelContext.fetch(descriptor), !stale.isEmpty else { return 0 }
+		guard var stale = try? modelContext.fetch(descriptor), !stale.isEmpty else { return 0 }
+		if shown {
+			let acrossRadios = valuesAcrossRadios(of: stale.map(\.num))
+			stale = Array(stale
+				.filter { acrossRadios[$0.num]?.kept != true }
+				.sorted { (acrossRadios[$0.num]?.lastHeard ?? $0.lastHeard ?? .distantPast) < (acrossRadios[$1.num]?.lastHeard ?? $1.lastHeard ?? .distantPast) }
+				.prefix(evicting))
+			guard !stale.isEmpty else { return 0 }
+		}
 		for node in stale { modelContext.delete(node) }
 		deleteObservations(ofNodes: stale.map(\.num))
 		Logger.data.info("🗄️ [Caps] Evicted \(stale.count, privacy: .public) least-recently-heard node(s) (was \(nodeCount, privacy: .public), cap \(cap, privacy: .public))")
@@ -1300,6 +1312,7 @@ actor MeshPackets {
 						telemetry.channelUtilization = nodeInfo.deviceMetrics.channelUtilization
 						telemetry.airUtilTx = nodeInfo.deviceMetrics.airUtilTx
 						telemetry.nodeTelemetry = newNode
+						telemetry.receivedBy = ReceivedBy.adding(connectedNodeNum ?? 0, to: "")
 					}
 					if nodeInfo.lastHeard > 0 {
 						newNode.firstHeard = Date(timeIntervalSince1970: TimeInterval(Int64(nodeInfo.lastHeard)))
@@ -1369,6 +1382,7 @@ actor MeshPackets {
 						position.heading = nodeInfo.position.groundTrackDegrees ?? 0
 						position.time = Date(timeIntervalSince1970: TimeInterval(Int64(nodeInfo.position.time)))
 						position.nodePosition = newNode
+						position.receivedBy = ReceivedBy.adding(connectedNodeNum ?? 0, to: "")
 						newNode.latestPositionCache = position
 					}
 
@@ -1491,6 +1505,7 @@ actor MeshPackets {
 						newTelemetry.channelUtilization = nodeInfo.deviceMetrics.channelUtilization
 						newTelemetry.airUtilTx = nodeInfo.deviceMetrics.airUtilTx
 						newTelemetry.nodeTelemetry = fetchedNode[0]
+						newTelemetry.receivedBy = ReceivedBy.adding(connectedNodeNum ?? 0, to: "")
 					}
 
 					if nodeInfo.hasPosition {
@@ -1505,6 +1520,7 @@ actor MeshPackets {
 							position.satsInView = Int32(truncatingIfNeeded: nodeInfo.position.satsInView)
 							position.time = Date(timeIntervalSince1970: TimeInterval(Int64(nodeInfo.position.time)))
 							position.nodePosition = fetchedNode[0]
+							position.receivedBy = ReceivedBy.adding(connectedNodeNum ?? 0, to: "")
 						}
 
 					}
@@ -1672,7 +1688,7 @@ actor MeshPackets {
 		}
 	}
 
-	func paxCounterPacket (packet: MeshPacket) {
+	func paxCounterPacket (packet: MeshPacket, radioNum: Int64? = nil) {
 		let paxDetail = (try? Paxcount(serializedBytes: packet.decoded.payload)).map { " — \($0.wifi) wifi \($0.ble) ble" } ?? ""
 		Logger.mesh.info("[PAX Counter] packet received from \(packet.from.toHex(), privacy: .public)\(paxDetail, privacy: .public)")
 
@@ -1694,6 +1710,8 @@ actor MeshPackets {
 				newPax.wifi = Int32(truncatingIfNeeded: paxMessage.wifi)
 				newPax.uptime = Int32(truncatingIfNeeded: paxMessage.uptime)
 				newPax.time = Date()
+				newPax.packetId = Int64(packet.id)
+				newPax.receivedBy = ReceivedBy.adding(radioNum ?? 0, to: "")
 				newPax.paxNode = node
 				scheduleDebouncedSave()
 			}
@@ -1830,6 +1848,7 @@ actor MeshPackets {
 			let telemetry = TelemetryEntity()
 			modelContext.insert(telemetry)
 			telemetry.packetId = Int64(packet.id)
+telemetry.receivedBy = ReceivedBy.adding(connectedNode, to: "")
 			/// Currently only Device Metrics and Environment Telemetry are supported in the app
 			if telemetryMessage.variant == Telemetry.OneOf_Variant.deviceMetrics(telemetryMessage.deviceMetrics) {
 				// Device Metrics
@@ -2193,6 +2212,7 @@ actor MeshPackets {
 					newMessage.fromNum = fromNum
 					newMessage.toNum = storeForwardBroadcast ? MultiRadioBackfill.broadcastNum : toNum
 					newMessage.localNodeNum = connectedNode
+newMessage.receivedBy = ReceivedBy.adding(connectedNode, to: "")
 					if isBroadcastMessage {
 						// From the saved channels and LoRa settings (review V24-2): this context's
 						// copies can predate a rename, key change or QR import the main context saved.

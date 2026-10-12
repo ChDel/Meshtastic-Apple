@@ -132,11 +132,12 @@ final class NodeFilterParameters: ObservableObject {
 	/// By set doesn't show every node until the first lookup (T184).
 	@Published private(set) var heardByNodeNums: Set<Int64>?
 
-	func setHeardByNodeNums(_ nodeNums: Set<Int64>?) {
+	/// `radio` is the radio they're for (`listedRadio`), `heardByRadio` by default.
+	func setHeardByNodeNums(_ nodeNums: Set<Int64>?, radio: Int64? = nil) {
 		heardByNodeNums = nodeNums
 		if let nodeNums, let data = try? JSONEncoder().encode(nodeNums.sorted()) {
 			try? data.write(to: heardByFileURL, options: .atomic)
-			store.set(heardByRadio, forKey: Keys.heardByNodeNumsRadio)
+			store.set(radio ?? heardByRadio, forKey: Keys.heardByNodeNumsRadio)
 		} else {
 			try? FileManager.default.removeItem(at: heardByFileURL)
 			store.removeObject(forKey: Keys.heardByNodeNumsRadio)
@@ -221,8 +222,10 @@ final class NodeFilterParameters: ObservableObject {
 		if let storedRoles = store.array(forKey: Keys.deviceRoles) as? [Int] {
 			deviceRoles = Set(storedRoles)
 		}
-		if self.heardByRadio != 0,
-		   (store.object(forKey: Keys.heardByNodeNumsRadio) as? NSNumber)?.int64Value == self.heardByRadio,
+		// The stored set is for the Heard By choice, or for the radio shown at launch, the last one
+		// connected (D-21).
+		let storedRadio = (store.object(forKey: Keys.heardByNodeNumsRadio) as? NSNumber)?.int64Value ?? 0
+		if storedRadio != 0, storedRadio == self.heardByRadio || storedRadio == PreferredRadio.nodeNum,
 		   let data = try? Data(contentsOf: heardByFileURL),
 		   let stored = try? JSONDecoder().decode([Int64].self, from: data) {
 			heardByNodeNums = Set(stored)

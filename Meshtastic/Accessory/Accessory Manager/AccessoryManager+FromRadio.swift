@@ -231,6 +231,8 @@ extension AccessoryManager {
 				}
 			}
 		}
+		// The radio's number is known now, and it is the preferred one if it's the first (D-21).
+		updateShownRadio()
 		await beginAutomaticChannelRefreshStageIfNeeded(for: Int64(myNodeInfo.myNodeNum), session: session)
 
 		update(session, \.firmwareEdition, to: FirmwareEditions(from: myNodeInfo.firmwareEdition))
@@ -693,6 +695,7 @@ extension AccessoryManager {
 			traceRoute.response = true
 			traceRoute.fromNum = originatorNum
 			traceRoute.toNum = targetNum
+			traceRoute.receivedBy = ReceivedBy.adding(deviceNum, to: traceRoute.receivedBy)
 
 			// Used for display/position lookups. The `node` relationship stays set only for routes we
 			// initiated; observed routes are surfaced in the global trace route log instead.

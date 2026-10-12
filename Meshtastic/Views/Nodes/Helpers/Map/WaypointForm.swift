@@ -638,6 +638,8 @@ struct WaypointForm: View {
 			waypoint.lastUpdatedBy = Int64(accessoryManager.nodeNum(for: windowRadio) ?? 0)
 		}
 		waypoint.isLocal = true
+		// Kept with the radio it was made with, as `main` keeps it in that radio's store (D-21).
+		waypoint.receivedBy = ReceivedBy.adding(accessoryManager.nodeNum(for: windowRadio) ?? 0, to: waypoint.receivedBy)
 		waypoint.locked = false
 		waypoint.name = name.count > 0 ? name : "Dropped Pin"
 		waypoint.longDescription = description

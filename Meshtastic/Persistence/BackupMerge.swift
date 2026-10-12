@@ -52,9 +52,10 @@ enum BackupMerge {
 		let newNodeNums = nodes.inserted
 		let users = try mergeUsers(from: backup, into: live, nodes: nodes.byNum, result: &result)
 		try mergeRadios(from: backup, into: live, nodes: nodes.byNum, result: &result)
+		try tagStoredHistory(from: backup, nodes: nodes.byNum, newNodeNums: newNodeNums, radioNum: radioNum)
 		try mergeNodeHistory(from: backup, into: live, nodes: &nodes.byNum, newNodeNums: newNodeNums, result: &result)
-		try mergeMessages(from: backup, into: live, users: users, result: &result)
-		try mergeKeyedRows(from: backup, into: live, result: &result)
+		try mergeMessages(from: backup, into: live, users: users, radioNum: radioNum, result: &result)
+		try mergeKeyedRows(from: backup, into: live, radioNum: radioNum, result: &result)
 		if live.hasChanges {
 			try live.save()
 		}
@@ -130,6 +131,24 @@ enum BackupMerge {
 		}
 	}
 
+	/// Positions and telemetry the store already has from the backup's nodes get the backup's
+	/// radio among the radios that received them (D-21).
+	private static func tagStoredHistory(from backup: ModelContext, nodes: [Int64: NodeInfoEntity], newNodeNums: Set<Int64>, radioNum: Int64) throws {
+		for src in try backup.fetch(FetchDescriptor<NodeInfoEntity>()) where !newNodeNums.contains(src.num) {
+			guard let node = nodes[src.num] else { continue }
+			let positions = Dictionary(node.positions.map { (positionKey($0), $0) }, uniquingKeysWith: { first, _ in first })
+			for position in src.positions {
+				guard let known = positions[positionKey(position)] else { continue }
+				known.receivedBy = ReceivedBy.adding(radioNum, to: known.receivedBy)
+			}
+			let telemetry = Dictionary(node.telemetries.map { (telemetryKey($0), $0) }, uniquingKeysWith: { first, _ in first })
+			for reading in src.telemetries {
+				guard let known = telemetry[telemetryKey(reading)] else { continue }
+				known.receivedBy = ReceivedBy.adding(radioNum, to: known.receivedBy)
+			}
+		}
+	}
+
 	/// Positions and telemetry by node, and metadata and PAX counts for nodes the store didn't have.
 	private static func mergeNodeHistory(from backup: ModelContext, into live: ModelContext, nodes: inout [Int64: NodeInfoEntity], newNodeNums: Set<Int64>, result: inout Result) throws {
 		for src in try backup.fetch(FetchDescriptor<NodeInfoEntity>()) {
@@ -167,13 +186,18 @@ enum BackupMerge {
 		}
 	}
 
-	private static func mergeMessages(from backup: ModelContext, into live: ModelContext, users: [Int64: UserEntity], result: inout Result) throws {
+	private static func mergeMessages(from backup: ModelContext, into live: ModelContext, users: [Int64: UserEntity], radioNum: Int64, result: inout Result) throws {
 		var liveKeys = FetchDescriptor<MessageEntity>(predicate: #Predicate { $0.messageKey != nil })
 		liveKeys.propertiesToFetch = [\.messageKey]
 		var known = Set(try live.fetch(liveKeys).compactMap(\.messageKey))
 		for src in try backup.fetch(FetchDescriptor<MessageEntity>()) {
 			if let key = src.messageKey {
-				guard !known.contains(key) else { continue }
+				guard !known.contains(key) else {
+					var twin = FetchDescriptor<MessageEntity>(predicate: #Predicate { $0.messageKey == key })
+					twin.fetchLimit = 1
+					if let row = try live.fetch(twin).first { row.receivedBy = ReceivedBy.adding(radioNum, to: row.receivedBy) }
+					continue
+				}
 				known.insert(key)
 			} else {
 				// No sender, so no key: skip it if a row with the same id and time is already there.
@@ -191,7 +215,7 @@ enum BackupMerge {
 	}
 
 	/// Observations, receptions, waypoints and trace routes: each has its own key.
-	private static func mergeKeyedRows(from backup: ModelContext, into live: ModelContext, result: inout Result) throws {
+	private static func mergeKeyedRows(from backup: ModelContext, into live: ModelContext, radioNum: Int64, result: inout Result) throws {
 		let observationKeys = Set(try live.fetch(FetchDescriptor<NodeObservationEntity>()).map(\.key))
 		for src in try backup.fetch(FetchDescriptor<NodeObservationEntity>()) where !observationKeys.contains(src.key) {
 			live.insert(NodeBackupManager.copied(src))
@@ -202,7 +226,11 @@ enum BackupMerge {
 			live.insert(NodeBackupManager.copied(src))
 			result.receptions += 1
 		}
-		let waypointIds = Set(try live.fetch(FetchDescriptor<WaypointEntity>()).map(\.id))
+		let liveWaypoints = Dictionary(try live.fetch(FetchDescriptor<WaypointEntity>()).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+		let waypointIds = Set(liveWaypoints.keys)
+		for src in try backup.fetch(FetchDescriptor<WaypointEntity>()) where waypointIds.contains(src.id) {
+			if let known = liveWaypoints[src.id] { known.receivedBy = ReceivedBy.adding(radioNum, to: known.receivedBy) }
+		}
 		for src in try backup.fetch(FetchDescriptor<WaypointEntity>()) where !waypointIds.contains(src.id) {
 			live.insert(NodeBackupManager.copied(src))
 			result.waypoints += 1

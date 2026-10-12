@@ -201,7 +201,13 @@ struct MeshMapMK: View {
 	private var routes: [RouteEntity]
 
 	/// Saved waypoints, shown as tappable markers (tap -> form; long-press empty map -> create).
-	@Query private var allWaypoints: [WaypointEntity]
+	@Query private var storedWaypoints: [WaypointEntity]
+	@ObservedObject private var shownRadio = ShownRadio.shared
+	/// The shown radio's waypoints (D-21), every radio's with several connected.
+	private var allWaypoints: [WaypointEntity] {
+		_ = shownRadio.radio
+		return storedWaypoints.filter { ShownRows.shows($0.receivedBy) }
+	}
 
 	/// Positions filtered once per render using the full NodeFilterParameters.
 	private func filteredPositions(from positions: [PositionEntity]) -> [PositionEntity] {

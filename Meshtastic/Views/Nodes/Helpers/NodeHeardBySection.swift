@@ -18,13 +18,15 @@ struct NodeHeardBySection: View {
 	/// Changes when the node is heard again, so the table refreshes with it.
 	let lastHeard: Date?
 	@State private var observations: [NodeObservationEntity] = []
+	/// Only with several radios connected (D-21).
+	@ObservedObject private var shownRadio = ShownRadio.shared
 	/// Names of the observing radios, looked up with the observations rather than while the
 	/// section renders (T163).
 	@State private var storedRadioNames: [Int64: String] = [:]
 
 	var body: some View {
 		Group {
-			if observations.count > 1 {
+			if observations.count > 1 && shownRadio.radio == nil {
 				Section("Heard By") {
 					ForEach(observations, id: \.radioNum) { observation in
 						row(observation)

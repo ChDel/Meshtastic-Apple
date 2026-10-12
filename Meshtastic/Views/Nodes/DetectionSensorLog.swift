@@ -159,9 +159,9 @@ struct DetectionSensorLog: View {
 		let portNum: Int32 = 10
 		let sevenDaysAgoTimestamp = Int32((Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date.distantPast).timeIntervalSince1970)
 		var descriptor = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> {
+			predicate: ShownRows.messages(#Predicate<MessageEntity> {
 				$0.portNum == portNum && $0.messageTimestamp >= sevenDaysAgoTimestamp && $0.fromUser?.num == nodeNum
-			},
+			}),
 			sortBy: [SortDescriptor(\MessageEntity.messageTimestamp, order: .reverse)]
 		)
 		descriptor.fetchLimit = 500

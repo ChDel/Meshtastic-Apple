@@ -373,10 +373,9 @@ Contents:
     `sender:packet`), `systemEvent`, `previousChannelKey`; `messageId` loses `.unique`;
   - `PositionEntity.packetId`, `TelemetryEntity.packetId`;
   - `MyInfoEntity`: `lastConnected`, `autoConnect`, `transport`.
-  - Which radios received each row stored once for several radios (D-21): positions, telemetry,
-    waypoints and the like, and channel messages. Today that link lives only in
-    `PacketReceptionEntity`, which is pruned after 30 days. The field and the exact list of entities
-    are settled at the cut, from the writers (T452).
+  - Which radios received each row stored once for several radios (D-21, T452): `receivedBy` on
+    messages, positions, telemetry, PAX (which also gets `packetId`), waypoints and trace routes.
+    Without it the link lives only in `PacketReceptionEntity`, which is pruned after 30 days.
   - `MyInfoEntity.sortOrder` and `displayColor` are dropped: nothing uses them (T446).
 - Writers: ingest fills the new columns for the connected radio: an observation per node, a
   reception per packet, message and channel keys, packet ids. Duplicates are removed by
@@ -445,6 +444,44 @@ Estimated size: about 35 files, 2,500 lines of app code and 2,000 of tests.
 - The one-time merge of per-radio backups (D-09), each backup's rows tagged with its radio, and
   per-radio resets and removal (D-18). Pruning and eviction spare the user's radios (T424–T426).
 - What users see: switching is the same as on `main`, without the copy and clear in between.
+
+#### How the branch does it (T454)
+- `ShownRadio`: the radio whose data the app shows. The one connected radio; with none connected,
+  the last one (`PreferredRadio`); with several connected, none, and every radio's data shows.
+  `AccessoryManager` sets it when a radio connects, finishes its handshake or disconnects.
+- Received by (T452): `receivedBy` on messages, positions, telemetry, PAX (which also gets
+  `packetId`), waypoints and trace routes. It lists the radios that received the row
+  (`",r1,r2,"`, `ReceivedBy`). Empty means not known yet, and shows for every radio.
+  - Filled after each packet's handlers run, for the radio that delivered it, also when another
+    radio delivered it first and the handlers were skipped (`markReceived`). The node-DB dump's
+    positions and telemetry, sent messages, change notes, waypoints and trace routes are tagged
+    where they're written.
+  - The backfill tags older rows with the store's radio (messages with their `localNodeNum`), the
+    backup merge with the backup's radio, `NodeRenumber` moves a radio's tag, and the backup copy
+    carries the field.
+- Node rows: with a shown radio, a node's last heard, signal, hops, channel, MQTT, favorite,
+  ignored and key verification are that radio's observation. When the shown radio changes, every
+  node is rewritten from the new one's observations (`showRadio`), and from all of them with
+  several connected.
+- Screens, with a shown radio: the node list, map, contacts and node pickers list the nodes it has
+  an observation of, plus itself (the Heard By lookup, which is hidden). Node details, the map's
+  positions and waypoints, the logs and charts, trace routes, the channel timelines and unread
+  counts read only rows it received. Direct messages are already its own (`localNodeNum`).
+- A position fix close to the last one updates that row only when the row is the same radio's,
+  and a fuzzed node's history is cleared only of the rows only that radio received.
+- Pruning stale nodes and the node cap use every radio's observations, not the row: a node
+  another radio keeps or heard recently stays. A favorite or ignore set with one radio shown is
+  recorded on that radio's observation only. Heard By, the Via picker for direct messages and the
+  radio's name in notifications show only with several connected.
+- A store with one radio is left as it is: no rewrite, every node listed, as on `main`. Rows from
+  before feature 021 have no tag until the backfill, which runs when a second radio joins.
+- Only the app sets the shown radio (`followsConnections`), not an `AccessoryManager` a test
+  makes; tests set it for one task (`ShownRadio.$override`).
+- Known limits, for review: Siri's message search isn't limited to the shown radio; a waypoint is
+  one row, so an edit heard by one radio shows for the others; the position and telemetry history
+  caps count every radio's rows together (messages are capped per radio); rows from before `receivedBy` whose receptions have
+  expired (30 days) are credited to the store's radio. On the Mac, the window of a radio that's
+  off shows the connected radio's data (layer 3).
 
 ### Layer 2b: several radios at once (T453; after layer 2a)
 - A session per radio and the handshake gate. Every radio reconnects as `main`'s does (T419–T432):

@@ -1,0 +1,210 @@
+//
+//  MeshPackets+ShownRadio.swift
+//  Meshtastic
+//
+//  Copyright(c) Meshtastic 2026.
+//
+
+import Foundation
+import MeshtasticProtobufs
+import OSLog
+import SwiftData
+
+// MARK: - One radio at a time (D-21)
+
+extension MeshPackets {
+
+	/// Rewrites every node's per-radio fields for `radio` (`ShownRadio`), after it changed: a
+	/// switch, a second radio connecting, one of several disconnecting. With a radio, a node shows
+	/// that radio's observation, and a node it hasn't observed is reset as a node new to it would
+	/// be on `main` (it isn't listed, `resetPerRadioFields`). With every radio (nil), a node shows the aggregate of all
+	/// observations (`applyAggregate`). The user's own radios and nodes no radio has observed (rows
+	/// from before feature 021 that the backfill hasn't reached) are left as they are.
+	///
+	/// Each node's latest position becomes the newest one the radio received, so the map and the
+	/// distance filter, which read the `latest` flag, show that radio's. A store with one radio is
+	/// left alone: its rows are that radio's already, as on `main`.
+	func showRadio(_ radio: Int64?) {
+		guard !invalidated else { return }
+		savePendingChanges(caller: "showRadio")
+		do {
+			guard try modelContext.fetchCount(FetchDescriptor<MyInfoEntity>()) > 1 else { return }
+			let observations = try modelContext.fetch(FetchDescriptor<NodeObservationEntity>())
+			let flagged = Dictionary(grouping: try modelContext.fetch(FetchDescriptor<PositionEntity>(predicate: #Predicate { $0.latest == true }))) {
+				$0.nodePosition?.num ?? 0
+			}
+			let byNode = Dictionary(grouping: observations, by: \.nodeNum)
+			let ownRadios = localRadioNums()
+			_ = lookupRadios(first: radio)
+			let voting = cachedConnectedRadios
+			let nodeNums = Array(byNode.keys.filter { !ownRadios.contains($0) })
+			var rewritten = 0
+			for start in stride(from: 0, to: nodeNums.count, by: 500) {
+				let chunk = Array(nodeNums[start..<min(start + 500, nodeNums.count)])
+				let nodes = try modelContext.fetch(FetchDescriptor<NodeInfoEntity>(predicate: #Predicate { chunk.contains($0.num) }))
+				for node in nodes {
+					guard let all = byNode[node.num] else { continue }
+					NodeObservationEntity.show(all, on: node, radio: radio, voting: voting, firstRadio: PreferredRadio.nodeNum)
+					try flagLatestPosition(of: node, radio: radio, flagged: flagged[node.num] ?? [])
+					rewritten += 1
+				}
+			}
+			try modelContext.save()
+			noteMessageChange()
+			Logger.data.info("🗄️ [MultiRadio] Showing \(radio.map { $0.toHex() } ?? "every radio", privacy: .public): \(rewritten) nodes rewritten")
+		} catch {
+			modelContext.rollback()
+			Logger.data.error("💥 [MultiRadio] Showing a radio failed: \(error.localizedDescription, privacy: .public)")
+		}
+	}
+
+	/// Flags the newest position of `node` that `radio` received (any radio's, with nil) as its
+	/// latest, in place of `flagged`, the rows flagged now.
+	private func flagLatestPosition(of node: NodeInfoEntity, radio: Int64?, flagged: [PositionEntity]) throws {
+		let nodeNum = node.num
+		var descriptor = FetchDescriptor<PositionEntity>(
+			predicate: ShownRows.positions(#Predicate<PositionEntity> { $0.nodePosition?.num == nodeNum }, radio: radio),
+			sortBy: [SortDescriptor(\PositionEntity.time, order: .reverse)]
+		)
+		descriptor.fetchLimit = 1
+		let newest = try modelContext.fetch(descriptor).first
+		for row in flagged where row !== newest && row.latest {
+			row.latest = false
+		}
+		if let newest, !newest.latest { newest.latest = true }
+		if node.latestPositionCache !== newest { node.latestPositionCache = newest }
+	}
+
+	/// Each of `nodeNums`' values across every radio's observation: the latest last heard, and
+	/// whether any radio keeps it (favorite or ignored). With a radio shown, a node row holds that
+	/// radio's values only, and pruning and the node cap mustn't delete a node another radio keeps
+	/// or heard recently (D-21).
+	func valuesAcrossRadios(of nodeNums: [Int64]) -> [Int64: (lastHeard: Date?, kept: Bool)] {
+		guard !nodeNums.isEmpty else { return [:] }
+		let descriptor = FetchDescriptor<NodeObservationEntity>(predicate: #Predicate { nodeNums.contains($0.nodeNum) })
+		let observations = (try? modelContext.fetch(descriptor)) ?? []
+		var result: [Int64: (lastHeard: Date?, kept: Bool)] = [:]
+		for observation in observations {
+			let current = result[observation.nodeNum] ?? (lastHeard: nil, kept: false)
+			let lastHeard = [current.lastHeard, observation.lastHeard].compactMap { $0 }.max()
+			result[observation.nodeNum] = (lastHeard, current.kept || observation.favorite || observation.ignored)
+		}
+		return result
+	}
+
+	/// Records `radioNum` on the rows `packet` stored (`receivedBy`), after its handlers ran, or
+	/// on the rows another radio stored for it when they were skipped (T041). Doesn't save: the
+	/// debounced save at the end of `processFromRadio` does.
+	func markReceived(packet: MeshPacket, radioNum: Int64) {
+		guard radioNum != 0, packet.id != 0, packet.from != 0, case let .decoded(data) = packet.payloadVariant else { return }
+		let fromNum = Int64(packet.from)
+		let packetId = Int64(packet.id)
+		do {
+			switch data.portnum {
+			case .textMessageApp, .detectionSensorApp, .alertApp, .replyApp, .rangeTestApp:
+				let key = MessageEntity.key(fromNum: fromNum, messageId: packetId)
+				var descriptor = FetchDescriptor<MessageEntity>(predicate: #Predicate { $0.messageKey == key })
+				descriptor.fetchLimit = 1
+				try tag(descriptor, radio: radioNum, \.receivedBy) { $0.messageKey == key }
+			case .positionApp:
+				var descriptor = FetchDescriptor<PositionEntity>(predicate: #Predicate { $0.nodePosition?.num == fromNum && $0.packetId == packetId })
+				descriptor.fetchLimit = 1
+				try tag(descriptor, radio: radioNum, \.receivedBy) { $0.packetId == packetId && $0.nodePosition?.num == fromNum }
+			case .telemetryApp:
+				var descriptor = FetchDescriptor<TelemetryEntity>(predicate: #Predicate { $0.nodeTelemetry?.num == fromNum && $0.packetId == packetId })
+				descriptor.fetchLimit = 1
+				try tag(descriptor, radio: radioNum, \.receivedBy) { $0.packetId == packetId && $0.nodeTelemetry?.num == fromNum }
+			case .paxcounterApp:
+				var descriptor = FetchDescriptor<PaxCounterEntity>(predicate: #Predicate { $0.paxNode?.num == fromNum && $0.packetId == packetId })
+				descriptor.fetchLimit = 1
+				try tag(descriptor, radio: radioNum, \.receivedBy) { $0.packetId == packetId && $0.paxNode?.num == fromNum }
+			case .waypointApp:
+				guard let waypoint = try? Waypoint(serializedBytes: data.payload), waypoint.id != 0 else { return }
+				let waypointId = Int64(waypoint.id)
+				var descriptor = FetchDescriptor<WaypointEntity>(predicate: #Predicate { $0.id == waypointId })
+				descriptor.fetchLimit = 1
+				try tag(descriptor, radio: radioNum, \.receivedBy) { $0.id == waypointId }
+			default:
+				return
+			}
+		} catch {
+			Logger.data.error("💥 [MultiRadio] Received-by tag failed: \(error.localizedDescription, privacy: .public)")
+		}
+		saveIfRetiring()
+	}
+
+	/// Adds `radio` to the rows `descriptor` finds, and to this context's unsaved rows that
+	/// `matches` (a fetch only sees what's saved, and a reused position row's new packet id isn't).
+	private func tag<T: PersistentModel>(
+		_ descriptor: FetchDescriptor<T>,
+		radio: Int64,
+		_ receivedBy: ReferenceWritableKeyPath<T, String>,
+		matches: (T) -> Bool
+	) throws {
+		var rows = try modelContext.fetch(descriptor)
+		let pending = (modelContext.insertedModelsArray + modelContext.changedModelsArray).lazy.compactMap { $0 as? T }
+		for row in pending where !rows.contains(where: { $0 === row }) && !row.isDeleted && matches(row) {
+			rows.append(row)
+		}
+		for row in rows {
+			let tagged = ReceivedBy.adding(radio, to: row[keyPath: receivedBy])
+			if tagged != row[keyPath: receivedBy] { row[keyPath: receivedBy] = tagged }
+		}
+	}
+}
+
+extension NodeObservationEntity {
+
+	/// Writes `node`'s per-radio fields for `radio` from `all`, the node's observations
+	/// (`MeshPackets.showRadio`). `voting` are the radios whose favorite / ignore count with every
+	/// radio shown (T164).
+	static func show(_ all: [NodeObservationEntity], on node: NodeInfoEntity, radio: Int64?, voting: Set<Int64>, firstRadio: Int64) {
+		guard let radio else {
+			if all.count == 1, let only = all.first {
+				only.show(on: node)
+			} else if all.count > 1 {
+				applyAggregate(all, to: node, firstRadio: firstRadio)
+				let voters = all.filter { voting.contains($0.radioNum) }
+				node.favorite = voters.contains { $0.favorite }
+				node.ignored = voters.contains { $0.ignored }
+				node.isKeyManuallyVerified = voters.contains { $0.isKeyManuallyVerified }
+			}
+			return
+		}
+		if let own = all.first(where: { $0.radioNum == radio }) {
+			own.show(on: node)
+		} else {
+			resetPerRadioFields(of: node)
+		}
+	}
+
+	/// Copies this observation onto its node, as the one radio's view of it.
+	func show(on node: NodeInfoEntity) {
+		node.firstHeard = firstHeard
+		node.lastHeard = lastHeard
+		node.hopsAway = hopsAway
+		node.snr = snr
+		node.rssi = rssi
+		node.viaMqtt = viaMqtt
+		node.channel = channel
+		node.favorite = favorite
+		node.ignored = ignored
+		node.isKeyManuallyVerified = isKeyManuallyVerified
+		node.heardOnCurrentLora = heardOnCurrentLora
+	}
+
+	/// A node the shown radio hasn't observed: the fields a node new to it starts with on `main`,
+	/// apart from when it was heard, which pruning and the node cap read (`valuesAcrossRadios`).
+	/// It isn't listed, and the radio's first packet from it writes its last heard.
+	static func resetPerRadioFields(of node: NodeInfoEntity) {
+		node.hopsAway = 0
+		node.snr = 0
+		node.rssi = 0
+		node.viaMqtt = false
+		node.channel = 0
+		node.favorite = false
+		node.ignored = false
+		node.isKeyManuallyVerified = false
+		node.heardOnCurrentLora = nil
+	}
+}

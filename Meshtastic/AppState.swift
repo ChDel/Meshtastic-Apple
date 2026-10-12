@@ -96,9 +96,9 @@ class AppState: ObservableObject {
 		// iOS 26 (SIGTRAP / heap corruption from the @Query machinery). Fetch all unread messages
 		// and split channel vs DM in Swift — unread counts are small so this is inexpensive.
 		let unreadDescriptor = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> { msg in
+			predicate: ShownRows.messages(#Predicate<MessageEntity> { msg in
 				msg.isEmoji == false && msg.read == false
-			}
+			})
 		)
 		let unread = (try? context.fetch(unreadDescriptor)) ?? []
 		let channelCount = unread.filter { $0.toUser == nil }.count

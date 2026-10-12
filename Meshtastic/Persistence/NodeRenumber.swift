@@ -136,6 +136,27 @@ enum NodeRenumber {
 			reception.toNum = swap(reception.toNum, oldNum, newNum)
 			reception.key = PacketReceptionEntity.key(radioNum: reception.radioNum, fromNum: reception.fromNum, packetId: reception.packetId)
 		}
+
+		// The radios that received each shared row (D-21).
+		let token = ReceivedBy.token(oldNum)
+		for row in try context.fetch(FetchDescriptor<MessageEntity>(predicate: #Predicate { $0.receivedBy.contains(token) })) {
+			row.receivedBy = ReceivedBy.renumbering(row.receivedBy, from: oldNum, to: newNum)
+		}
+		for row in try context.fetch(FetchDescriptor<PositionEntity>(predicate: #Predicate { $0.receivedBy.contains(token) })) {
+			row.receivedBy = ReceivedBy.renumbering(row.receivedBy, from: oldNum, to: newNum)
+		}
+		for row in try context.fetch(FetchDescriptor<TelemetryEntity>(predicate: #Predicate { $0.receivedBy.contains(token) })) {
+			row.receivedBy = ReceivedBy.renumbering(row.receivedBy, from: oldNum, to: newNum)
+		}
+		for row in try context.fetch(FetchDescriptor<PaxCounterEntity>(predicate: #Predicate { $0.receivedBy.contains(token) })) {
+			row.receivedBy = ReceivedBy.renumbering(row.receivedBy, from: oldNum, to: newNum)
+		}
+		for row in try context.fetch(FetchDescriptor<WaypointEntity>(predicate: #Predicate { $0.receivedBy.contains(token) })) {
+			row.receivedBy = ReceivedBy.renumbering(row.receivedBy, from: oldNum, to: newNum)
+		}
+		for row in try context.fetch(FetchDescriptor<TraceRouteEntity>(predicate: #Predicate { $0.receivedBy.contains(token) })) {
+			row.receivedBy = ReceivedBy.renumbering(row.receivedBy, from: oldNum, to: newNum)
+		}
 	}
 
 	private static func swap(_ value: Int64, _ oldNum: Int64, _ newNum: Int64) -> Int64 {

@@ -52,6 +52,10 @@ final class MessageEntity {
 	/// Node number of the local radio this message belongs to: the radio that received it, or the
 	/// one it was sent through. Scopes direct messages to the radio in the conversation.
 	var localNodeNum: Int64?
+	/// The local radios that received this message or sent it (`ReceivedBy`, D-21). A channel
+	/// message heard by several radios is stored once; with one radio at a time the channel shows
+	/// only that radio's. Empty when not known yet, which shows for every radio.
+	var receivedBy: String = ""
 	/// `ChannelIdentity` key of the channel, so channel messages group across radios whose slot
 	/// indexes differ. Nil for direct messages.
 	var channelKey: String?

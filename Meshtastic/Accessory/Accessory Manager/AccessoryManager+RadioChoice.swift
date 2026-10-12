@@ -208,10 +208,12 @@ extension AccessoryManager {
 	/// Sets the user's choice on every radio's observation of `node`, so the node's combined flag
 	/// (any radio, T164) is what the user chose until a radio's node DB says otherwise. Saved
 	/// with the node.
-	/// `radios` limits it to those radios' observations.
+	/// `radios` limits it to those radios' observations. With one radio shown it's that radio's
+	/// only: the others aren't told, as on `main`, where they're in other stores (D-21).
 	private func recordChoice(on node: NodeInfoEntity, radios: [Int64]? = nil, _ apply: (NodeObservationEntity) -> Void) {
 		guard let context = node.modelContext else { return }
 		let nodeNum = node.num
+		let radios = radios ?? ShownRadio.nodeNum.map { [$0] }
 		let observations = (try? context.fetch(FetchDescriptor<NodeObservationEntity>(predicate: #Predicate { $0.nodeNum == nodeNum }))) ?? []
 		for observation in observations where radios?.contains(observation.radioNum) ?? true {
 			apply(observation)

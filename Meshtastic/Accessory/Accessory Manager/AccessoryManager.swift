@@ -283,12 +283,18 @@ class AccessoryManager: ObservableObject {
 	/// The live connection, if any. A `RadioSession` rather than a bare (device, connection) pair
 	/// so every event and handler can carry which connection it belongs to (feature 021).
 	var activeConnection: RadioSession? {
-		didSet { Logger.datadog.setConnectedRadioCount(connectedRadioCount) }
+		didSet {
+			Logger.datadog.setConnectedRadioCount(connectedRadioCount)
+			updateShownRadio()
+		}
 	}
 	/// Feature 021: radios connected alongside the first one (`activeConnection`), by device
 	/// id. See `AccessoryManager+AdditionalRadios.swift`.
 	@Published var additionalRadios: [UUID: RadioSession] = [:] {
-		didSet { Logger.datadog.setConnectedRadioCount(connectedRadioCount) }
+		didSet {
+			Logger.datadog.setConnectedRadioCount(connectedRadioCount)
+			updateShownRadio()
+		}
 	}
 	/// Connects in progress, the first radio's and others', by device id (T071): one at a time per radio.
 	var connectAttempts: [UUID: ConnectAttempt] = [:]
@@ -1290,7 +1296,7 @@ class AccessoryManager: ObservableObject {
 				case .remoteHardwareApp:
 					Logger.mesh.info("[Remote Hardware] packet received from \(packet.from.toHex(), privacy: .public)")
 				case .positionApp:
-					await MeshPackets.shared.upsertPositionPacket(packet: packet)
+					await MeshPackets.shared.upsertPositionPacket(packet: packet, radioNum: session.nodeNum)
 					WatchSessionManager.shared.sendNodesToWatch()
 					// Broadcast position to TAK clients
 					if let position = try? Position(serializedBytes: data.payload) {
@@ -1396,7 +1402,7 @@ class AccessoryManager: ObservableObject {
 						}
 					}
 				case .paxcounterApp:
-					await MeshPackets.shared.paxCounterPacket(packet: decodedInfo.packet)
+					await MeshPackets.shared.paxCounterPacket(packet: decodedInfo.packet, radioNum: session.nodeNum)
 				case .mapReportApp:
 					Logger.mesh.info("[Map Report] packet received from \(packet.from.toHex(), privacy: .public)")
 				case .meshBeaconApp:
@@ -1442,6 +1448,11 @@ class AccessoryManager: ObservableObject {
 				case .unknownApp:
 					Logger.mesh.info("[Unknown] packet received from \(packet.from.toHex(), privacy: .public)")
 				}
+			}
+			// The rows this packet stored, or another radio stored first, record that this radio
+			// received it (D-21).
+			if reception != .untracked, let radioNum = session.nodeNum {
+				await MeshPackets.shared.markReceived(packet: packet, radioNum: radioNum)
 			}
 			// Flush via the debouncer rather than saving immediately. This runs for
 			// EVERY packet, so an immediate save here force-flushed the whole context

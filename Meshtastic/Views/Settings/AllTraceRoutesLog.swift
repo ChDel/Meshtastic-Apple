@@ -17,7 +17,13 @@ struct AllTraceRoutesLog: View {
 	@EnvironmentObject var accessoryManager: AccessoryManager
 
 	@Query(sort: \TraceRouteEntity.time, order: .reverse)
-	private var traceRoutes: [TraceRouteEntity]
+	private var allTraceRoutes: [TraceRouteEntity]
+	@ObservedObject private var shownRadio = ShownRadio.shared
+	/// The shown radio's routes (D-21), every radio's with several connected.
+	private var traceRoutes: [TraceRouteEntity] {
+		_ = shownRadio.radio
+		return allTraceRoutes.filter { ShownRows.shows($0.receivedBy) }
+	}
 	@Query private var nodes: [NodeInfoEntity]
 
 	@State private var selectedRouteID: PersistentIdentifier?

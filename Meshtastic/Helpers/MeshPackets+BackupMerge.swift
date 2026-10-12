@@ -95,6 +95,21 @@ extension MeshPackets {
 		return ((try? modelContext.fetchCount(messages)) ?? 0) > 0
 	}
 
+	/// Whether rows wait for the radios that received them (`receivedBy`, D-21). Rows from before
+	/// feature 021 have no radio of any kind (`hasPendingBackfill`); later ones were written before
+	/// the field, with their radio recorded otherwise.
+	func hasPendingReceivedBy() -> Bool {
+		var messages = FetchDescriptor<MessageEntity>(predicate: #Predicate { $0.receivedBy == "" })
+		messages.fetchLimit = 1
+		if ((try? modelContext.fetchCount(messages)) ?? 0) > 0 { return true }
+		var positions = FetchDescriptor<PositionEntity>(predicate: #Predicate { $0.receivedBy == "" })
+		positions.fetchLimit = 1
+		if ((try? modelContext.fetchCount(positions)) ?? 0) > 0 { return true }
+		var telemetry = FetchDescriptor<TelemetryEntity>(predicate: #Predicate { $0.receivedBy == "" })
+		telemetry.fetchLimit = 1
+		return ((try? modelContext.fetchCount(telemetry)) ?? 0) > 0
+	}
+
 	/// Merges each backup into the shared store, on the ingest actor so no packet write can race it.
 	///
 	/// The store's own backfill is drained first: the merge matches messages on `messageKey`, and a

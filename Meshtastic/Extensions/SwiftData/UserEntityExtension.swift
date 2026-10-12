@@ -58,7 +58,7 @@ extension UserEntity {
 		let userNum = self.num
 		let portNum: Int32 = 10
 		var descriptor = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> { $0.fromUser?.num == userNum && $0.portNum == portNum },
+			predicate: ShownRows.messages(#Predicate<MessageEntity> { $0.fromUser?.num == userNum && $0.portNum == portNum }),
 			sortBy: [SortDescriptor(\MessageEntity.messageTimestamp)]
 		)
 		return (try? ctx.fetch(descriptor)) ?? []
@@ -98,11 +98,11 @@ extension UserEntity {
 		let userNum = self.num
 		let portNum: Int32 = 10
 		var descriptor = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> {
+			predicate: ShownRows.messages(#Predicate<MessageEntity> {
 				$0.fromUser?.num == userNum
 				&& $0.toUser != nil
 				&& $0.isEmoji == false && $0.admin == false && $0.portNum != portNum
-			},
+			}),
 			sortBy: [
 				SortDescriptor(\MessageEntity.messageTimestamp, order: .reverse),
 				SortDescriptor(\MessageEntity.messageId, order: .reverse)
@@ -119,10 +119,10 @@ extension UserEntity {
 		let userNum = self.num
 		let portNum: Int32 = 10
 		var descriptor = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> {
+			predicate: ShownRows.messages(#Predicate<MessageEntity> {
 				$0.toUser?.num == userNum
 				&& $0.isEmoji == false && $0.admin == false && $0.portNum != portNum
-			},
+			}),
 			sortBy: [
 				SortDescriptor(\MessageEntity.messageTimestamp, order: .reverse),
 				SortDescriptor(\MessageEntity.messageId, order: .reverse)
@@ -139,12 +139,12 @@ extension UserEntity {
 		let userNum = self.num
 		let portNum: Int32 = 10
 		let descriptor = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> {
+			predicate: ShownRows.messages(#Predicate<MessageEntity> {
 				$0.fromUser?.num == userNum
 				&& $0.toUser != nil
 				&& (!unreadOnly || $0.read == false)
 				&& $0.isEmoji == false && $0.admin == false && $0.portNum != portNum
-			}
+			})
 		)
 		return try context.fetchCount(descriptor)
 	}
@@ -154,11 +154,11 @@ extension UserEntity {
 		let userNum = self.num
 		let portNum: Int32 = 10
 		let descriptor = FetchDescriptor<MessageEntity>(
-			predicate: #Predicate<MessageEntity> {
+			predicate: ShownRows.messages(#Predicate<MessageEntity> {
 				$0.toUser?.num == userNum
 				&& (!unreadOnly || $0.read == false)
 				&& $0.isEmoji == false && $0.admin == false && $0.portNum != portNum
-			}
+			})
 		)
 		return try context.fetchCount(descriptor)
 	}

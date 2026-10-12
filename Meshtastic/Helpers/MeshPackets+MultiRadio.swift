@@ -125,9 +125,10 @@ extension MeshPackets {
 	}
 
 	/// The short name of the radio `message` came in on, when the store knows more than one of
-	/// the user's radios; nil otherwise, so single-radio notifications don't change.
+	/// the user's radios and several are connected; nil otherwise, so notifications with one radio
+	/// at a time don't change (D-21).
 	func receivingRadioName(for message: MessageEntity) -> String? {
-		guard let radioNum = message.localNodeNum,
+		guard ShownRadio.nodeNum == nil, let radioNum = message.localNodeNum,
 			  ((try? modelContext.fetchCount(FetchDescriptor<MyInfoEntity>())) ?? 0) > 1 else { return nil }
 		var descriptor = FetchDescriptor<UserEntity>(predicate: #Predicate { $0.num == radioNum })
 		descriptor.fetchLimit = 1
@@ -306,8 +307,10 @@ extension MeshPackets {
 	/// True when several of the user's radios observe `nodeNum`: its hops and channel slot are then
 	/// the aggregate's (`applyAggregate`), and a packet handler mustn't overwrite them with the
 	/// radio that delivered this packet (T204). With one radio the handlers write them as before.
+	/// With one radio shown (D-21) they never are: the node is that radio's view.
 	func nodeFieldsAreAggregated(_ nodeNum: Int64) -> Bool {
-		((try? observations(ofNode: nodeNum))?.count ?? 0) > 1
+		guard ShownRadio.nodeNum == nil else { return false }
+		return ((try? observations(ofNode: nodeNum))?.count ?? 0) > 1
 	}
 
 	/// Saved and still-unsaved observations of one node, by every local radio (`radioNum` first).
@@ -331,6 +334,9 @@ extension MeshPackets {
 
 	/// The radio's observation of `node`, created if missing. The first observation of a node
 	/// starts from the node's own fields: until now they were the one connected radio's view.
+	/// Another radio's view isn't this one's: a later radio's starts fresh, favorite and ignore
+	/// included, as the node would be new to it on `main` (D-21). With several radios shown, the
+	/// node's favorite and ignore are any radio's (`recordNodeDBObservation`).
 	func observation(of node: NodeInfoEntity, by radioNum: Int64, among existing: [NodeObservationEntity]) -> NodeObservationEntity {
 		if let found = existing.first(where: { $0.radioNum == radioNum }) {
 			return found
@@ -344,12 +350,12 @@ extension MeshPackets {
 			observation.rssi = node.rssi
 			observation.viaMqtt = node.viaMqtt
 			observation.channel = node.channel
+			observation.favorite = node.favorite
+			observation.ignored = node.ignored
+			observation.isKeyManuallyVerified = node.isKeyManuallyVerified
 		} else {
 			observation.firstHeard = Date()
 		}
-		observation.favorite = node.favorite
-		observation.ignored = node.ignored
-		observation.isKeyManuallyVerified = node.isKeyManuallyVerified
 		modelContext.insert(observation)
 		return observation
 	}
@@ -389,7 +395,11 @@ extension MeshPackets {
 				noteHeardOnCurrentLoraChange()
 			}
 			let all = existing.contains { $0 === observation } ? existing : existing + [observation]
-			if all.count > 1 {
+			if let shown = ShownRadio.nodeNum {
+				// One radio shown (D-21): the node is its view. `nodeInfoPacket` only moves the last
+				// heard forward, which on a node another radio heard later would keep that radio's.
+				if shown == radioNum { observation.show(on: node) }
+			} else if all.count > 1 {
 				NodeObservationEntity.applyAggregate(all, to: node, firstRadio: PreferredRadio.nodeNum)
 				// FR-022: favorite, ignored and a verified key hold if any of the user's radios says
 				// so, not whichever radio's node DB came last (T164). Radios only a merged backup
