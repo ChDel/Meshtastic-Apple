@@ -285,6 +285,7 @@ class AccessoryManager: ObservableObject {
 	var activeConnection: RadioSession? {
 		didSet {
 			Logger.datadog.setConnectedRadioCount(connectedRadioCount)
+			if activeConnection != nil { firstRadioComingBack = nil }
 			updateShownRadio()
 		}
 	}
@@ -349,8 +350,20 @@ class AccessoryManager: ObservableObject {
 	/// Sessions of additional radios that have been disconnected. Their late events are
 	/// dropped rather than mistaken for the first radio's.
 	var retiredAdditionalSessionIDs: Set<UUID> = []
-	/// Reconnect loops for additional radios that dropped, by device id (T063).
-	var additionalRadioReconnects: [UUID: Task<Void, Never>] = [:]
+	/// Reconnect loops for additional radios that dropped, by device id (T063). A radio waiting in
+	/// one still counts for the shown radio (review V56-5).
+	var additionalRadioReconnects: [UUID: Task<Void, Never>] = [:] {
+		didSet { updateShownRadio() }
+	}
+	/// The first radio's node number after it dropped, while the app brings it back: it still
+	/// counts for the shown radio, so a short drop doesn't switch every screen to the other
+	/// radios' data and back (review V56-5). Cleared when a first radio connects or the user
+	/// disconnects it.
+	var firstRadioComingBack: Int64?
+	/// The pending update of the shown radio (`updateShownRadio`).
+	var shownRadioUpdate: Task<Void, Never>?
+	/// Counts the updates, so an older one that finishes late doesn't win.
+	var shownRadioGeneration = 0
 	/// Each loop's wake-up for discovery seeing its radio (`radioSeen`).
 	var radioSightings: [UUID: AsyncStream<Void>.Continuation] = [:]
 	/// Radios iOS restored alongside the first one, until its restore has started
@@ -868,6 +881,11 @@ class AccessoryManager: ObservableObject {
 		Logger.datadog.clearRadioContext()
 
 		let closingNodeNum = activeConnection?.device.num ?? activeDeviceNum
+		// A drop the app will bring the radio back from, not the user's disconnect or a switch.
+		if activeConnection != nil, let closingNodeNum, !userRequestedConnectionCancellation,
+		   shouldAutomaticallyConnectToPreferredPeripheralAfterError, !isSwitchingDevices {
+			firstRadioComingBack = closingNodeNum
+		}
 		// The connection's own state lives on its session (T069); keep hold of it while it's torn down.
 		let closing = activeConnection
 
@@ -938,6 +956,7 @@ class AccessoryManager: ObservableObject {
 			additionalRadioReconnects.removeValue(forKey: disconnectedId)?.cancel()
 		}
 		self.userRequestedConnectionCancellation = true
+		firstRadioComingBack = nil
 		firstRadioReleasedForUpdate = forUpdate
 		// Its window shows it off (W-02), unless it's only released for a firmware update
 		// (review V11 W1). Told before the teardown, while the one window still shows it: once

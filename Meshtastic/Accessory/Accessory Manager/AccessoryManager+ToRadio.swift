@@ -449,7 +449,7 @@ extension AccessoryManager {
 					newMessage.fromNum = fromUserNum
 					newMessage.messageKey = MessageEntity.key(fromNum: fromUserNum, messageId: newMessage.messageId)
 					newMessage.localNodeNum = fromUserNum
-newMessage.receivedBy = ReceivedBy.adding(fromUserNum, to: "")
+					newMessage.receivedBy = ReceivedBy.adding(fromUserNum, to: "")
 					if toUserNum > 0 {
 						newMessage.toNum = toUserNum
 					} else {

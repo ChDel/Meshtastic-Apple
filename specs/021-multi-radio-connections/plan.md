@@ -414,6 +414,12 @@ Contents:
     across radios). Their cost is measured on a large store (`PerformanceSeedData`) before the pull
     request opens; if it shows, these writes wait for layer 2 at no loss: the backfill seeds
     observations from the nodes, and receptions only last 30 days (V55-6).
+  - `receivedBy` (review V56-3): the field, the tags written when a row is stored, and its
+    backfill, which the background pass runs on every store. Shipping the backfill in layer 1's
+    releases tags most stores before 2a reads the field. It rewrites the biggest tables once, in
+    background chunks; that cost is part of the same measurement. `markReceived` (tagging a row
+    another radio stored first) and the tagging before a radio is first shown go with 2a: with one
+    radio there's nothing to tag after the fact.
 
 What users see with one radio: as on `main`, apart from two things. Messages from two senders that
 share a packet id stay separate, in the store and in the conversation. A channel change leaves a
@@ -423,7 +429,8 @@ Not in it: switching without the clear and restore, the backup merge (D-09), per
 removal (D-18), the per-radio message queries, Heard By. Those come with layer 2, which turns them
 on.
 
-Estimated size: about 35 files, 2,500 lines of app code and 2,000 of tests.
+Estimated size: about 37 files, 2,800 lines of app code and 2,200 of tests (re-estimated with T450,
+T383 and `receivedBy`, review V56-3; the count at the cut decides).
 
 ### Opened alongside layer 1 (independent of it; the owner's yes, 2026-10-11)
 - `refactor/radio-session` (T443): the connected radio becomes a `RadioSession`. Each event is
@@ -444,11 +451,19 @@ Estimated size: about 35 files, 2,500 lines of app code and 2,000 of tests.
 - The one-time merge of per-radio backups (D-09), each backup's rows tagged with its radio, and
   per-radio resets and removal (D-18). Pruning and eviction spare the user's radios (T424–T426).
 - What users see: switching is the same as on `main`, without the copy and clear in between.
+- Its own checks: `showRadio` timed on a large store (`PerformanceSeedData`), since it runs during a
+  connect, ahead of the node database download (review V56-6); on iPhone with two radios, that a
+  short drop of one doesn't change what's shown (review V56-5, needs a device check).
 
 #### How the branch does it (T454)
 - `ShownRadio`: the radio whose data the app shows. The one connected radio; with none connected,
   the last one (`PreferredRadio`); with several connected, none, and every radio's data shows.
-  `AccessoryManager` sets it when a radio connects, finishes its handshake or disconnects.
+  `AccessoryManager` sets it when a radio connects, finishes its handshake or disconnects, shortly
+  after, with what's connected then.
+  - A radio the app is bringing back after a drop still counts: the first radio while it
+    reconnects on its own, the others while they wait in their reconnect loops. So only a
+    disconnect, a removal or a switch changes what's shown (review V56-5).
+  - None while the store holds one radio, so nothing is filtered, as on `main` (review V56-1).
 - Received by (T452): `receivedBy` on messages, positions, telemetry, PAX (which also gets
   `packetId`), waypoints and trace routes. It lists the radios that received the row
   (`",r1,r2,"`, `ReceivedBy`). Empty means not known yet, and shows for every radio.
@@ -458,11 +473,16 @@ Estimated size: about 35 files, 2,500 lines of app code and 2,000 of tests.
     where they're written.
   - The backfill tags older rows with the store's radio (messages with their `localNodeNum`), the
     backup merge with the backup's radio, `NodeRenumber` moves a radio's tag, and the backup copy
-    carries the field.
+    carries the field. The background pass runs the backfill on every store, one radio or several.
+  - Before a radio is first shown, rows still untagged are tagged with the store's own radio (the
+    backfill's recorded owner, or the only other radio stored), so none of them show for the new
+    one (`tagRowsBeforeShowing`, review V56-2). A joining radio's backfill counts untagged rows as
+    pending too, and the recorded owner is kept until both kinds are done.
 - Node rows: with a shown radio, a node's last heard, signal, hops, channel, MQTT, favorite,
   ignored and key verification are that radio's observation. When the shown radio changes, every
   node is rewritten from the new one's observations (`showRadio`), and from all of them with
-  several connected.
+  several connected. A node's latest position is fetched again only when its flagged row can be
+  the wrong one (review V56-6).
 - Screens, with a shown radio: the node list, map, contacts and node pickers list the nodes it has
   an observation of, plus itself (the Heard By lookup, which is hidden). Node details, the map's
   positions and waypoints, the logs and charts, trace routes, the channel timelines and unread
@@ -473,15 +493,20 @@ Estimated size: about 35 files, 2,500 lines of app code and 2,000 of tests.
   another radio keeps or heard recently stays. A favorite or ignore set with one radio shown is
   recorded on that radio's observation only. Heard By, the Via picker for direct messages and the
   radio's name in notifications show only with several connected.
-- A store with one radio is left as it is: no rewrite, every node listed, as on `main`. Rows from
-  before feature 021 have no tag until the backfill, which runs when a second radio joins.
+- A store with one radio is left as it is: no radio shown, no rewrite, every node listed, as on
+  `main`.
 - Only the app sets the shown radio (`followsConnections`), not an `AccessoryManager` a test
   makes; tests set it for one task (`ShownRadio.$override`).
-- Known limits, for review: Siri's message search isn't limited to the shown radio; a waypoint is
-  one row, so an edit heard by one radio shows for the others; the position and telemetry history
-  caps count every radio's rows together (messages are capped per radio); rows from before `receivedBy` whose receptions have
-  expired (30 days) are credited to the store's radio. On the Mac, the window of a radio that's
-  off shows the connected radio's data (layer 3).
+- Known limits: Siri's message search isn't limited to the shown radio; a waypoint is one row,
+  so an edit heard by one radio shows for the others; rows from before `receivedBy` whose
+  receptions have expired (30 days) are credited to the store's radio.
+- Open, for the owner (review V56):
+  - The position and telemetry history caps (25,000 positions a node, 5,000 readings a type)
+    count every radio's rows together, so one radio's history can end up shorter than in its own
+    store on `main`. Messages are capped per radio already.
+  - On the Mac, the window of a radio that's off shows the connected radio's data. The node rows
+    hold one radio's view at a time, so two windows can't show two radios' views of a node
+    (V56-4). Settle before 2a is cut.
 
 ### Layer 2b: several radios at once (T453; after layer 2a)
 - A session per radio and the handshake gate. Every radio reconnects as `main`'s does (T419–T432):

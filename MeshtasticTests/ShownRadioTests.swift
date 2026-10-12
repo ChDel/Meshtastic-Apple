@@ -110,6 +110,47 @@ struct ShownRadioTests {
 		#expect(ShownRadio.radio(connected: [0, radioB], preferred: radioA) == radioB)
 	}
 
+	@Test("A store with one radio shows no radio, so nothing is filtered (V56-1)")
+	func storeWithOneRadio() async throws {
+		let container = try makeContainer()
+		try seed(radios: [radioA], nodes: [], in: container)
+		let packets = await makePackets(container)
+		#expect(await packets.radioToShow(present: [radioA], preferred: radioA) == nil)
+
+		try seed(radios: [radioB], nodes: [], in: container)
+		#expect(await packets.radioToShow(present: [radioA], preferred: radioA) == radioA)
+		#expect(await packets.radioToShow(present: [], preferred: radioB) == radioB)
+		#expect(await packets.radioToShow(present: [radioA, radioB], preferred: radioA) == nil)
+		// A radio not stored yet (before its MyInfo) keeps what's shown.
+		let kept = await showing(radioA) { await packets.radioToShow(present: [remote], preferred: remote) }
+		#expect(kept == radioA)
+	}
+
+	@Test("Before a new radio is first shown, the store's untagged rows go to its own radio (V56-2)")
+	func untaggedRowsBeforeANewRadio() async throws {
+		let container = try makeContainer()
+		try seed(radios: [radioA, radioB], nodes: [remote], in: container)
+		let context = ModelContext(container)
+		let stored = try #require(try context.fetch(FetchDescriptor<NodeInfoEntity>(predicate: #Predicate { $0.num == 0x1234_5678 })).first)
+		let message = MessageEntity()
+		message.messageId = 3
+		message.fromNum = remote
+		message.toNum = MultiRadioBackfill.broadcastNum
+		message.messageKey = MessageEntity.key(fromNum: remote, messageId: 3)
+		context.insert(message)
+		let position = PositionEntity()
+		position.nodePosition = stored
+		context.insert(position)
+		try context.save()
+		let packets = await makePackets(container)
+
+		await packets.tagRowsBeforeShowing(radioB, recordedOwner: radioB)
+		let check = ModelContext(container)
+		#expect(try check.fetch(FetchDescriptor<MessageEntity>()).first?.receivedBy == ReceivedBy.token(radioA))
+		#expect(try check.fetch(FetchDescriptor<PositionEntity>()).first?.receivedBy == ReceivedBy.token(radioA))
+		#expect(!(await packets.hasPendingReceivedBy()))
+	}
+
 	@Test("Received by lists each radio once and renames one")
 	func receivedByValue() {
 		var value = ReceivedBy.adding(radioA, to: "")

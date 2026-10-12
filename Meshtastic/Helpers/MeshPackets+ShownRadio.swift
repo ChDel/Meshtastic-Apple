@@ -14,6 +14,53 @@ import SwiftData
 
 extension MeshPackets {
 
+	/// The radio to show for `present` (the connected radios, and the ones coming back after a
+	/// drop) and `preferred` (`ShownRadio.radio`). Nil while the store holds one radio: its rows
+	/// are that radio's, and nothing filters them, as on `main` (review V56-1). A radio not stored
+	/// yet (before its MyInfo) keeps what's shown now.
+	func radioToShow(present: [Int64], preferred: Int64) -> Int64? {
+		let stored = localRadioNums()
+		guard stored.count > 1 else { return nil }
+		let radio = ShownRadio.radio(connected: present.filter { stored.contains($0) }, preferred: preferred)
+		if let radio, !stored.contains(radio) { return ShownRadio.nodeNum }
+		return radio
+	}
+
+	/// Before `radio` is first shown: rows without the radios that received them yet belong to
+	/// the store's own radio, so they're tagged with it first, or they'd show for `radio` too
+	/// (review V56-2). The owner is the one the backfill recorded (`recordedOwner`), or the only
+	/// other radio stored. Nothing when it's `radio` itself or unknown.
+	func tagRowsBeforeShowing(_ radio: Int64, recordedOwner: Int64) async {
+		guard !invalidated, hasPendingReceivedBy() else { return }
+		let others = localRadioNums().subtracting([radio])
+		let owner: Int64
+		if recordedOwner != 0, recordedOwner != radio, others.contains(recordedOwner) {
+			owner = recordedOwner
+		} else if others.count == 1, let only = others.first {
+			owner = only
+		} else {
+			return
+		}
+		// Only this pass: the rest of the backfill runs as a radio joins, before its first packet
+		// (`backfillBeforeAnotherRadioJoins`, T220).
+		var filled = 0
+		while !invalidated {
+			do {
+				savePendingChanges(caller: "tagRowsBeforeShowing")
+				let chunk = try MultiRadioBackfill.backfillReceivedBy(in: modelContext, ownRadio: owner, limit: 2000)
+				guard chunk > 0 else { break }
+				try modelContext.save()
+				filled += chunk
+			} catch {
+				modelContext.rollback()
+				Logger.data.error("💥 [MultiRadio] Tagging before showing a radio failed: \(error.localizedDescription, privacy: .public)")
+				return
+			}
+			await Task.yield()
+		}
+		Logger.data.info("🧭 [MultiRadio] Tagged \(filled) rows with \(owner.toHex(), privacy: .public) before showing \(radio.toHex(), privacy: .public)")
+	}
+
 	/// Rewrites every node's per-radio fields for `radio` (`ShownRadio`), after it changed: a
 	/// switch, a second radio connecting, one of several disconnecting. With a radio, a node shows
 	/// that radio's observation, and a node it hasn't observed is reset as a node new to it would
@@ -45,7 +92,7 @@ extension MeshPackets {
 				for node in nodes {
 					guard let all = byNode[node.num] else { continue }
 					NodeObservationEntity.show(all, on: node, radio: radio, voting: voting, firstRadio: PreferredRadio.nodeNum)
-					try flagLatestPosition(of: node, radio: radio, flagged: flagged[node.num] ?? [])
+					try flagLatestPosition(of: node, radio: radio, flagged: flagged[node.num] ?? [], observations: all.count)
 					rewritten += 1
 				}
 			}
@@ -60,7 +107,15 @@ extension MeshPackets {
 
 	/// Flags the newest position of `node` that `radio` received (any radio's, with nil) as its
 	/// latest, in place of `flagged`, the rows flagged now.
-	private func flagLatestPosition(of node: NodeInfoEntity, radio: Int64?, flagged: [PositionEntity]) throws {
+	///
+	/// No fetch when nothing can move (review V56-6): the ingest flags each new row, so a flagged
+	/// row the radio received is its newest; with every radio, so is the one flagged row of a node
+	/// one radio observes.
+	private func flagLatestPosition(of node: NodeInfoEntity, radio: Int64?, flagged: [PositionEntity], observations: Int) throws {
+		if flagged.count == 1, let only = flagged.first {
+			if let radio, ReceivedBy.shows(only.receivedBy, for: radio) { return }
+			if radio == nil, observations == 1 { return }
+		}
 		let nodeNum = node.num
 		var descriptor = FetchDescriptor<PositionEntity>(
 			predicate: ShownRows.positions(#Predicate<PositionEntity> { $0.nodePosition?.num == nodeNum }, radio: radio),

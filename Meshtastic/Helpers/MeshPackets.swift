@@ -1848,7 +1848,7 @@ actor MeshPackets {
 			let telemetry = TelemetryEntity()
 			modelContext.insert(telemetry)
 			telemetry.packetId = Int64(packet.id)
-telemetry.receivedBy = ReceivedBy.adding(connectedNode, to: "")
+			telemetry.receivedBy = ReceivedBy.adding(connectedNode, to: "")
 			/// Currently only Device Metrics and Environment Telemetry are supported in the app
 			if telemetryMessage.variant == Telemetry.OneOf_Variant.deviceMetrics(telemetryMessage.deviceMetrics) {
 				// Device Metrics
@@ -2212,7 +2212,7 @@ telemetry.receivedBy = ReceivedBy.adding(connectedNode, to: "")
 					newMessage.fromNum = fromNum
 					newMessage.toNum = storeForwardBroadcast ? MultiRadioBackfill.broadcastNum : toNum
 					newMessage.localNodeNum = connectedNode
-newMessage.receivedBy = ReceivedBy.adding(connectedNode, to: "")
+					newMessage.receivedBy = ReceivedBy.adding(connectedNode, to: "")
 					if isBroadcastMessage {
 						// From the saved channels and LoRa settings (review V24-2): this context's
 						// copies can predate a rename, key change or QR import the main context saved.

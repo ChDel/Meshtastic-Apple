@@ -78,13 +78,43 @@ extension AccessoryManager {
 	}
 
 	/// Recomputes the radio whose data the app shows (`ShownRadio`, D-21) from the connected
-	/// radios. When it changes, the node rows are rewritten for it (`showRadio`).
+	/// radios and the ones the app is bringing back after a drop (review V56-5). Nil while the
+	/// store holds one radio, so everything reads as on `main` (review V56-1). Before a radio is
+	/// first shown, rows still without the radios that received them are tagged with the store's
+	/// own radio, so none of its rows show for the new one (review V56-2). When it changes, the
+	/// node rows are rewritten for it (`showRadio`).
+	///
+	/// Run shortly after the call, with what's connected then: a drop removes a radio's session a
+	/// moment before its reconnect wait starts.
 	func updateShownRadio() {
 		guard ShownRadio.followsConnections else { return }
-		let radio = ShownRadio.radio(connected: connectedRadioNums, preferred: PreferredRadio.nodeNum)
-		guard ShownRadio.shared.set(radio) else { return }
-		Logger.data.info("🗄️ [MultiRadio] Showing \(radio.map { $0.toHex() } ?? "every radio", privacy: .public)")
-		Task { await MeshPackets.shared.showRadio(radio) }
+		shownRadioUpdate?.cancel()
+		shownRadioGeneration &+= 1
+		let generation = shownRadioGeneration
+		shownRadioUpdate = Task { @MainActor [weak self] in
+			try? await Task.sleep(for: .milliseconds(300))
+			guard let self, !Task.isCancelled else { return }
+			let packets = MeshPackets.shared
+			let radio = await packets.radioToShow(present: self.connectedRadioNums + self.radiosComingBack, preferred: PreferredRadio.nodeNum)
+			guard generation == self.shownRadioGeneration else { return }
+			if let radio, radio != ShownRadio.nodeNum {
+				await packets.tagRowsBeforeShowing(radio, recordedOwner: BackfillOwner.current().nodeNum)
+			}
+			guard generation == self.shownRadioGeneration, ShownRadio.shared.set(radio) else { return }
+			Logger.data.info("🗄️ [MultiRadio] Showing \(radio.map { $0.toHex() } ?? "every radio", privacy: .public)")
+			await packets.showRadio(radio)
+		}
+	}
+
+	/// Radios the app is bringing back after a drop: the first one, while it reconnects on its
+	/// own, and the others waiting in their reconnect loops.
+	var radiosComingBack: [Int64] {
+		var radios = additionalRadioReconnects.keys.compactMap { knownNodeNums[$0] }
+		if let first = firstRadioComingBack, activeConnection == nil,
+		   shouldAutomaticallyConnectToPreferredPeripheralAfterError, !userRequestedConnectionCancellation {
+			radios.append(first)
+		}
+		return radios
 	}
 
 	/// Adds `device` alongside the connected radios (W-12): the others stay connected. The caller
@@ -259,7 +289,10 @@ extension AccessoryManager {
 	/// chunks. `othersObserved` is what its connect found before the radio's first packet (T230).
 	func backfillBeforeAnotherRadioJoins(radioNum: Int64, name: String, othersObserved: Bool? = nil) async {
 		let packets = MeshPackets.shared
-		guard await packets.hasPendingBackfill() else {
+		// Rows waiting for the radios that received them count too (review V56-2).
+		var pending = await packets.hasPendingBackfill()
+		if !pending { pending = await packets.hasPendingReceivedBy() }
+		guard pending else {
 			BackfillOwner.clear()
 			return
 		}
@@ -268,7 +301,7 @@ extension AccessoryManager {
 		do {
 			let filled = try await packets.drainMultiRadioBackfill(ownRadio: owner.nodeNum, othersObserved: othersObserved)
 			Logger.data.info("🧭 [MultiRadio] Backfilled \(filled) rows for \(owner.nodeNum.toHex(), privacy: .public) before \(name, privacy: .public) joined")
-			if await !packets.hasPendingBackfill() {
+			if await !packets.hasPendingBackfill(), await !packets.hasPendingReceivedBy() {
 				BackfillOwner.clear()
 			}
 		} catch {
