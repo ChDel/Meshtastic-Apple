@@ -434,8 +434,10 @@ T383 and `receivedBy`, review V56-3; the count at the cut decides).
 
 ### Opened alongside layer 1 (independent of it; the owner's yes, 2026-10-11)
 - `refactor/radio-session` (T443): the connected radio becomes a `RadioSession`. Each event is
-  tagged with the connection it came from, and version checks read that radio's firmware. No
-  behaviour change. About 12 files, 350 lines. The description says what it's for (the layers that
+  tagged with the connection it came from, and version checks read the session's firmware
+  (`connectedVersion`). No behaviour change. 11 files, about 270 lines. The in-memory per-radio
+  fallback for version checks (T018) waits for layer 2b: it replaces `main`'s stored fallback,
+  so after a relaunch the checks would be permissive while no radio is connected. The description says what it's for (the layers that
   give each radio its session), and if dropping a previous connection's late events changes what
   `main` does today, it says that's a fix.
 - `perf/discovery-rssi` (T444): a nearby radio's signal strength in the Connect list updates at
