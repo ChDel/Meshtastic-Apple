@@ -347,7 +347,7 @@ struct UserMessageList: View {
 				.onChange(of: bottomScrollRequest) {
 					// On iOS 17, follow the real message row only when loadMessages saw
 					// the reader near the bottom, or after the reader sends a message.
-					if #unavailable(iOS 18.0, macOS 15.0), let lastID = messages.last?.messageId {
+					if #unavailable(iOS 18.0, macOS 15.0), let lastID = messages.last?.listID {
 						scrollView.scrollTo(lastID, anchor: .bottom)
 					}
 				}
@@ -376,7 +376,7 @@ struct UserMessageList: View {
 					if tapbackFocused, let target = tapbackTargetMessage {
 						DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
 							withAnimation {
-								scrollView.scrollTo(target.messageId, anchor: .center)
+								scrollView.scrollTo(target.listID, anchor: .center)
 							}
 						}
 					}
@@ -594,7 +594,9 @@ private extension UserMessageList {
 	func scrollToHighlighted(_ proxy: ScrollViewProxy) {
 		guard messageToHighlight > 0 else { return }
 		DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-			withAnimation { proxy.scrollTo(messageToHighlight, anchor: .center) }
+			// Rows scroll by `listID`; the highlight names a packet id.
+			guard let target = messages.first(where: { $0.messageId == messageToHighlight })?.listID else { return }
+			withAnimation { proxy.scrollTo(target, anchor: .center) }
 		}
 	}
 
