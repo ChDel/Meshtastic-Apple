@@ -109,8 +109,6 @@ extension NodeBackupManager {
 		dst.lastConnected = src.lastConnected
 		dst.autoConnect = src.autoConnect
 		dst.transport = src.transport
-		dst.sortOrder = src.sortOrder
-		dst.displayColor = src.displayColor
 		return dst
 	}
 

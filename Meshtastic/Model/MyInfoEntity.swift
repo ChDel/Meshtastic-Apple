@@ -27,10 +27,6 @@ final class MyInfoEntity {
 	var autoConnect: Bool = false
 	/// `TransportType` raw value of the last connection (BLE, TCP, serial).
 	var transport: String?
-	/// Position in the user's radio list.
-	var sortOrder: Int32 = 0
-	/// Colour used to tell this radio apart in the UI, as `#RRGGBB`. Nil means the default.
-	var displayColor: String?
 
 	@Relationship(deleteRule: .cascade, inverse: \ChannelEntity.myInfoChannel)
 	var channels: [ChannelEntity] = []

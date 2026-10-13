@@ -111,8 +111,6 @@ struct MultiRadioSchemaTests {
 		myInfo.lastConnected = when
 		myInfo.autoConnect = true
 		myInfo.transport = "BLE"
-		myInfo.sortOrder = 3
-		myInfo.displayColor = "#FF8800"
 		backup.insert(myInfo)
 		let channel = ChannelEntity()
 		channel.index = 1
@@ -140,8 +138,6 @@ struct MultiRadioSchemaTests {
 		#expect(dstInfo.lastConnected == when)
 		#expect(dstInfo.autoConnect)
 		#expect(dstInfo.transport == "BLE")
-		#expect(dstInfo.sortOrder == 3)
-		#expect(dstInfo.displayColor == "#FF8800")
 		let dstChannel = try #require(try live.fetch(FetchDescriptor<ChannelEntity>()).first)
 		#expect(dstChannel.channelKey == "c1:abc:Test")
 		let dstMessage = try #require(try live.fetch(FetchDescriptor<MessageEntity>()).first)

@@ -181,7 +181,8 @@ This follows report §13.3, adjusted for D-06 and for how this project actually 
    - `ChannelEntity.channelKey`
    - `MessageEntity`: `channelKey`, `fromNum`, `toNum`, `localNodeNum`, `messageKey`
    - `PositionEntity.packetId`, `TelemetryEntity.packetId`
-   - `MyInfoEntity`: `lastConnected`, `autoConnect`, `transport`, `sortOrder`, `displayColor`
+   - `MyInfoEntity`: `lastConnected`, `autoConnect`, `transport` (`sortOrder` and `displayColor`
+     were dropped unused, T446)
 6. `NodeInfoEntity` keeps its observer fields as aggregates, recomputed by the writer
    (report §13.3.2). Existing queries stay as they are.
 7. **Backfill in code, not in a migration stage.** A resumable job after launch (on `MeshPackets`)
@@ -376,7 +377,6 @@ Contents:
   - Which radios received each row stored once for several radios (D-21, T452): `receivedBy` on
     messages, positions, telemetry, PAX (which also gets `packetId`), waypoints and trace routes.
     Without it the link lives only in `PacketReceptionEntity`, which is pruned after 30 days.
-  - `MyInfoEntity.sortOrder` and `displayColor` are dropped: nothing uses them (T446).
 - Writers: ingest fills the new columns for the connected radio: an observation per node, a
   reception per packet, message and channel keys, packet ids. Duplicates are removed by
   `messageKey`, and there's one notification per `messageKey`.
