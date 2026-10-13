@@ -385,8 +385,10 @@ Contents:
   packet id alone (the protocol carries no sender), so it attaches to the first of them, as on
   `main`; the description says so.
 - Channel identity: `ChannelIdentity`, and `LoRaChannelCalculator` for the network part of the key.
-- The backfill (`MultiRadioBackfill`) for rows stored before: at launch, in the background pass,
-  and after `main`'s restore on a switch. Errors are caught and logged. It's tried on copies of real
+- The backfill (`MultiRadioBackfill`) for rows stored before: in the background pass, and after
+  `main`'s restore on a switch. Not at launch: nothing in layer 1 needs filled columns (rows
+  without a key match by packet id), and a single-radio launch doesn't wait for it (T186). The
+  `c1` channel keys and their conversion stay on this branch: they were never released. Errors are caught and logged. It's tried on copies of real
   stores before the pull request opens: a predicate SQLite can't run traps rather than throws (T379).
 - Backups: the importer and copy helpers carry the new entities and fields (T028), and
   `NodeRenumber` moves the new node-number columns.
@@ -429,8 +431,11 @@ Not in it: switching without the clear and restore, the backup merge (D-09), per
 removal (D-18), the per-radio message queries, Heard By. Those come with layer 2, which turns them
 on.
 
-Estimated size: about 37 files, 2,800 lines of app code and 2,200 of tests (re-estimated with T450,
-T383 and `receivedBy`, review V56-3; the count at the cut decides).
+Size at the cut (2026-10-12): 34 app files, about 2,000 lines added; 9 test files, 1,600 lines;
+docs, images and strings. Measured cost (iOS Simulator on a Mac, 3,000 nodes, 50,000 receptions,
+saving every 20 packets): the per-packet node update went from 0.46 to 0.65 ms with the
+observation, and the reception row adds 0.21 ms; the backfill filled 90,000 old rows in 100 chunks,
+the slowest 0.36 s, in the background pass only.
 
 ### Opened alongside layer 1 (independent of it; the owner's yes, 2026-10-11)
 - `refactor/radio-session` (T443): the connected radio becomes a `RadioSession`. Each event is
