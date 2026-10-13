@@ -391,7 +391,9 @@ Contents:
   `c1` channel keys and their conversion stay on this branch: they were never released. Older rows
   go to the store's own radio (`storeRadio`: the connected radio's record, else the store's only
   radio record), not the preferred radio: `main`'s switch sets that before it clears the store, so
-  an app ended mid-switch would leave the old radio's rows under the new number (review V58). Errors are caught and logged. It's tried on copies of real
+  an app ended mid-switch would leave the old radio's rows under the new number (review V58).
+  When `main` comes back into this branch, `MeshtasticApp`'s background pass conflicts: keep this
+  branch's version (`BackfillOwner`, T193), which also covers several radios (review V59). Errors are caught and logged. It's tried on copies of real
   stores before the pull request opens: a predicate SQLite can't run traps rather than throws (T379).
 - Backups: the importer and copy helpers carry the new entities and fields (T028), and
   `NodeRenumber` moves the new node-number columns.
