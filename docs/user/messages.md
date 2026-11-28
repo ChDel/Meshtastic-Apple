@@ -23,7 +23,7 @@ Channel conversations load the most recent **50 messages** by default. Scroll to
 
 ### Archived Channels
 
-With one radio, a conversation belongs to its channel, not to the slot the channel sits in. A channel is its name and its key. A channel with a blank name takes its name from the modem preset, so changing the preset makes it a different channel. Changing the region does not.
+A conversation belongs to its channel, not to the slot the channel sits in. A channel is its name and its key. A channel with a blank name takes its name from the modem preset, so changing the preset makes it a different channel. Changing the region does not.
 
 - A channel that moves to another slot keeps its conversation.
 - A channel that is replaced, rekeyed, removed, or renamed by a preset change has its conversation archived. The new channel starts with an empty conversation.
@@ -31,26 +31,15 @@ With one radio, a conversation belongs to its channel, not to the slot the chann
 - Adding the same channel again brings its archived messages back.
 - Direct messages are never archived.
 
-Conversations that were already mixed together before this version stay as they are. With more than one radio, conversations are not archived: they work as described in the next two sections.
-
-### When a Channel Changes
-
-With more than one radio, a channel conversation keeps its history when you change that radio's channel: a new LoRa preset (for example LongFast to LongTurbo), region or frequency, or a new channel name or key. A note in the conversation marks where it happened, such as **Switched from LongFast to LongTurbo**, so you can tell what came before and after. A preset or region change moves every channel on that radio, so each of its conversations gets a note.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/screenshots/channel_change_note_dark.png">
-  <img src="../assets/screenshots/channel_change_note_light.png" alt="A conversation note reading Switched from LongFast to LongTurbo, with the date it happened">
-</picture>
-
-The note is only in that radio's conversation. It isn't a message: it's never sent, doesn't count as unread and doesn't notify you.
+Conversations that were already mixed together before this version stay as they are. With more than one radio, conversations are not archived: they work as described in the next section.
 
 ### Channels on More Than One Radio
 
-A channel is the same channel on two radios when its name and key match and the radios are on the same mesh (region, preset or radio settings, and frequency), even if the radios keep it in different slots. With more than one radio, a channel's conversation shows its messages from every radio, stored once.
+A channel is the same channel on two radios when its name and key match, even if the radios keep it in different slots or use different presets. With more than one radio, a channel's conversation shows its messages from every radio, stored once.
 
-When one radio moves to another mesh, its channels stop being shared with radios that stayed. Its conversation keeps the history from before the change, then continues on the new mesh; the other radios' conversations carry on unchanged.
+When you change one radio's channel, that radio shows the new channel's conversation. The old channel's messages stay in the conversation of any other radio that still has it, and come back when you change back. Conversations archived while you had one radio stay under **Archived**.
 
-When more than one connected radio has the channel, a **Via** control above the message field picks the radio that sends. A number after a radio's name is that radio's slot for the channel, when it differs. Your own messages show **via** and the radio that sent them. Only radios that can hear the channel are offered.
+When more than one connected radio has the channel, a **Via** control above the message field picks the radio that sends. A number after a radio's name is that radio's slot for the channel, when it differs. Your own messages show **via** and the radio that sent them. Only radios that have the channel are offered. A radio on another preset or region sends on its own mesh.
 
 Deleting a channel's messages also removes them from your other radios' conversations that show them. The confirmation says so when that's the case.
 

@@ -397,7 +397,10 @@ Contents:
   stores before the pull request opens: a predicate SQLite can't run traps rather than throws (T379).
 - Backups: the importer and copy helpers carry the new entities and fields (T028), and
   `NodeRenumber` moves the new node-number columns.
-- The channel-change note (T377–T382, owner's call 2026-10-11): a channel's change leaves a note in
+- The channel-change note (T377–T382, owner's call 2026-10-11) was dropped on 2026-11-28 (T460):
+  `main`'s channel conversations (#2942) archive a channel's conversation when it leaves the radio,
+  so a conversation follows its channel, and the notes are removed from stores that have them. What
+  follows describes them as they were. A channel's change left a note in
   its conversation. It doesn't need the keyed query: with one radio the channel list's query is
   `main`'s, by slot, and draws the note with `ChannelChangeRow` (V55-4). What comes with it:
   - the channel list's preview skipping it, and Siri's message search skipping it;

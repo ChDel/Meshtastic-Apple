@@ -151,19 +151,17 @@ struct ChannelMessageQueryTests {
 		lora.usePreset = true
 		lora.modemPreset = .mediumFast
 		await packets.upsertLoRaConfigPacket(config: lora, nodeNum: radioA)
-		// The unnamed primary is named after the preset. Every key moves, named ones too: the
-		// mesh is part of a channel's identity (T379), and a radio on MediumFast can't hear
-		// LongFast traffic on any channel.
+		// The unnamed primary is named after the preset, so its key moves. Named channels keep
+		// theirs: the mesh isn't part of a channel, as on main (#2942).
 		let afterLoRa = try storedKeys()
 		#expect(afterLoRa[0] != afterChannel[0])
 		#expect(afterLoRa[0]??.hasSuffix(":MediumFast") == true)
-		#expect(afterLoRa[1] != afterChannel[1])
+		#expect(afterLoRa[1] == afterChannel[1])
 		#expect(afterLoRa[1]??.hasSuffix(":Hikers") == true)
 
-		// Each slot's thread gets a change row (T377).
+		// Nothing is written into the conversations: each follows its channel.
 		let rows = try ModelContext(context.container).fetch(FetchDescriptor<MessageEntity>()).filter(\.isSystemEvent)
-		#expect(Set(rows.map(\.channel)) == [0, 1, 2])
-		#expect(rows.allSatisfy { $0.localNodeNum == radioA && $0.read })
+		#expect(rows.isEmpty)
 	}
 
 	@Test("Deleting a channel's messages deletes what its timeline shows")

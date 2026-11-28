@@ -66,6 +66,36 @@ extension MeshPackets {
 		return total
 	}
 
+	/// Converts what earlier builds stored about channels to how it's kept now, at launch: channel
+	/// keys in an earlier format, and channel-change rows (`MultiRadioBackfill.runChannelUpgradeChunk`).
+	/// With several radios a conversation is its channel key's messages, so it can't wait for a
+	/// background pass. Gives the actor back between chunks, so packets are handled meanwhile.
+	/// With nothing left to convert it costs three small fetches.
+	func upgradeChannelData() async {
+		var total = 0
+		var chunks = 0
+		do {
+			while !invalidated {
+				savePendingChanges(caller: "upgradeChannelData")
+				let changed = try MultiRadioBackfill.runChannelUpgradeChunk(in: modelContext)
+				guard changed > 0 else { break }
+				total += changed
+				chunks += 1
+				guard chunks < 10_000 else { break }
+				await Task.yield()
+			}
+		} catch {
+			modelContext.rollback()
+			Logger.data.error("💥 [MultiRadio] Channel data upgrade failed: \(error.localizedDescription, privacy: .public)")
+			return
+		}
+		guard total > 0 else { return }
+		Logger.data.info("🧭 [MultiRadio] Converted \(total) channel rows from an earlier build")
+		Task { @MainActor in
+			NotificationCenter.default.post(name: .meshMessagesDidChange, object: nil)
+		}
+	}
+
 	/// Whether the store already holds `radioNum`'s data, so its backup would only be an older
 	/// copy: the store's own radio, a radio connected with this version, or one with observations.
 	/// A stray `MyInfoEntity` alone, which stores from before the multi-radio fix can carry,

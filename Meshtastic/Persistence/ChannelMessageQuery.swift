@@ -8,85 +8,32 @@
 import Foundation
 import SwiftData
 
-/// Queries for one channel's timeline (feature 021, T083/T084).
+/// Queries for one channel's conversation (feature 021, T083/T084).
 ///
-/// A channel's slot number is only meaningful on one radio: two radios can hold the same channel
-/// in different slots, or different channels in the same slot. With more than one radio
-/// (`multiRadio`) and a known `channelKey`, the timeline is the slot's history on this radio
-/// (T378): each channel the slot has had, for the time the slot had it (`segments`), with the
-/// change rows between them, plus this radio's rows in the slot the backfill hasn't keyed yet.
-/// Each segment is every message with that channel's key, whichever radio heard it. Without a key
-/// yet, it's this radio's messages in this slot. With one radio it's the single-radio query by
-/// slot, as before. With one radio shown (`ShownRadio`, D-21) a timeline holds only the rows
-/// that radio received.
+/// A conversation belongs to its channel, not to the slot the channel sits in, as on `main`
+/// (#2942). With one radio that's `main`'s query by slot: its reconcile moves a channel's messages
+/// when the channel changes slot, and archives them when it leaves the radio. A slot number is
+/// only meaningful on one radio, though: two radios can hold the same channel in different slots,
+/// or different channels in the same slot. So with more than one radio (`multiRadio`) and a known
+/// `channelKey`, the conversation is every message with that key, whichever radio heard it, plus
+/// this radio's rows in the slot the backfill hasn't keyed yet. Without a key yet, it's this
+/// radio's messages in this slot. With one radio shown (`ShownRadio`, D-21) a conversation holds
+/// only the rows that radio received. Messages `main`'s reconcile archived (a negative slot) are
+/// in the Archived list, not in a channel that has their key again.
+///
+/// Channel-change rows from earlier builds (`MessageEntity.SystemEvent`) are left out until the
+/// backfill removes them.
 struct ChannelMessageQuery {
 	let channelIndex: Int32
 	let channelKey: String?
 	/// The radio whose channel list this channel is from.
 	let radioNum: Int64
 	let multiRadio: Bool
-	/// The slot's history on this radio, oldest first (`ChannelChangeEvents.segments`). Empty is
-	/// one unbounded segment of `channelKey`.
-	var segments: [ChannelChangeEvents.Segment] = []
 
-	/// The query for `channelIndex` on `radioNum`, with the slot's history read from `context`.
-	static func make(channelIndex: Int32, channelKey: String?, radioNum: Int64, multiRadio: Bool, in context: ModelContext) -> ChannelMessageQuery {
-		var query = ChannelMessageQuery(channelIndex: channelIndex, channelKey: channelKey, radioNum: radioNum, multiRadio: multiRadio)
-		if multiRadio, let channelKey {
-			query.segments = ChannelChangeEvents.segments(radio: radioNum, slot: channelIndex, currentKey: channelKey, in: context)
-		}
-		return query
-	}
-
-	/// `segments`, or one unbounded segment of `key`.
-	private func effectiveSegments(key: String) -> [ChannelChangeEvents.Segment] {
-		segments.isEmpty ? [ChannelChangeEvents.Segment(key: key, start: nil, end: nil)] : segments
-	}
-
-	/// Real messages (not change rows) in any of `segments`, which mustn't be empty. Composed one
-	/// segment at a time: as one expression it's too much for the type checker.
-	///
-	/// Another radio's rows count only within the segment's time bounds: that radio heard the
-	/// channel, but this slot only had it for that stretch. `radio`'s own rows count whenever they
-	/// were sent or received (V22-1): each carries the key its slot had when it was stored, and the
-	/// radio delivers the packets it queued while the app was away after its settings, dated
-	/// before the change row that the settings produced.
-	private static func inSegments(_ segments: [ChannelChangeEvents.Segment], radio: Int64) -> Predicate<MessageEntity> {
-		let ownRadio: Int64? = radio
-		var combined: Predicate<MessageEntity>?
-		for segment in segments {
-			let key: String? = segment.key
-			// A row still keyed in the old format belongs to the same channel until it's converted.
-			let legacy: String? = segment.legacyKey ?? segment.key
-			let start = segment.start ?? Int32.min
-			let end = segment.end ?? Int32.max
-			let unboundedEnd = segment.end == nil
-			let inBounds = #Predicate<MessageEntity> {
-				$0.localNodeNum == ownRadio
-				|| ($0.messageTimestamp >= start && (unboundedEnd || $0.messageTimestamp < end))
-			}
-			let this = #Predicate<MessageEntity> {
-				($0.channelKey == key || $0.channelKey == legacy) && inBounds.evaluate($0)
-			}
-			if let previous = combined {
-				combined = #Predicate<MessageEntity> { previous.evaluate($0) || this.evaluate($0) }
-			} else {
-				combined = this
-			}
-		}
-		let noEvent = #Predicate<MessageEntity> { $0.systemEvent == 0 }
-		guard let anySegment = combined else { return noEvent }
-		return #Predicate<MessageEntity> { noEvent.evaluate($0) && anySegment.evaluate($0) }
-	}
-
-	/// This radio's change rows for the slot.
-	private func ownEvents() -> Predicate<MessageEntity> {
-		let channelIndex = channelIndex
-		let radio: Int64? = radioNum
-		let eventRaw = MessageEntity.SystemEvent.channelChanged.rawValue
-		return #Predicate<MessageEntity> {
-			$0.systemEvent == eventRaw && $0.localNodeNum == radio && $0.channel == channelIndex
-		}
+	/// Rows with the channel key `key`, outside `main`'s archive.
+	private static func withKey(_ key: String) -> Predicate<MessageEntity> {
+		let key: String? = key
+		return #Predicate<MessageEntity> { $0.channelKey == key && $0.channel >= 0 }
 	}
 
 	/// This radio's rows in the slot that have no key yet (the backfill hasn't reached them).
@@ -104,25 +51,24 @@ struct ChannelMessageQuery {
 		let radioNum = radioNum
 		guard multiRadio else {
 			return #Predicate<MessageEntity> {
-				$0.channel == channelIndex && $0.toUser == nil && $0.isEmoji == false
+				$0.channel == channelIndex && $0.toUser == nil && $0.isEmoji == false && $0.systemEvent == 0
 				&& (!unreadOnly || $0.read == false)
 			}
 		}
 		guard let key = channelKey else {
 			return ShownRows.messages(#Predicate<MessageEntity> {
 				$0.channel == channelIndex && ($0.localNodeNum ?? radioNum) == radioNum
-				&& $0.toUser == nil && $0.isEmoji == false && (!unreadOnly || $0.read == false)
+				&& $0.toUser == nil && $0.isEmoji == false && $0.systemEvent == 0 && (!unreadOnly || $0.read == false)
 			})
 		}
 		// Composed from parts: as one expression it's too much for the type checker.
 		let base = #Predicate<MessageEntity> {
-			$0.toUser == nil && $0.isEmoji == false && (!unreadOnly || $0.read == false)
+			$0.toUser == nil && $0.isEmoji == false && $0.systemEvent == 0 && (!unreadOnly || $0.read == false)
 		}
-		let bySegment = Self.inSegments(effectiveSegments(key: key), radio: radioNum)
+		let byKey = Self.withKey(key)
 		let unkeyed = unkeyedInSlot()
-		let events = ownEvents()
 		return ShownRows.messages(#Predicate<MessageEntity> {
-			base.evaluate($0) && (bySegment.evaluate($0) || unkeyed.evaluate($0) || events.evaluate($0))
+			base.evaluate($0) && (byKey.evaluate($0) || unkeyed.evaluate($0))
 		})
 	}
 
@@ -169,11 +115,12 @@ struct ChannelMessageQuery {
 				&& msg.isEmoji == false && msg.read == false
 			})
 		}
+		// Change rows were stored read, so they never count here.
 		let base = #Predicate<MessageEntity> { $0.isEmoji == false && $0.read == false }
-		let bySegment = Self.inSegments(effectiveSegments(key: key), radio: radioNum)
+		let byKey = Self.withKey(key)
 		let unkeyed = unkeyedInSlot()
 		return ShownRows.messages(#Predicate<MessageEntity> {
-			base.evaluate($0) && (bySegment.evaluate($0) || unkeyed.evaluate($0))
+			base.evaluate($0) && (byKey.evaluate($0) || unkeyed.evaluate($0))
 		})
 	}
 

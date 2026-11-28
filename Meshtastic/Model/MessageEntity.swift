@@ -56,18 +56,17 @@ final class MessageEntity {
 	/// message heard by several radios is stored once; with one radio at a time the channel shows
 	/// only that radio's. Empty when not known yet, which shows for every radio.
 	var receivedBy: String = ""
-	/// `ChannelIdentity` key of the channel, so channel messages group across radios whose slot
-	/// indexes differ. Nil for direct messages.
+	/// The channel's key (`ChannelIdentity.key`), so channel messages group across radios whose
+	/// slot indexes differ. Nil for direct messages.
 	var channelKey: String?
 	/// `"\(fromNum):\(messageId)"`: a packet id is only unique per sender. Set on every insert
 	/// (ingest and send), so a sent message and its mesh echo merge on it. Nil on rows the
 	/// backfill hasn't reached yet; SQLite allows any number of NULLs under the unique index.
 	@Attribute(.unique) var messageKey: String?
-	/// A `SystemEvent` raw value. 0 is a real message; anything else is a row the app wrote into a
-	/// conversation itself, never sent or received (T377).
+	/// A `SystemEvent` raw value. 0 is a real message; anything else is a row an earlier build
+	/// wrote into a conversation itself (T377). None are written now; the backfill removes them.
 	var systemEvent: Int32 = 0
-	/// For a `.channelChanged` row: the channel's key before the change. `channelKey` is the key
-	/// after it.
+	/// For a `.channelChanged` row: the channel's key before the change. No longer written.
 	var previousChannelKey: String?
 
 	var fromUser: UserEntity?
@@ -79,14 +78,15 @@ final class MessageEntity {
 		"\(fromNum):\(messageId)"
 	}
 
-	/// Rows the app writes into a conversation itself (T377).
+	/// Rows earlier builds wrote into a conversation themselves (T377).
 	enum SystemEvent: Int32 {
-		/// One of the user's radios moved a channel slot to a different channel: another preset,
-		/// name, key or mesh. Shown in that radio's thread between the history before and after.
+		/// One of the user's radios moved a channel slot to a different channel. A conversation
+		/// follows its channel now, as on `main` (#2942), so these are removed
+		/// (`MultiRadioBackfill.removeChangeRows`).
 		case channelChanged = 1
 	}
 
-	/// True for a row the app wrote itself rather than a message sent or received.
+	/// True for a row an earlier build wrote itself rather than a message sent or received.
 	var isSystemEvent: Bool { systemEvent != 0 }
 }
 

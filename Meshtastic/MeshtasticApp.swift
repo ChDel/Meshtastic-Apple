@@ -189,6 +189,9 @@ struct MeshtasticAppleApp: App {
 			let mergesBackups = NodeBackupManager.shared.unmergedBackups.contains(where: { ($0.mergeAttempts ?? 0) < NodeBackupManager.maxMergeAttempts })
 			Task { @MainActor in
 				let packets = MeshPackets.shared
+				// Channel keys and rows from an earlier build first: they decide what each
+				// conversation shows, and need no radio to attribute anything to.
+				await packets.upgradeChannelData()
 				var pendingBackfill = await packets.hasPendingBackfill()
 				if !pendingBackfill { pendingBackfill = await packets.hasPendingReceivedBy() }
 				let severalRadios = await packets.storedRadios().count > 1

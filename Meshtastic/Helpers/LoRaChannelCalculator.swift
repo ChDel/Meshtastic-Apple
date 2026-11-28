@@ -454,7 +454,7 @@ struct MeshNetwork: Equatable {
 			? .preset(lora.modemPreset)
 			: .custom(bandwidth: lora.bandwidth, spreadFactor: lora.spreadFactor, codingRate: lora.codingRate)
 		let calculator = LoRaChannelCalculator(config: lora)
-		let name = ChannelIdentity.resolvedName(name: primaryChannelName, usePreset: lora.usePreset, modemPreset: lora.modemPreset)
+		let name = ChannelIdentity.effectiveName(primaryChannelName, usePreset: lora.usePreset, modemPreset: lora.modemPreset)
 		let slot = calculator.effectiveChannelSlot(primaryName: name)
 		frequencyKHz = Int((calculator.radioFrequencyMHz(slot: slot) * 1000).rounded())
 	}
@@ -463,26 +463,5 @@ struct MeshNetwork: Equatable {
 	init?(radio myInfo: MyInfoEntity) {
 		let primary = myInfo.channels.first { $0.index == 0 }
 		self.init(lora: myInfo.myInfoNode?.loRaConfig, primaryChannelName: primary?.name)
-	}
-
-	/// This network as text, for the mesh part of a channel key (`ChannelIdentity`, T379):
-	/// `r<region>.p<preset>.<kHz>` with a preset, `r<region>.b<bw>s<sf>c<cr>.<kHz>` without.
-	/// No colons, which separate the parts of the key.
-	var identity: String {
-		let modulationPart: String
-		switch modulation {
-		case let .preset(preset):
-			modulationPart = "p\(preset)"
-		case let .custom(bandwidth, spreadFactor, codingRate):
-			modulationPart = "b\(bandwidth)s\(spreadFactor)c\(codingRate)"
-		}
-		return "r\(region).\(modulationPart).\(frequencyKHz)"
-	}
-
-	/// The preset in an `identity`, when it names one.
-	static func modemPreset(fromIdentity identity: String) -> Int32? {
-		let parts = identity.split(separator: ".")
-		guard parts.count == 3, parts[1].hasPrefix("p") else { return nil }
-		return Int32(parts[1].dropFirst())
 	}
 }

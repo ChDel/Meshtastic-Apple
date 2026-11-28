@@ -379,10 +379,9 @@ actor MeshPackets {
 				Logger.data.info("💾 Discarded staged channel refresh after a serialized local channel change for: \(nodeNum.toHex(), privacy: .public)")
 				return
 			}
-			// The rows are replaced, so the keys they had are kept by slot: a slot whose channel
-			// changed then leaves a change row in the radio's thread (T377). Read from the store:
-			// this context's rows can hold the key from before a change the packet actor saved,
-			// and writing that back recorded the change a second time.
+			// The rows are replaced, so the keys they had are kept by slot, and only a slot
+			// whose channel changed counts as a change below. Read from the store: this context's
+			// rows can hold the key from before a change the packet actor saved.
 			let previousKeys = MultiRadioBackfill.storedChannelKeys(for: nodeNum, container: container)
 			for channel in myInfo.channels {
 				context.delete(channel)
@@ -402,8 +401,8 @@ actor MeshPackets {
 			// The timeline groups a channel's messages by key, so the key follows the channels
 			// the radio just sent (T144). Without LoRa settings yet, the LoRa config sets it.
 			// Computed from what's saved, not this context's possibly older LoRa settings.
-			let events = try MultiRadioBackfill.updateSavedChannelKeys(for: nodeNum, container: container)
-			if events > 0 {
+			let changed = try MultiRadioBackfill.updateSavedChannelKeys(for: nodeNum, container: container)
+			if changed > 0 {
 				NotificationCenter.default.post(name: .meshMessagesDidChange, object: nil)
 			}
 			Logger.data.info("💾 Committed \(enabledChannels.count, privacy: .public) staged channel(s) for: \(nodeNum, privacy: .public)")

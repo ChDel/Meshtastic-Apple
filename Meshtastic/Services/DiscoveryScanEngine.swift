@@ -211,9 +211,6 @@ final class DiscoveryScanEngine {
 	/// or the reboot a preset change causes, must not move it to another radio, and only its own
 	/// packets are measured (`receivesPackets(from:)`).
 	private(set) var scanRadioNum: Int64 = 0
-	/// The radio whose channel-change rows this scan paused, until it puts the radio back.
-	private var pausedChangeRadio: Int64?
-
 	/// The first radio, or offline the preferred one, whose saved config an offline analysis uses.
 	private var currentRadioNum: Int64 {
 		accessoryManager?.activeDeviceNum ?? PreferredRadio.nodeNum
@@ -282,10 +279,6 @@ final class DiscoveryScanEngine {
 		// the primary channel to the default public channel. Skipped entirely when running offline —
 		// the seeded pass never sends config, so there is nothing to snapshot, switch, or restore.
 		if isConnected {
-			// The scan steps the radio through presets and puts its own back: none of that is the
-			// user moving a channel, so it leaves no change rows in the conversations (T377).
-			ChannelChangeEvents.pause(radio: connectedNodeNum)
-			pausedChangeRadio = connectedNodeNum
 			// Record home preset from the saved LoRa config, not the view context's copy, which
 			// can predate a preset change (review V24-1).
 			if let saved = savedLoRaConfig(connectedNodeNum) {
@@ -1168,10 +1161,6 @@ extension DiscoveryScanEngine {
 	/// New Scan stay available until the user starts another scan (`resetForNewScan()` clears
 	/// the session and returns to idle). Without a session there is nothing to show, so go idle.
 	private func cleanupAfterScan() {
-		if let pausedChangeRadio {
-			ChannelChangeEvents.resume(radio: pausedChangeRadio)
-			self.pausedChangeRadio = nil
-		}
 		dwellTask?.cancel()
 		reconnectTimeoutTask?.cancel()
 		connectionObserver?.cancel()

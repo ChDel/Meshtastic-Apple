@@ -58,8 +58,8 @@ extension MeshPackets {
 
 	/// Recomputes `radioNum`'s stored channel keys from its channels and LoRa settings, after
 	/// either changes (T144). A channel without a key would show every radio's messages in its
-	/// slot; a stale key another channel's. A real change of channel leaves a row in the radio's
-	/// thread (T377), and the message lists are told to reload.
+	/// slot; a stale key another channel's. When a key changes, the message lists are told to
+	/// reload.
 	///
 	/// Saves this ingest first, then computes from what's saved in a throwaway context (review
 	/// V24-2): this context is long-lived, and the main context replaces channel rows (staged
@@ -71,8 +71,8 @@ extension MeshPackets {
 			if modelContext.hasChanges {
 				try modelContext.save()
 			}
-			let events = try MultiRadioBackfill.updateSavedChannelKeys(for: radioNum, container: modelContext.container)
-			if events > 0 {
+			let changed = try MultiRadioBackfill.updateSavedChannelKeys(for: radioNum, container: modelContext.container)
+			if changed > 0 {
 				Task { @MainActor in
 					NotificationCenter.default.post(name: .meshMessagesDidChange, object: nil)
 				}

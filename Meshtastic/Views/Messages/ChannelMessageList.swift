@@ -245,9 +245,6 @@ struct ChannelMessageList: View {
 						.padding(.vertical, 8)
 					}
 					ForEach(messages, id: \.listID) { message in
-						if message.isSystemEvent {
-							ChannelChangeRow(message: message)
-						} else {
 						  ChannelMessageRow(
 							  message: message,
 							  replyMessage: repliesByID[message.replyID],
@@ -281,7 +278,6 @@ struct ChannelMessageList: View {
 							  },
 							  ownRadioNums: ownRadioNums
 						  )
-						}
 
 					}
 					Color.clear
@@ -444,7 +440,7 @@ struct ChannelMessageList: View {
 }
 
 // MARK: - Radios (feature 021, T083/T084)
-// With more than one radio, a channel is one timeline across radios (grouped by `channelKey`),
+// With more than one radio, a channel is one conversation across radios (grouped by `channelKey`),
 // and a message can go out through any connected radio that has the channel, in its own slot.
 private extension ChannelMessageList {
 	/// The slot's channel key as saved. `channel` is the main context's object, which can still
@@ -457,9 +453,9 @@ private extension ChannelMessageList {
 	}
 
 	var query: ChannelMessageQuery {
-		ChannelMessageQuery.make(
+		ChannelMessageQuery(
 			channelIndex: channel.index, channelKey: savedChannelKey, radioNum: myInfo.myNodeNum,
-			multiRadio: ownRadioNums.count > 1, in: context
+			multiRadio: ownRadioNums.count > 1
 		)
 	}
 

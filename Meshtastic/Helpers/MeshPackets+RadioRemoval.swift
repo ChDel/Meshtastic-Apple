@@ -236,7 +236,7 @@ extension MeshPackets {
 		let messages = try modelContext.fetch(FetchDescriptor<MessageEntity>(predicate: #Predicate { $0.localNodeNum == radioNum }))
 		var deleted = 0
 		for message in messages {
-			// A channel-change row tells the history of this radio's slot, so it goes with it.
+			// A channel-change row from an earlier build was about this radio's slot.
 			if message.isSystemEvent {
 				modelContext.delete(message)
 				deleted += 1
