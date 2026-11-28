@@ -12,7 +12,7 @@ import MeshtasticProtobufs
 /// heartbeats, handshake waits, config refresh, what it reported, its MQTT client proxy and its
 /// lock-down state.
 ///
-/// Every connected radio has one and runs the same connect steps (feature 021, D-17). The
+/// Every connected radio has one and runs the same connect steps (feature 022, D-17). The
 /// first radio's is `AccessoryManager.activeConnection`; the others are in
 /// `AccessoryManager.additionalRadios`. Everything that arrives from a radio is handled against
 /// the session it came from, never against whichever radio happens to be first.
@@ -38,7 +38,7 @@ final class RadioSession: Identifiable {
 	}
 
 	/// Its lock-down state: the saved passphrase tried once, the passphrase sheet, Lock Now
-	/// (feature 021, T301). The same state machine for every radio.
+	/// (feature 022, T301). The same state machine for every radio.
 	let lockdown: LockdownCoordinator
 	/// What `lockdown` sends through, on this connection. Kept here: the coordinator holds it weakly.
 	private let lockdownSender = SessionLockdownSender()
@@ -46,7 +46,7 @@ final class RadioSession: Identifiable {
 	/// The radio's node number, once MyInfo has arrived.
 	var nodeNum: Int64? { device.num }
 
-	// MARK: - Connection lifecycle (feature 021, T069)
+	// MARK: - Connection lifecycle (feature 022, T069)
 
 	// State that belongs to this one connection, so each connected radio has its own
 	// (plan.md › Every radio the same). `AccessoryManager` drives it for the first radio.
@@ -68,7 +68,7 @@ final class RadioSession: Identifiable {
 	var automaticConfigRefresh: AutomaticConfigRefresh?
 	var automaticConfigRefreshTask: Task<Void, Never>?
 
-	// MARK: - What the radio reported (feature 021, T069)
+	// MARK: - What the radio reported (feature 022, T069)
 
 	/// How many nodes the radio's MyInfo said its node DB holds (the Connect tab's progress).
 	var expectedNodeDBSize: Int?
@@ -85,7 +85,7 @@ final class RadioSession: Identifiable {
 	/// config arrives. `AccessoryManager.connectedLoRaRegionCode` is the first radio's.
 	var loRaRegionCode: Int?
 
-	// MARK: - Node database downloads (feature 021)
+	// MARK: - Node database downloads (feature 022)
 
 	// Each radio's dump answers heard-on-current-LoRa for its own observations, so each
 	// connection tracks its own downloads. `AccessoryManager.nodeDatabaseSavedAt` publishes

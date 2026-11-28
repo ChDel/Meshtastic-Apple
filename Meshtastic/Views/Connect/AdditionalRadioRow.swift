@@ -8,7 +8,7 @@
 import SwiftData
 import SwiftUI
 
-/// A connected radio this window doesn't show (feature 021), on the Connect tab.
+/// A connected radio this window doesn't show (feature 022), on the Connect tab.
 ///
 /// "Show This Radio" shows it in the window (W-13), without disconnecting anything. Every
 /// connected radio keeps receiving into the shared store either way, and runs its own MQTT

@@ -24,7 +24,7 @@ struct MeshMapMK: View {
 	@Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
 	@Environment(\.openWindow) private var openWindow
 	@EnvironmentObject var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 
 	@ObservedObject
@@ -1813,7 +1813,7 @@ struct MeshMapMK: View {
 	/// map. Two sources: nodes the connected radio heard with no hops, not over MQTT, in the last
 	/// 12 hours, and saved Neighbor Info reports from the last day that didn't come over MQTT.
 	private func currentLinks() -> [NodeLink] {
-		// The radios whose direct links are drawn (feature 021): the shown radio (D-21), whose view
+		// The radios whose direct links are drawn (feature 022): the shown radio (D-21), whose view
 		// the nodes' own fields are; with every radio's data shown, each connected radio, from what
 		// it heard itself, since a node's fields then hold the best of every radio's.
 		let shown = ShownRadio.nodeNum

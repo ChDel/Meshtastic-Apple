@@ -335,7 +335,7 @@ extension AccessoryManager {
 	/// Reconciles conversations against connected radio `radioNum`'s stored channel set. Pass
 	/// `loRaConfig` when a LoRa save has not reached the store's copy yet.
 	///
-	/// Feature 021: the conversation records are one set for the store and the reconcile moves
+	/// Feature 022: the conversation records are one set for the store and the reconcile moves
 	/// every message in a slot, whichever radio stored it, so it runs only while the store knows
 	/// one radio. With more, a channel's messages follow its key instead (`ChannelMessageQuery`).
 	@MainActor

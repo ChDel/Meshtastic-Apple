@@ -31,7 +31,7 @@ extension ModuleConfig.MQTTConfig: ConfigFormMessage {
 
 struct MQTTConfig: View {
 	@EnvironmentObject private var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	let node: NodeInfoEntity?
 
@@ -170,7 +170,7 @@ private struct MQTTProxyRows: View {
 	let node: NodeInfoEntity?
 	@State private var connected = false
 
-	/// This radio's own MQTT client proxy is connected (feature 021: each radio has its own).
+	/// This radio's own MQTT client proxy is connected (feature 022: each radio has its own).
 	private var isProxyConnected: Bool {
 		accessoryManager.mqttClient(forRadio: node?.num)?.isConnected ?? false
 	}
@@ -197,7 +197,7 @@ private struct MQTTProxyRows: View {
 						.foregroundColor(.red)
 				}
 			}
-			// The radio being configured, which may not be the first one (feature 021).
+			// The radio being configured, which may not be the first one (feature 022).
 			.onAppear { connected = isProxyConnected }
 			.onChange(of: isProxyConnected) { _, now in connected = now }
 			.onChange(of: connected) { _, on in
@@ -268,7 +268,7 @@ private struct MapReportPrecision: View {
 /// root on the next region save, and the button that opens the finder.
 private struct RootTopicField: View {
 	@EnvironmentObject private var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@Binding var config: ModuleConfig.MQTTConfig
 	let node: NodeInfoEntity?
@@ -284,7 +284,7 @@ private struct RootTopicField: View {
 	/// Same split as `MetadataConfigForm.environment`: the connected radio answers live, a remote
 	/// target from its metadata; unknown firmware never warns.
 	private var olderFirmwareReplacesRoot: Bool {
-		// The window's radio answers live (feature 021).
+		// The window's radio answers live (feature 022).
 		let isConnectedNode = node != nil && node?.num == accessoryManager.nodeNum(for: windowRadio)
 		let known = isConnectedNode ? accessoryManager.isConnected(windowRadio) : node?.knownFirmwareVersion != nil
 		let affected = isConnectedNode

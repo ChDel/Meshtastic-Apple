@@ -1,6 +1,6 @@
 # Plan: Multiple Radios Connected at Once
 
-**Feature**: 021-multi-radio-connections | **Spec**: [spec.md](./spec.md) | **Tasks**: [tasks.md](./tasks.md)
+**Feature**: 022-multi-radio-connections | **Spec**: [spec.md](./spec.md) | **Tasks**: [tasks.md](./tasks.md)
 
 The design is §13 of [the research report](../../research/multi-radio-connections-report.md).
 This file records how it is built here, and where it differs from the report because of the

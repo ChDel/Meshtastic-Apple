@@ -14,12 +14,12 @@ import SwiftUI
 
 struct ChannelMessageList: View {
 	@EnvironmentObject var appState: AppState
-	/// This window's router (feature 021, T308).
+	/// This window's router (feature 022, T308).
 	@EnvironmentObject private var router: Router
 	@Environment(\.scenePhase) var scenePhase
 	@Environment(\.modelContext) private var context
 	@EnvironmentObject var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@FocusState var messageFieldFocused: Bool
 	@Bindable var myInfo: MyInfoEntity
@@ -47,7 +47,7 @@ struct ChannelMessageList: View {
 	@State private var tapbackTargetMessage: MessageEntity?
 	@State private var tapbackText = ""
 	@FocusState var tapbackFocused: Bool
-	/// Feature 021 (T083/T084): every radio the user has, and the connected ones that have this
+	/// Feature 022 (T083/T084): every radio the user has, and the connected ones that have this
 	/// channel (each with its own slot for it).
 	@State private var ownRadioNums: Set<Int64> = []
 	@State private var channelSlots: [ChannelSlot] = []
@@ -439,7 +439,7 @@ struct ChannelMessageList: View {
 	}
 }
 
-// MARK: - Radios (feature 021, T083/T084)
+// MARK: - Radios (feature 022, T083/T084)
 // With more than one radio, a channel is one conversation across radios (grouped by `channelKey`),
 // and a message can go out through any connected radio that has the channel, in its own slot.
 private extension ChannelMessageList {

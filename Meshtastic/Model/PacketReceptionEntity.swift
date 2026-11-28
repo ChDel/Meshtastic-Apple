@@ -8,7 +8,7 @@
 import Foundation
 import SwiftData
 
-/// One local radio's reception of one mesh packet (feature 021, D-08).
+/// One local radio's reception of one mesh packet (feature 022, D-08).
 ///
 /// When several of the user's radios hear the same packet, the packet is stored once (a message,
 /// a position, telemetry) and each radio's reception is recorded here: signal, hops, the relay it

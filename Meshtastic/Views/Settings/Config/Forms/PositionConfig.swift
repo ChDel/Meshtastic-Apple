@@ -135,7 +135,7 @@ struct PositionConfig: View {
 /// declined. The toggle itself still saves with the rest of the form.
 private struct FixedPositionRow: View {
 	@EnvironmentObject private var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@Binding var config: Config.PositionConfig
 	let node: NodeInfoEntity?

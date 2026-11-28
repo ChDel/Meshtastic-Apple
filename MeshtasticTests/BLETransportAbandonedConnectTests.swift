@@ -162,7 +162,7 @@ struct BLETransportAbandonedConnectTests {
 			}
 		)
 		// The restore only looks up the radio's names when it knows the radio's node number: here
-		// as the preferred radio, which feature 021 matches by peripheral.
+		// as the preferred radio, which feature 022 matches by peripheral.
 		let savedPeripheralId = PreferredRadio.peripheralId
 		let savedNodeNum = PreferredRadio.nodeNum
 		PreferredRadio.peripheralId = peripheral.identifier.uuidString

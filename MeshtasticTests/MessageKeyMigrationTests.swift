@@ -4,7 +4,7 @@
 //
 //  Copyright(c) Meshtastic 2026.
 //
-//  Feature 021 (T020): uniqueness can move from `messageId` to a sender-scoped
+//  Feature 022 (T020): uniqueness can move from `messageId` to a sender-scoped
 //  `messageKey` through SwiftData's automatic lightweight migration, the way this project
 //  evolves its schema (one VersionedSchema, additive changes; see SchemaHistoryUpgradeTests).
 //
@@ -161,7 +161,7 @@ struct MessageKeyMigrationTests {
 		#expect(try fresh.fetchCount(FetchDescriptor<KeyMigrationSchemaKeyOnly.KeyMigrationMessage>()) == 3)
 	}
 
-	/// What users will actually do: nothing ships until feature 021 is done, so every upgrade
+	/// What users will actually do: nothing ships until feature 022 is done, so every upgrade
 	/// goes straight from today's schema to the final one in a single open.
 	@Test func singleStepUpgradeMovesUniquenessAndKeepsEveryRow() throws {
 		let url = try scratchStore()

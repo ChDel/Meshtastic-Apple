@@ -2,7 +2,7 @@
 //  ConfigDownloadSaveTests.swift
 //  MeshtasticTests
 //
-//  Feature 021, review V39: a connect's config download saves once, at its end, instead of once
+//  Feature 022, review V39: a connect's config download saves once, at its end, instead of once
 //  per record; outside one, and for another radio (review V40-5), a config record saves at once.
 //
 

@@ -11,7 +11,7 @@ import Testing
 
 @testable import Meshtastic
 
-/// The node, map and contact filters' "Heard By" choice (feature 021, T087).
+/// The node, map and contact filters' "Heard By" choice (feature 022, T087).
 @MainActor
 @Suite("Node heard-by filter", .serialized)
 struct NodeHeardByFilterTests {

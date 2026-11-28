@@ -5,7 +5,7 @@ import SwiftUI
 struct IgnoreNodeButton: View {
 	@Environment(\.modelContext) private var context
 	@EnvironmentObject var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 
 	@Bindable
@@ -16,7 +16,7 @@ struct IgnoreNodeButton: View {
 			guard accessoryManager.nodeNum(for: windowRadio) != nil else { return }
 			Task {
 				do {
-					// Feature 021 (D-11): on every connected radio, starting with the first radio.
+					// Feature 022 (D-11): on every connected radio, starting with the first radio.
 					try await accessoryManager.setIgnored(!node.ignored, node: node)
 					Task {@MainActor in
 						// CoreData Stuff

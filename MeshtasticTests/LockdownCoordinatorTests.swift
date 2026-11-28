@@ -83,7 +83,7 @@ final class LockdownCoordinatorTests: XCTestCase {
 		return s
 	}
 
-	// MARK: Sending (feature 021, T301)
+	// MARK: Sending (feature 022, T301)
 
 	func testPassphraseSendFailed_bringsTheSheetBackWithTheReason() {
 		let (coordinator, sender, _) = makeCoordinator()

@@ -7,7 +7,7 @@
 
 import Foundation
 
-/// The radio a store's rows from before feature 021 belong to, for the backfill that gives them
+/// The radio a store's rows from before feature 022 belong to, for the backfill that gives them
 /// their radio columns (T193). Recorded at launch, before any connect can change the preferred
 /// radio: a switch to another radio moves `PreferredRadio` before that radio connects, and the old
 /// rows must still go to the radio they came from. Cleared once nothing is left to backfill.

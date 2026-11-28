@@ -179,7 +179,7 @@ final class SendMessageIntentHandler: NSObject, INSendMessageIntentHandling {
 			return INSendMessageIntentResponse(code: .failure, userActivity: nil)
 		}
 
-		// Feature 021 (T104, W-15): the radio chosen for CarPlay & Siri, or with one radio that one.
+		// Feature 022 (T104, W-15): the radio chosen for CarPlay & Siri, or with one radio that one.
 		// It's never swapped for another: while it's off, or not chosen yet (the app asks), a send
 		// that needs it fails (review V10 R10-5).
 		let defaultRadio: Int64?

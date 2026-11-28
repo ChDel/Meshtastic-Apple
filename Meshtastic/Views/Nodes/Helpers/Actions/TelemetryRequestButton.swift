@@ -24,7 +24,7 @@ struct TelemetryRequestButton: View {
 	}
 
 	@EnvironmentObject var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@StateObject private var rateLimitStorage = RateLimitStorage.shared
 
@@ -140,7 +140,7 @@ struct TelemetryRequestButton: View {
 		}
 	}
 
-	/// Sends the request and starts the cooldown, through radio `viaRadio` (feature 021).
+	/// Sends the request and starts the cooldown, through radio `viaRadio` (feature 022).
 	@MainActor
 	// swiftlint:disable:next function_parameter_count
 	static func send(
@@ -166,7 +166,7 @@ struct TelemetryRequestButton: View {
 private struct LocalStatsRequestMethodSheet: View {
 	@Environment(\.dismiss) private var dismiss
 	@EnvironmentObject private var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 
 	let node: NodeInfoEntity

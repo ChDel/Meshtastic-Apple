@@ -169,7 +169,7 @@ struct SchemaHistoryUpgradeTests {
 			#expect(message.fromUser?.sentMessages.contains { $0.messageId == messageID } == true)
 			#expect(message.toUser?.receivedMessages.contains { $0.messageId == messageID } == true)
 
-			// Feature 021: the new columns arrive empty, and the backfill fills them on the
+			// Feature 022: the new columns arrive empty, and the backfill fills them on the
 			// upgraded store (which also proves the new unique columns accept a save there).
 			#expect(message.fromNum == nil)
 			#expect(message.messageKey == nil)

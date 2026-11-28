@@ -14,7 +14,7 @@ import OSLog
 /// app is blocked. The only ways out are a successful update or disconnecting.
 struct FirmwareUpdateGate: View {
 	@EnvironmentObject private var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@Environment(\.modelContext) private var context
 
@@ -34,7 +34,7 @@ struct FirmwareUpdateGate: View {
 				.toolbar {
 					ToolbarItem(placement: .topBarTrailing) {
 						Button("Disconnect", role: .destructive) {
-							// The other radios stay as they are (feature 021, D-19).
+							// The other radios stay as they are (feature 022, D-19).
 							if let deviceId = accessoryManager.session(for: windowRadio)?.device.id {
 								Task { await accessoryManager.disconnectRadio(deviceId) }
 							}

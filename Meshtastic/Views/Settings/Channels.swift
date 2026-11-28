@@ -86,7 +86,7 @@ struct Channels: View {
 
 	@Environment(\.modelContext) private var context
 	@EnvironmentObject var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@Environment(\.sizeCategory) var sizeCategory
 	@Environment(\.colorScheme) private var colorScheme
@@ -446,7 +446,7 @@ struct Channels: View {
 				Logger.data.error("Unresolved Core Data error in the channel editor. Error: \(nsError, privacy: .public)")
 			}
 		}
-		// The shared snapshot describes the CarPlay radio, the widgets the first radio (feature 021).
+		// The shared snapshot describes the CarPlay radio, the widgets the first radio (feature 022).
 		if node.num == accessoryManager.radioNum(for: .carPlay) {
 			MeshShareSnapshotBuilder.refresh(nodeNum: node.num, context: context)
 		}

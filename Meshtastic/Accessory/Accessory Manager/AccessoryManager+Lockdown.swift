@@ -10,7 +10,7 @@ import OSLog
 import MeshtasticProtobufs
 
 /// Sends one radio's lock-down packets on its own connection: every connected radio has its own
-/// `LockdownCoordinator` (feature 021, T301), which holds this weakly; its session keeps it.
+/// `LockdownCoordinator` (feature 022, T301), which holds this weakly; its session keeps it.
 ///
 /// CRITICAL field invariants. The firmware ToRadio gate is strict:
 ///   - to = myNodeNum
@@ -72,7 +72,7 @@ final class SessionLockdownSender: LockdownSender {
 extension AccessoryManager {
 
 	/// The `AdminMessage.lockdown_auth` packet for the radio `myNum`, with the field invariants
-	/// in `SessionLockdownSender`. Shared by every radio (feature 021). Nil if the admin
+	/// in `SessionLockdownSender`. Shared by every radio (feature 022). Nil if the admin
 	/// message can't be serialized.
 	static func lockdownAuthPacket(to myNum: UInt32, auth lockdownAuth: LockdownAuth) -> ToRadio? {
 		var adminMessage = AdminMessage()

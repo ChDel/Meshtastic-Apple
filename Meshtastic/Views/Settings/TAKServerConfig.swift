@@ -19,7 +19,7 @@ struct TAKServerConfig: View {
 		   sort: \ChannelEntity.index)
 	private var allChannels: [ChannelEntity]
 
-	/// The TAK radio's channels (feature 021, T161): the store holds every radio's, and the chosen
+	/// The TAK radio's channels (feature 022, T161): the store holds every radio's, and the chosen
 	/// slot is used on the TAK radio. Filtered in Swift: an optional-relationship compare in a
 	/// `#Predicate` crashes SwiftData on iOS 26.
 	private var channels: [ChannelEntity] {
@@ -558,7 +558,7 @@ struct ZipDocument: FileDocument {
 struct TAKIdentitySection: View {
 	@Environment(\.modelContext) private var context
 	@EnvironmentObject private var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 
 	let node: NodeInfoEntity?

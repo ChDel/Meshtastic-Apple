@@ -2,7 +2,7 @@
 //  BackupMergeTests.swift
 //  MeshtasticTests
 //
-//  Feature 021 (T030, D-09): merging one radio's backup into the shared store.
+//  Feature 022 (T030, D-09): merging one radio's backup into the shared store.
 //
 
 import Foundation

@@ -32,7 +32,7 @@ actor BLETransport: Transport {
 	private var discoveredPeripherals: [UUID: (peripheral: CBPeripheral, lastSeen: Date)] = [:]
 	private var discoveredDeviceContinuation: AsyncStream<DiscoveryEvent>.Continuation?
 	private let delegate: BLEDelegate
-	// Feature 021: one entry per peripheral, so several radios can connect and stay connected at
+	// Feature 022: one entry per peripheral, so several radios can connect and stay connected at
 	// once. Every CoreBluetooth callback is routed by the peripheral's identifier.
 	private var connectingPeripherals: [UUID: CBPeripheral] = [:]
 	private var activeConnections: [UUID: BLEConnection] = [:]
@@ -44,9 +44,9 @@ actor BLETransport: Transport {
 	private var connectAttemptsInProgress: Set<UUID> = []
 	/// The first radio's restore waiting for its peripheral's pending connect to finish. Only that
 	/// peripheral's didConnect / didFailToConnect resumes it: restored radios alongside can have
-	/// CoreBluetooth connects pending too (feature 021, T155).
+	/// CoreBluetooth connects pending too (feature 022, T155).
 	private var restoredConnect: (peripheralId: UUID, continuation: CheckedContinuation<Void, Error>)?
-	/// Feature 021 (T062): peripherals iOS restored along with the first one. The
+	/// Feature 022 (T062): peripherals iOS restored along with the first one. The
 	/// remembered-radio reconnect claims each through `connect(to:)`; any left unclaimed are
 	/// released so a radio isn't held by a link nobody uses.
 	private var restoredStandby: [UUID: CBPeripheral] = [:]
@@ -78,7 +78,7 @@ actor BLETransport: Transport {
 	static let poweredOffStatusMessage = "Bluetooth is powered off"
 
 	private var cleanupTask: Task<Void, Never>?
-	/// The radios whose connect has the scan paused (feature 021, T154): with several radios, one
+	/// The radios whose connect has the scan paused (feature 022, T154): with several radios, one
 	/// finishing or failing mustn't resume the scan while another is still in its pairing window.
 	private var scanPausedForConnections: Set<UUID> = []
 	private var scanningPausedForConnection: Bool { !scanPausedForConnections.isEmpty }
@@ -358,7 +358,7 @@ actor BLETransport: Transport {
 		continuation.resume(throwing: CancellationError())
 	}
 
-	/// Feature 021 (T063): gives up a connect CoreBluetooth still has pending, after a
+	/// Feature 022 (T063): gives up a connect CoreBluetooth still has pending, after a
 	/// bounded reconnect attempt to an out-of-range radio timed out. Cancelling the task only
 	/// resumes the waiter; without this, CoreBluetooth would complete the link later with nobody
 	/// owning it. Leaves the peripheral alone if a newer attempt or a live connection has it.
@@ -372,7 +372,7 @@ actor BLETransport: Transport {
 		resumeScanningAfterFailedConnection(for: deviceId)
 	}
 
-	/// True while this peripheral is connecting or connected (feature 021: other peripherals can be).
+	/// True while this peripheral is connecting or connected (feature 022: other peripherals can be).
 	private func isBusy(_ id: UUID) -> Bool {
 		activeConnections[id] != nil || connectContinuations[id] != nil
 	}
@@ -575,7 +575,7 @@ actor BLETransport: Transport {
 		let id = peripheral.identifier
 		guard let cont = connectContinuations.removeValue(forKey: id) else {
 			// During a restore, iOS can finish its own reconnect before the restore code has set up
-			// its connection, and a radio iOS restored alongside waits to be claimed (feature 021),
+			// its connection, and a radio iOS restored alongside waits to be claimed (feature 022),
 			// so leave those links alone, and any link this transport already uses.
 			if activeConnections[id] == nil, restoredStandby[id] == nil, !restoreInProgress {
 				// A connect request outlived the attempt that made it. Nothing would ever use or
@@ -630,7 +630,7 @@ actor BLETransport: Transport {
 		/// look in the logs for the messages below.
 		Logger.transport.error("🛜 [BLE] Will Restore State was called. Attempting to restore connection.")
 		
-		/// Find the peripherals that were connected before. Feature 021 (T062): the preferred radio,
+		/// Find the peripherals that were connected before. Feature 022 (T062): the preferred radio,
 		/// or else the first, is restored as the first radio; the others wait in
 		/// `restoredStandby` for the remembered-radio reconnect that follows the first radio's connect.
 		guard let peripherals = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral],
@@ -875,7 +875,7 @@ actor BLETransport: Transport {
 	func connectionDidDisconnect(fromPeripheral peripheral: CBPeripheral?) {
 		// Make sure we remove this device from the discovered list so that we send a
 		// new discovery event in when it is next seen.
-		// Only this peripheral's bookkeeping goes; other radios stay connected (feature 021).
+		// Only this peripheral's bookkeeping goes; other radios stay connected (feature 022).
 		if let peripheral {
 			let id = peripheral.identifier
 			discoveredPeripherals.removeValue(forKey: id)

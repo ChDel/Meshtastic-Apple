@@ -185,7 +185,7 @@ enum LegacyStoreRecovery {
 		try NodeBackupManager.importWaypoints(from: legacyContext, into: liveContext, existing: existing)
 		try NodeBackupManager.importTraceRoutes(from: legacyContext, into: liveContext, nodesByNum: nodesByNum, existing: existing)
 		try NodeBackupManager.importPaxCounters(from: legacyContext, into: liveContext, nodesByNum: nodesByNum, existing: existing)
-		// Feature 021: each radio's view of its nodes, and which radio received which packet.
+		// Feature 022: each radio's view of its nodes, and which radio received which packet.
 		try NodeBackupManager.importNodeObservations(from: legacyContext, into: liveContext, skippingExisting: true)
 		try NodeBackupManager.importPacketReceptions(from: legacyContext, into: liveContext, skippingExisting: true)
 		try liveContext.save()

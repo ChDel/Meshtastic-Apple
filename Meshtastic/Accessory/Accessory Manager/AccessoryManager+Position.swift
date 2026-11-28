@@ -37,7 +37,7 @@ extension AccessoryManager {
 	}
 
 	/// One round of the position loop: the phone's position to every connected radio, each on its
-	/// own connection (feature 021, T101). A radio's failed send is logged and the others still
+	/// own connection (feature 022, T101). A radio's failed send is logged and the others still
 	/// get theirs. The first radio's ends the loop when it's the only radio connected, as before;
 	/// with others connected it doesn't, or none of them would get it again (T250).
 	func sharePhonePosition() async throws {

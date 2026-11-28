@@ -2,7 +2,7 @@
 //  DiscoveryRssiTests.swift
 //  MeshtasticTests
 //
-//  Feature 021, review V39: discovery shows a radio's RSSI only when it moved or time passed, so
+//  Feature 022, review V39: discovery shows a radio's RSSI only when it moved or time passed, so
 //  scanning's report of every advertisement doesn't redraw every window several times a second.
 //
 

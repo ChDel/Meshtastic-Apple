@@ -10,7 +10,7 @@ import MeshtasticProtobufs
 import OSLog
 import SwiftData
 
-// MARK: - Multi-radio maintenance (feature 021)
+// MARK: - Multi-radio maintenance (feature 022)
 
 /// What `recordReception` found out about a packet.
 enum ReceptionOutcome: Equatable {
@@ -20,7 +20,7 @@ enum ReceptionOutcome: Equatable {
 	/// No local radio has delivered this packet before.
 	case first
 	/// This radio delivered it before (a reconnect replay, store and forward). Handled exactly as
-	/// before feature 021, so one radio behaves the same as it always did.
+	/// before feature 022, so one radio behaves the same as it always did.
 	case repeatFromSameRadio
 	/// Another local radio already delivered it, and its handlers already ran.
 	case heardByAnotherRadio

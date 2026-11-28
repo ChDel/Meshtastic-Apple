@@ -14,10 +14,10 @@ import MeshtasticProtobufs // Added to ensure RoutingError is accessible if need
 
 struct UserMessageList: View {
 	@EnvironmentObject var appState: AppState
-	/// This window's router (feature 021, T308).
+	/// This window's router (feature 022, T308).
 	@EnvironmentObject private var router: Router
 	@EnvironmentObject var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@Environment(\.scenePhase) var scenePhase
 	@Environment(\.modelContext) private var context
@@ -46,7 +46,7 @@ struct UserMessageList: View {
 	@State private var tapbackTargetMessage: MessageEntity?
 	@State private var tapbackText = ""
 	@FocusState var tapbackFocused: Bool
-	/// Feature 021 (T085): a direct message is between one of the user's radios and this node.
+	/// Feature 022 (T085): a direct message is between one of the user's radios and this node.
 	/// The radios this conversation involves (connected, or in its history), the connected ones first.
 	@State private var conversationRadios: [Int64] = []
 	/// The radio picked in the "Via" control; nil follows the window's radio.
@@ -83,7 +83,7 @@ struct UserMessageList: View {
 			Logger.data.info("📖 [App] All unread direct messages marked as read for user \(user.num, privacy: .public).")
 
 			if let connectedPeripheralNum = accessoryManager.nodeNum(for: windowRadio) {
-				// Feature 021 (T090): the badge counts direct messages to every radio.
+				// Feature 022 (T090): the badge counts direct messages to every radio.
 				var radios = UserEntity.localRadioNums(context: context)
 				radios.insert(connectedPeripheralNum)
 				appState.unreadDirectMessages = UserEntity.unreadDirectMessages(toRadios: radios, context: context)
@@ -327,7 +327,7 @@ struct UserMessageList: View {
 					}
 				}
 				.task(id: "\(routerIsShowingThisUser())-\(user.num)") {
-					// Feature 021 (T091): a notification's deep link names the radio the message came
+					// Feature 022 (T091): a notification's deep link names the radio the message came
 					// in on; open that radio's thread.
 					if let radio = router.messagesRadio {
 						chosenRadio = radio
@@ -464,7 +464,7 @@ struct UserMessageList: View {
 	}
 }
 
-// MARK: - Radio choice (feature 021, T085)
+// MARK: - Radio choice (feature 022, T085)
 // A direct message is between one of the user's radios and this node: only that radio can
 // decrypt it or reply as the node it was sent to. With more than one radio in the conversation,
 // the list shows one radio's thread at a time and replies go out through it.

@@ -8,7 +8,7 @@
 import SwiftData
 import SwiftUI
 
-// MARK: - Not heard on current LoRa, per radio (feature 021)
+// MARK: - Not heard on current LoRa, per radio (feature 022)
 
 /// One radio's NodeInfo.heard_on_current_lora answers, from its observations as saved.
 ///

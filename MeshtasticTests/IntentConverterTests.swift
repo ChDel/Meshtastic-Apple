@@ -123,7 +123,7 @@ struct IntentChannelDisplayNameTests {
 
 // MARK: - meshtasticDomain constant
 
-// MARK: - Conversations with a radio (feature 021, T157)
+// MARK: - Conversations with a radio (feature 022, T157)
 
 @Suite("IntentMessageConverters conversations across radios")
 struct IntentConversationRadioTests {

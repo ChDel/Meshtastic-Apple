@@ -251,7 +251,7 @@ class AccessoryManager: ObservableObject {
 	/// When each connected radio's node database was last saved after it was asked for, by node
 	/// number. Views that read values the dump brings in (the unheard-on-current-LoRa notice and
 	/// markers) refresh on this, because the connect reaches `.subscribed` before that save lands.
-	/// Per radio (feature 021): each radio's dump answers for its own settings. The download
+	/// Per radio (feature 022): each radio's dump answers for its own settings. The download
 	/// itself is tracked on its `RadioSession`.
 	@Published var nodeDatabaseSavedAt: [Int64: Date] = [:]
 	/// Radios from an app-initiated LoRa change until the node database asked for after the
@@ -290,13 +290,13 @@ class AccessoryManager: ObservableObject {
 		}
 	}
 	/// The first radio's LoRa region as last reported or saved, by raw `RegionCode` value (kept on
-	/// its `RadioSession`, feature 021). Nil until the radio sends its LoRa config, and after it
+	/// its `RadioSession`, feature 022). Nil until the radio sends its LoRa config, and after it
 	/// disconnects. The radio setup trigger reads it; a window reads its own radio's
 	/// (`loRaRegionCode(for:)`).
 	var connectedLoRaRegionCode: Int? { activeConnection?.loRaRegionCode }
 
 	/// The live connection, if any. A `RadioSession` rather than a bare (device, connection) pair
-	/// so every event and handler can carry which connection it belongs to (feature 021).
+	/// so every event and handler can carry which connection it belongs to (feature 022).
 	var activeConnection: RadioSession? {
 		didSet {
 			Logger.datadog.setConnectedRadioCount(connectedRadioCount)
@@ -304,7 +304,7 @@ class AccessoryManager: ObservableObject {
 			updateShownRadio()
 		}
 	}
-	/// Feature 021: radios connected alongside the first one (`activeConnection`), by device
+	/// Feature 022: radios connected alongside the first one (`activeConnection`), by device
 	/// id. See `AccessoryManager+AdditionalRadios.swift`.
 	@Published var additionalRadios: [UUID: RadioSession] = [:] {
 		didSet {
@@ -504,7 +504,7 @@ class AccessoryManager: ObservableObject {
 	}
 	
 	// Continuations. The config refresh, the first-node wait and the node-DB gate belong to one
-	// connection and live on its `RadioSession` (feature 021, T069).
+	// connection and live on its `RadioSession` (feature 022, T069).
 	private var nextAutomaticConfigRefreshGeneration: UInt64 = 0
 
 	// Misc
@@ -736,7 +736,7 @@ class AccessoryManager: ObservableObject {
 	/// node database, and the radio's NodeInfo.heard_on_current_lora answers for the new settings
 	/// never reach the app. The database completion saves the dump and publishes
 	/// `nodeDatabaseSavedAt`, which is what the unheard notice and node rows refresh on. For radio
-	/// `radioNum`, whichever of the connected radios it is (feature 021: each answers for its own
+	/// `radioNum`, whichever of the connected radios it is (feature 022: each answers for its own
 	/// settings).
 	func refreshNodeDatabaseAfterLoRaChange(forRadio radioNum: Int64?) {
 		guard let session = connectedSession(forRadio: radioNum), reportsHeardOnCurrentLora(on: session) else { return }
@@ -790,7 +790,7 @@ class AccessoryManager: ObservableObject {
 			Logger.transport.error("Unable to send wantConfig (Database): No device connected")
 			return
 		}
-		// Each radio's dump answers heard-on-current-LoRa for its own observations (feature 021).
+		// Each radio's dump answers heard-on-current-LoRa for its own observations (feature 022).
 		session.nodeDatabaseRequestLoRaChange = loraChange
 		session.nodeDatabaseSaveGeneration += 1
 		if let radioNum = session.nodeNum {
@@ -836,7 +836,7 @@ class AccessoryManager: ObservableObject {
 		try await session.wantDatabaseGate.wait()
 	}
 
-	/// Tears down what belongs to one connection (feature 021, T070): its config refresh (or a
+	/// Tears down what belongs to one connection (feature 022, T070): its config refresh (or a
 	/// channel refresh stage left open), its event loop, heartbeats and handshake waits. The
 	/// caller has already taken it out of `activeConnection`, so none of its events are handled
 	/// any more. Everything app-wide stays in `closeConnection()`.
@@ -917,7 +917,7 @@ class AccessoryManager: ObservableObject {
 			updateDevice(deviceId: activeConnection.device.id, key: \.connectionState, value: .disconnected)
 			self.activeConnection = nil
 		}
-		// Feature 021: other radios stay connected and keep their windows; this one is brought
+		// Feature 022: other radios stay connected and keep their windows; this one is brought
 		// back by discovery, as a single radio is (D-19: nothing takes its place).
 		self.activeDeviceNum = nil
 		self.firmwareUpdateRequired = false
@@ -1044,7 +1044,7 @@ class AccessoryManager: ObservableObject {
 			}
 		}
 
-		// Feature 021: an additional radio's session device, updated in place like the first one.
+		// Feature 022: an additional radio's session device, updated in place like the first one.
 		if let additional = additionalRadios[deviceId], additional.device[keyPath: key] != value {
 			self.objectWillChange.send()
 			additional.device[keyPath: key] = value
@@ -1114,7 +1114,7 @@ class AccessoryManager: ObservableObject {
 	/// against whichever radio is connected now. Errors and disconnects are still handled as
 	/// before, since the connect retry flow depends on them.
 	func didReceive(_ event: ConnectionEvent, from session: RadioSession? = nil) async {
-		// Feature 021: an additional radio's events never reach the first radio's handling,
+		// Feature 022: an additional radio's events never reach the first radio's handling,
 		// where an error or disconnect would tear the first radio's connection down.
 		if let session, session !== activeConnection {
 			if let radio = additionalRadio(for: session) {
@@ -1273,7 +1273,7 @@ class AccessoryManager: ObservableObject {
 	}
 
 	/// Routes one `FromRadio` to its handler. Everything here is about `session`, the radio the
-	/// packet arrived on — never "whichever radio is current" (feature 021).
+	/// packet arrived on — never "whichever radio is current" (feature 022).
 	func processFromRadio(_ decodedInfo: FromRadio, session: RadioSession) async {
 		// Logger.transport.info("📻 [processFromRadio] Processing: \(String(describing: decodedInfo.payloadVariant), privacy: .public)")
 		switch decodedInfo.payloadVariant {
@@ -1288,7 +1288,7 @@ class AccessoryManager: ObservableObject {
 			await handleMyInfo(myNodeInfo, session: session)
 
 		case .packet(let packet):
-			// Feature 021: note which local radio heard this packet. When another of the user's
+			// Feature 022: note which local radio heard this packet. When another of the user's
 			// radios already delivered the same broadcast, its handlers already stored it, so
 			// only this radio's reception and observation are recorded. Packets addressed to a
 			// radio only ever arrive through that radio, and are always handled.
@@ -1628,7 +1628,7 @@ class AccessoryManager: ObservableObject {
 
 				// Perform a single batch save after database retrieval completes
 				// This significantly improves performance on reconnect
-				// Each radio's dump answers heard-on-current-LoRa for its own observations (feature 021).
+				// Each radio's dump answers heard-on-current-LoRa for its own observations (feature 022).
 				let dumpNums = session.nodeDatabaseDumpNums
 				let dumpWasRequested = session.nodeDatabaseDumpInProgress
 				let saveGeneration = session.nodeDatabaseSaveGeneration
@@ -1732,7 +1732,7 @@ extension AccessoryManager {
 		return radioRole(for: connectedNodeNum)
 	}
 
-	/// The role of one of the user's radios, from its node's user record (feature 021).
+	/// The role of one of the user's radios, from its node's user record (feature 022).
 	func radioRole(for radioNum: Int64) -> DeviceRoles? {
 		guard let radioNode = getNodeInfo(id: radioNum, context: context) else { return nil }
 		guard let radioUser = radioNode.user else { return nil }
@@ -1794,7 +1794,7 @@ extension AccessoryManager {
 	/// supports PLI and GeoChat (no shapes, markers, routes, etc.).
 	///
 	var supportsTAKv2: Bool {
-		// Feature 021 (T103): the firmware of the radio TAK goes through.
+		// Feature 022 (T103): the firmware of the radio TAK goes through.
 		if let takSession = session(for: .tak), takSession !== activeConnection {
 			return Self.isTAKv2Supported(firmwareVersion: takSession.device.firmwareVersion)
 		}
@@ -1802,7 +1802,7 @@ extension AccessoryManager {
 	}
 
 	/// Whether `session`'s radio sends NodeInfo.heard_on_current_lora (firmware 2.8.1+). Each radio
-	/// answers for its own LoRa settings, stored on its own observations (feature 021), so every
+	/// answers for its own LoRa settings, stored on its own observations (feature 022), so every
 	/// connected radio's answers are kept, side by side.
 	func reportsHeardOnCurrentLora(on session: RadioSession?) -> Bool {
 		guard let session else { return false }

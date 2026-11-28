@@ -8,7 +8,7 @@
 import SwiftData
 import SwiftUI
 
-/// How each of the user's radios hears a node (feature 021, T088): hops, signal and when it
+/// How each of the user's radios hears a node (feature 022, T088): hops, signal and when it
 /// last heard it. Only shown when more than one radio has heard the node; with one, the node's
 /// own fields already say it all.
 struct NodeHeardBySection: View {

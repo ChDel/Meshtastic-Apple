@@ -428,7 +428,7 @@ extension ModemPresets {
 	}
 }
 
-// MARK: - Same mesh (feature 021, D-18)
+// MARK: - Same mesh (feature 022, D-18)
 
 /// What makes two radios part of the same mesh, for resetting or removing one of several radios
 /// (D-18): the region, the modulation (the preset when "use preset" is on, otherwise bandwidth,

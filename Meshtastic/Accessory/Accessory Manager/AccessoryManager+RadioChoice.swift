@@ -10,7 +10,7 @@ import MeshtasticProtobufs
 import OSLog
 import SwiftData
 
-// MARK: - One radio's connection (feature 021, D-19, T300)
+// MARK: - One radio's connection (feature 022, D-19, T300)
 
 /// One radio's connection, as the window that shows the radio reads it: the same for every radio,
 /// whether or not it's the first one.
@@ -94,7 +94,7 @@ extension AccessoryManager {
 	}
 }
 
-// MARK: - Sending through a chosen radio (feature 021, T084/T085)
+// MARK: - Sending through a chosen radio (feature 022, T084/T085)
 
 extension AccessoryManager {
 

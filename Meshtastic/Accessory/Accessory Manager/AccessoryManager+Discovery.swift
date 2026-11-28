@@ -34,7 +34,7 @@ extension AccessoryManager {
 			return
 		}
 		if otaInProgress { return }
-		// Feature 021: discovery also runs while radios are connected, to add another one.
+		// Feature 022: discovery also runs while radios are connected, to add another one.
 		// The connection state then stays as it is.
 		if activeConnection == nil {
 			updateState(.discovering)
@@ -86,7 +86,7 @@ extension AccessoryManager {
 						// in the user interface
 						self.devices = devices.sorted { $0.name < $1.name }
 
-						// Feature 021 (T156): kept after discovery stops, so a remembered TCP radio found by
+						// Feature 022 (T156): kept after discovery stops, so a remembered TCP radio found by
 						// Bonjour can still be connected.
 						self.recentlyDiscoveredDevices[newDevice.id] = newDevice
 						self.radioSeen(newDevice.id)

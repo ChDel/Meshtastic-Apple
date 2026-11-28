@@ -2,7 +2,7 @@
 //  ConnectFlowCharacterizationTests.swift
 //  MeshtasticTests
 //
-//  Feature 021, T068: pins what `AccessoryManager.connect(to:)` does today, end to end, against
+//  Feature 022, T068: pins what `AccessoryManager.connect(to:)` does today, end to end, against
 //  a scripted radio. These are the safety net for moving the connect flow onto `RadioSession`
 //  and running every radio through it (D-17, plan.md › Every radio the same): the steps may
 //  move, but what a radio sees and what the app ends up with must not change.

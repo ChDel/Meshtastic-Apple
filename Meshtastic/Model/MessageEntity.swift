@@ -18,7 +18,7 @@ final class MessageEntity {
 	var channel: Int32 = 0
 	var isEmoji: Bool = false
 	/// The mesh packet id. Only unique per sender, so uniqueness lives on `messageKey`
-	/// (feature 021); replies and tapbacks still refer to messages by this id.
+	/// (feature 022); replies and tapbacks still refer to messages by this id.
 	var messageId: Int64 = 0
 	var messagePayload: String? = ""
 	var messagePayloadMarkdown: String?
@@ -41,7 +41,7 @@ final class MessageEntity {
 	/// Firmware only ever sets this on broadcasts — never on DMs — so it can be trusted on its own.
 	var xeddsaSigned: Bool = false
 
-	// MARK: Multi-radio (feature 021)
+	// MARK: Multi-radio (feature 022)
 	// Optional: rows stored before these existed have nil until the backfill reaches them, and
 	// every reader must cope with that.
 

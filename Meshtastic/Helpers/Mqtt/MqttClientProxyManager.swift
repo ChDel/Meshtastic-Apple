@@ -19,7 +19,7 @@ protocol MqttClientProxyManagerDelegate: AnyObject {
 }
 
 class MqttClientProxyManager {
-	// One instance per connected radio (`RadioMqttClient`, feature 021).
+	// One instance per connected radio (`RadioMqttClient`, feature 022).
 	private static let defaultKeepAliveInterval: Int32 = 60
 	weak var delegate: MqttClientProxyManagerDelegate?
 	var mqttClientProxy: CocoaMQTT?

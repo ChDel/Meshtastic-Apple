@@ -52,7 +52,7 @@ extension AccessoryManager {
 			if fetchedNodeInfo.count == 1 {
 				// Set initial unread message badge states
 				appState.unreadChannelMessages = fetchedNodeInfo[0].myInfo?.unreadMessages(context: context) ?? 0
-				// Feature 021 (T090): direct messages to every radio count towards the badge.
+				// Feature 022 (T090): direct messages to every radio count towards the badge.
 				var radios = UserEntity.localRadioNums(context: context)
 				radios.insert(fetchedNodeInfo[0].num)
 				appState.unreadDirectMessages = UserEntity.unreadDirectMessages(toRadios: radios, context: context)

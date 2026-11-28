@@ -6,7 +6,7 @@ import TipKit
 /// One main window. Owns that window's navigation. The database, the radio,
 /// and the badge stay on `AppState` and are shared with every other window.
 ///
-/// On the Mac with radio windows (feature 021, D-19) this is the Connect window, and each
+/// On the Mac with radio windows (feature 022, D-19) this is the Connect window, and each
 /// radio has its own window (`RadioWindowRoot`). Elsewhere it shows the app for the radio
 /// this window works with (`OneWindowRadioScope`); `ContentView` registers the router with
 /// `AppState.windows`, which deep links and notification taps go through (T308).

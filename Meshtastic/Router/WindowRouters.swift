@@ -9,7 +9,7 @@ import Foundation
 import OSLog
 import SwiftData
 
-/// The open windows and their routers (feature 021, D-19, T308). Each window navigates on its
+/// The open windows and their routers (feature 022, D-19, T308). Each window navigates on its
 /// own, so opening a node in one doesn't move another. A deep link or a notification tap goes to
 /// the window whose radio it's about (W-05).
 ///

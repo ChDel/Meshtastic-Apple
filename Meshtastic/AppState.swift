@@ -26,7 +26,7 @@ extension NSNotification.Name {
 
 	/// Posted once a change to a radio's heard-on-current-LoRa answers is saved outside a node
 	/// database download (heard again over LoRa, Remove Them), so the window showing that
-	/// radio's markers looks them up again (feature 021). A download's save publishes
+	/// radio's markers looks them up again (feature 022). A download's save publishes
 	/// `AccessoryManager.nodeDatabaseSavedAt` instead.
 	static let heardOnCurrentLoraDidChange = NSNotification.Name("HeardOnCurrentLoraDidChange")
 

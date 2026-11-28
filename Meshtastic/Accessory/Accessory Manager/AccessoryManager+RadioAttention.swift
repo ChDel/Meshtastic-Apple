@@ -9,7 +9,7 @@ import Foundation
 import MeshtasticProtobufs
 import OSLog
 
-// MARK: - A radio that needs the user (feature 021, T065, T073)
+// MARK: - A radio that needs the user (feature 022, T065, T073)
 
 /// Why a connected radio needs the user: a lock-down passphrase, or a firmware update.
 ///

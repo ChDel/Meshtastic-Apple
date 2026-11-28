@@ -7,7 +7,7 @@
 
 import Foundation
 
-/// Which of another radio's passphrase sheet and prompt the one window asks for (feature 021,
+/// Which of another radio's passphrase sheet and prompt the one window asks for (feature 022,
 /// review V14 P3): one at a time, the passphrase sheet first, and only while the window presents
 /// nothing and none of its own gates or sheets is up. One that's asked for but not up two seconds
 /// later, lost behind a sheet the app opened further in, is asked for again.

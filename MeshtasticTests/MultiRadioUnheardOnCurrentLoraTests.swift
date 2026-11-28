@@ -3,7 +3,7 @@
 //  MeshtasticTests
 //
 //  main's #2575 stores NodeInfo.heard_on_current_lora on the shared node rows, from the one
-//  connected radio. Feature 021: each radio answers for its own LoRa settings, so its answers are
+//  connected radio. Feature 022: each radio answers for its own LoRa settings, so its answers are
 //  kept on its own observations and each window shows its radio's. The unheard notice offers only
 //  nodes the window's radio had (review V35), and Remove Them keeps a node another of the user's
 //  radios still has (D-18). Scripted radios as in `MultiRadioConnectFlowTests`.
@@ -227,7 +227,7 @@ struct MultiRadioUnheardOnCurrentLoraTests {
 		try context.save()
 
 		let candidates = try UnheardNodesRemoval.candidates(forRadio: radioA, in: context).map(\.num)
-		#expect(candidates == [olderNode], "a row from before feature 021 has no observation yet")
+		#expect(candidates == [olderNode], "a row from before feature 022 has no observation yet")
 	}
 
 	@Test("Remove Them deletes a node only this radio heard, and keeps one another radio heard (D-18)")

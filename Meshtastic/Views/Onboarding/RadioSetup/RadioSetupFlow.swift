@@ -39,7 +39,7 @@ struct RadioSetupFlow: View {
 	@EnvironmentObject private var accessoryManager: AccessoryManager
 	@Environment(\.modelContext) private var context
 	@Environment(\.dismiss) private var dismiss
-	/// The window the flow opened in, whose radio it sets up (feature 021).
+	/// The window the flow opened in, whose radio it sets up (feature 022).
 	@Environment(\.windowRadio) private var windowRadio
 	@State private var model: RadioSetupModel?
 	@State private var hasLoaded = false

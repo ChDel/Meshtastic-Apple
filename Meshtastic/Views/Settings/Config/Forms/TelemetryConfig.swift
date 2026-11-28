@@ -28,7 +28,7 @@ extension ModuleConfig.TelemetryConfig: ConfigFormMessage {
 
 struct TelemetryConfig: View {
 	@EnvironmentObject private var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	let node: NodeInfoEntity?
 

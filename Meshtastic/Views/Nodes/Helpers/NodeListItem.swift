@@ -38,7 +38,7 @@ struct NodeRowRefreshKey: Equatable {
 	/// The node's own answer, as on `main`, only when no window's answer is given (previews). With
 	/// several radios it's whichever radio wrote last, which the row doesn't show (review V37).
 	let heardOnCurrentLora: Bool?
-	/// The window's radio's answer (feature 021), which its node list passes in.
+	/// The window's radio's answer (feature 022), which its node list passes in.
 	let unheardOnCurrentLora: Bool?
 
 	@MainActor init(_ node: NodeInfoEntity, unheardOnCurrentLora: Bool? = nil) {
@@ -117,7 +117,7 @@ struct NodeListRowSummary {
 		statusMessage = node.statusMessageDisplay
 		lastHeard = node.lastHeard
 		isOnline = node.isOnline
-		// The window's radio's answer (feature 021); the node's, as on `main`, when none is given.
+		// The window's radio's answer (feature 022); the node's, as on `main`, when none is given.
 		isUnheardOnCurrentLora = unheardOnCurrentLora ?? node.isUnheardOnCurrentLora
 		hopsAway = node.hopsAway
 		snr = node.snr
@@ -260,7 +260,7 @@ struct NodeListItem: View {
 	var connectedNode: Int64
 	var modemPreset: ModemPresets = ModemPresets(rawValue: UserDefaults.modemPreset) ?? ModemPresets.longFast
 	/// Whether the window's radio reports the node not heard on its current LoRa settings
-	/// (feature 021); nil shows the node's own answer.
+	/// (feature 022); nil shows the node's own answer.
 	var unheardOnCurrentLora: Bool?
 
 	func locationData(for nodeCoordinate: CLLocationCoordinate2D?) -> (nodeLocation: CLLocation, myLocation: CLLocation)? {

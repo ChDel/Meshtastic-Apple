@@ -19,7 +19,7 @@ struct NodePositionIntent: AppIntent {
 	static let description: IntentDescription = "Fetch the latest position of a cetain node"
 
 	func perform() async throws -> some IntentResult & ReturnsValue<CLPlacemark> {
-		// Any connected radio: this only reads the store (feature 021).
+		// Any connected radio: this only reads the store (feature 022).
 		if await AccessoryManager.shared.connectedRadioCount == 0 {
 			throw AppIntentErrors.AppIntentError.notConnected
 		}

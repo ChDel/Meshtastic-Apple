@@ -32,7 +32,7 @@ struct ShortcutsProvider: AppShortcutsProvider {
 							  "Send a \(.applicationName) group message"],
 					shortTitle: "Group Message",
 					systemImageName: "message")
-		// Feature 021 (W-11): the radio a command uses when it doesn't name one.
+		// Feature 022 (W-11): the radio a command uses when it doesn't name one.
 		AppShortcut(intent: SetMeshtasticRadioIntent(),
 					phrases: ["Set my \(.applicationName) radio",
 							  "Change my \(.applicationName) radio",

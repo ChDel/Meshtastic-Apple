@@ -2,7 +2,7 @@
 //  MultiRadioMqttTests.swift
 //  MeshtasticTests
 //
-//  Feature 021, T100: the MQTT client proxy's shared packet handling, and each additional
+//  Feature 022, T100: the MQTT client proxy's shared packet handling, and each additional
 //  radio's own proxy.
 //
 

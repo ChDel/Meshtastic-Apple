@@ -2816,7 +2816,7 @@ struct CannedMessagesConfigSnapshotTests {
 	}
 }
 
-// MARK: - AdditionalRadioRow Snapshot Tests (feature 021)
+// MARK: - AdditionalRadioRow Snapshot Tests (feature 022)
 
 @Suite("AdditionalRadioRow Snapshots")
 struct AdditionalRadioRowSnapshotTests {

@@ -2,7 +2,7 @@
 //  MultiRadioTransportTests.swift
 //  MeshtasticTests
 //
-//  Feature 021: BLETransport keeps one connection per peripheral, so several radios can be
+//  Feature 022: BLETransport keeps one connection per peripheral, so several radios can be
 //  connected at once, and AccessoryManager keeps an additional radio's events away from the
 //  first radio.
 //

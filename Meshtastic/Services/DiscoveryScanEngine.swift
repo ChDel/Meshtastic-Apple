@@ -207,7 +207,7 @@ final class DiscoveryScanEngine {
 	/// Paces the animated reveal of seeded nodes onto the map during a current-preset scan.
 	private var seedTask: Task<Void, Never>?
 
-	/// The radio a scan runs on, fixed when it starts (feature 021, T016): the window switching to another radio mid-scan,
+	/// The radio a scan runs on, fixed when it starts (feature 022, T016): the window switching to another radio mid-scan,
 	/// or the reboot a preset change causes, must not move it to another radio, and only its own
 	/// packets are measured (`receivesPackets(from:)`).
 	private(set) var scanRadioNum: Int64 = 0
@@ -241,7 +241,7 @@ final class DiscoveryScanEngine {
 
 	// MARK: - Start Scan (T014)
 
-	/// Runs the scan on radio `radio` (the window's, feature 021); nil is the radio connected
+	/// Runs the scan on radio `radio` (the window's, feature 022); nil is the radio connected
 	/// first, or offline the preferred one.
 	func startScan(radio: Int64? = nil) async {
 		guard currentState == .idle else {
@@ -843,7 +843,7 @@ final class DiscoveryScanEngine {
 			offeredPreset = nil
 		}
 		let hasCustomChannel = beacon.hasOfferChannel && !beacon.offerChannel.name.isEmpty
-		// The scan radio's region and legal presets, which needn't be the first radio's (feature 021).
+		// The scan radio's region and legal presets, which needn't be the first radio's (feature 022).
 		let scanRadio = scanRadioNum
 		let radioRegion = modelContext.flatMap {
 			getNodeInfo(id: scanRadio, context: $0)?.loRaConfig?.regionCode

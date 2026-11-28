@@ -9,7 +9,7 @@ import Foundation
 import OSLog
 import SwiftData
 
-/// Fills the feature-021 columns on rows stored before they existed (plan.md › Schema changes 7).
+/// Fills the feature-022 columns on rows stored before they existed (plan.md › Schema changes 7).
 ///
 /// Every store written by an older build belongs to exactly one radio: the switch flow keeps one
 /// radio's data at a time. That radio (`ownRadio`) is the local radio for every old message and
@@ -311,7 +311,7 @@ enum MultiRadioBackfill {
 	// MARK: - Received by (D-21)
 
 	/// Gives up to `limit` rows of each kind without `receivedBy` the radios that received them.
-	/// A row stored before feature 021 is `ownRadio`'s (one radio per store). A later one is the
+	/// A row stored before feature 022 is `ownRadio`'s (one radio per store). A later one is the
 	/// radios whose reception of its packet is still recorded (30 days), with a message's own radio
 	/// (`localNodeNum`), or else `ownRadio`.
 	static func backfillReceivedBy(in context: ModelContext, ownRadio: Int64, limit: Int) throws -> Int {

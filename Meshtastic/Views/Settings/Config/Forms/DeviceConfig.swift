@@ -159,13 +159,13 @@ private struct DeviceRolePicker: View {
 /// Reset NodeDB and Factory Reset, for a connected radio. Not configuration - these are admin
 /// commands - so they sit below the form rather than in it.
 ///
-/// Feature 021 (D-18): when the store holds only this radio, a reset clears the app's data as it
+/// Feature 022 (D-18): when the store holds only this radio, a reset clears the app's data as it
 /// always did. With other radios' data in the store, only this radio disconnects and only its
 /// data goes (`MeshPackets.removeRadioData`), after asking whether its messages go too; and
 /// Remove This Radio takes it out of the app without resetting it, a single radio too.
 private struct DeviceResetSection: View {
 	@EnvironmentObject private var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	let node: NodeInfoEntity?
 	@Binding var isResetting: Bool

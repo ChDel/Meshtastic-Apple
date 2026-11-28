@@ -314,7 +314,7 @@ extension MeshPackets {
 				node.id = Int64(packet.from)
 				node.num = Int64(packet.from)
 
-				// Feature 021: the packet updates the receiving radio's observation. With that
+				// Feature 022: the packet updates the receiving radio's observation. With that
 				// the only one, the node is written directly exactly as before; with several
 				// radios hearing the node, the node holds their aggregate instead.
 				let observations = try self.observations(ofNode: node.num, radioNum: activeDeviceNum)
@@ -337,7 +337,7 @@ extension MeshPackets {
 				}
 				let allObservations = observations.contains { $0 === observation } ? observations : observations + [observation]
 				// Heard over RF just now, so heard on the current settings (see below). On the
-				// receiving radio's observation, which is what its window shows (feature 021), and on
+				// receiving radio's observation, which is what its window shows (feature 022), and on
 				// the node as on `main`, the aggregated path included.
 				let heardOnCurrentLoraNow = reportsHeardOnCurrentLora && !isImplicitAck && !packet.viaMqtt && packet.hasRxRssi
 				if heardOnCurrentLoraNow, observation.heardOnCurrentLora != true {

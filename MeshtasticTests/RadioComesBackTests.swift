@@ -2,7 +2,7 @@
 //  RadioComesBackTests.swift
 //  MeshtasticTests
 //
-//  Feature 021, review V45: a radio that dropped comes back as `main`'s radio does, when discovery
+//  Feature 022, review V45: a radio that dropped comes back as `main`'s radio does, when discovery
 //  sees it, and discovery goes on while it waits.
 //
 

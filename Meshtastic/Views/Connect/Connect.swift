@@ -55,7 +55,7 @@ struct Connect: View {
 	/// or updates a row, with no manual re-fetch wiring on connect or appear.
 	@Query private var eventFirmwareEditions: [EventFirmwareEntity]
 
-	/// The radio this window works with (feature 021, D-19, T303), and what it reads about it.
+	/// The radio this window works with (feature 022, D-19, T303), and what it reads about it.
 	@Environment(\.windowRadio) private var windowRadio
 	@Environment(\.selectWindowRadio) private var selectWindowRadio
 	/// The window's radio, when the user asks to remove it (D-18).
@@ -129,7 +129,7 @@ struct Connect: View {
 		}
 	}
 
-	/// Discovered radios that aren't connected yet (feature 021).
+	/// Discovered radios that aren't connected yet (feature 022).
 	/// Radios that can be added while connected: the discovered ones, and saved manual
 	/// connections (a TCP radio Bonjour doesn't find), none of them already connected (T156), nor
 	/// the window's own radio that's off, which shows above with its own Connect, nor one being
@@ -501,7 +501,7 @@ struct Connect: View {
 					}
 					.textCase(nil)
 
-					// Feature 021: radios connected alongside the first one, and radios that can be
+					// Feature 022: radios connected alongside the first one, and radios that can be
 					// added while connected.
 					if !otherConnectedRadios.isEmpty {
 						Section(header: Text("Also Connected").font(.title)) {
@@ -1130,7 +1130,7 @@ struct DeviceConnectRow: View {
 }
 
 /// Connects to a radio named by a connect link (#2969) as picking it from the list does
-/// (`connectPickedRadio`, feature 021): the first radio, through a switch when another is the
+/// (`connectPickedRadio`, feature 022): the first radio, through a switch when another is the
 /// preferred one, or added alongside the connected radios and shown in `windowRadio`'s window.
 /// Returns why it couldn't connect, or nil.
 @MainActor
@@ -1270,7 +1270,7 @@ func backupCurrentAndRestoreDatabase(
 	}
 
 	// A restore replaces the whole shared store, so no other radio may keep writing to it
-	// (feature 021). The user reconnects them afterwards.
+	// (feature 022). The user reconnects them afterwards.
 	await accessoryManager.disconnectAllAdditionalRadios()
 
 	if disconnectCurrentDevice, accessoryManager.allowDisconnect {
@@ -1367,7 +1367,7 @@ func backupCurrentAndRestoreDatabase(
 
 // MARK: - Disconnect Helper
 
-/// Disconnect on the radio the app connected first (feature 021): it disconnects as a single
+/// Disconnect on the radio the app connected first (feature 022): it disconnects as a single
 /// radio does, and isn't remembered, so it doesn't come straight back. The other radios stay as
 /// they are; nothing takes its place (D-19). With another radio connected, that one becomes the
 /// preferred radio, so the next launch doesn't bring this one back either, as for any other radio
@@ -1388,7 +1388,7 @@ func disconnectFirstRadio(accessoryManager: AccessoryManager) async throws {
 
 // MARK: - Node Switch Helper
 
-/// Makes `device` the first radio (feature 021, T066).
+/// Makes `device` the first radio (feature 022, T066).
 ///
 /// The store is shared by every radio, so a switch no longer backs up, clears and restores
 /// it: the first radio disconnects and `device` connects in its place. Additional radios

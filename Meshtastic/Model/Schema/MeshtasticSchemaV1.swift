@@ -69,7 +69,7 @@ enum MeshtasticSchemaV1: VersionedSchema {
 			DiscoveryPresetResultEntity.self,
 			DiscoveredNodeEntity.self,
 			DiscoveredBeaconEntity.self,
-			// Multi-radio entities (feature 021)
+			// Multi-radio entities (feature 022)
 			NodeObservationEntity.self,
 			PacketReceptionEntity.self
 		]

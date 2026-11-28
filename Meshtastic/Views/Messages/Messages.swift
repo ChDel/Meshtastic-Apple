@@ -15,7 +15,7 @@ struct Messages: View {
 	@Environment(\.modelContext) private var context
 	@Environment(\.colorScheme) private var colorScheme
 	@EnvironmentObject private var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@ObservedObject	var router: Router
 	@Binding var unreadChannelMessages: Int
@@ -258,7 +258,7 @@ struct Messages: View {
 
 	/// The channel a deep link's `channelId` names. With `radio=` from another radio, the id is
 	/// that radio's slot; the same channel (by `channelKey`) is found in this radio's list, which
-	/// may keep it in another slot (feature 021, T091).
+	/// may keep it in another slot (feature 022, T091).
 	private func deepLinkedChannel(_ channelId: Int32) -> ChannelEntity? {
 		let channels = node?.myInfo?.channels ?? []
 		// Keys as saved: this view's channel objects can predate a preset change.

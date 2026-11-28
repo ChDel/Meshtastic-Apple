@@ -2,7 +2,7 @@ import SwiftUI
 
 struct SaveConfigButton: View {
 	@EnvironmentObject var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@State private var isPresentingSaveConfirm = false
 	let node: NodeInfoEntity?

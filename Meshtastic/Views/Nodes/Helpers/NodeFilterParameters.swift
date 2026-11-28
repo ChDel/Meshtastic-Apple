@@ -119,7 +119,7 @@ final class NodeFilterParameters: ObservableObject {
 	@Published var maxDistance: Double { didSet { store.set(maxDistance, forKey: Keys.maxDistance) } }
 	@Published var hopsAway: Double { didSet { store.set(hopsAway, forKey: Keys.hopsAway) } }
 	@Published var roleFilter: Bool { didSet { store.set(roleFilter, forKey: Keys.roleFilter) } }
-	/// Only nodes this one of the user's radios has heard (feature 021, T087); 0 means any radio.
+	/// Only nodes this one of the user's radios has heard (feature 022, T087); 0 means any radio.
 	@Published var heardByRadio: Int64 {
 		didSet {
 			store.set(heardByRadio, forKey: Keys.heardByRadio)
@@ -146,7 +146,7 @@ final class NodeFilterParameters: ObservableObject {
 
 	/// The nodes the window's radio reports not heard on its current LoRa settings, looked up by
 	/// `UnheardOnCurrentLoraRefresh` from a view's task, never while a list or the map renders.
-	/// Each radio answers for its own settings (feature 021), so it's the window's radio's.
+	/// Each radio answers for its own settings (feature 022), so it's the window's radio's.
 	@Published private(set) var unheardOnCurrentLoraNodeNums: Set<Int64> = []
 
 	func setUnheardOnCurrentLoraNodeNums(_ nodeNums: Set<Int64>) {
@@ -236,7 +236,7 @@ final class NodeFilterParameters: ObservableObject {
 	/// Every window's filter set, so a radio's new node number reaches the ones that are open.
 	private static let live = NSHashTable<NodeFilterParameters>.weakObjects()
 
-	/// A radio's node number changed (feature 021, T214): a Heard By choice of it follows it, in
+	/// A radio's node number changed (feature 022, T214): a Heard By choice of it follows it, in
 	/// each open window's filters and in the saved choice a new window starts from.
 	/// `filters` defaults to every open window's.
 	static func moveHeardByRadio(from oldNum: Int64, to newNum: Int64, store: UserDefaults = .standard, filters: [NodeFilterParameters]? = nil) {

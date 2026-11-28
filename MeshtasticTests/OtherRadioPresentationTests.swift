@@ -2,7 +2,7 @@
 //  OtherRadioPresentationTests.swift
 //  MeshtasticTests
 //
-//  Feature 021, review V14 P3: another radio's passphrase sheet and prompt in the one window.
+//  Feature 022, review V14 P3: another radio's passphrase sheet and prompt in the one window.
 //
 
 import Foundation

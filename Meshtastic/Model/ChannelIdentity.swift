@@ -9,7 +9,7 @@ import CryptoKit
 import Foundation
 import MeshtasticProtobufs
 
-/// Feature 021: a channel's key, which groups its messages across the user's radios, whose slot
+/// Feature 022: a channel's key, which groups its messages across the user's radios, whose slot
 /// numbers for it differ. It is the channel as `main` identifies it (`ChannelIdentity`, #2942):
 /// its effective name and its effective key, written so it can be stored and compared, as
 /// `c3:<key digest>:<name>`. As on `main`, the region and the other LoRa settings aren't part of

@@ -2,7 +2,7 @@
 //  ConnectWindowCloseTests.swift
 //  MeshtasticTests
 //
-//  Feature 021, review V40-1: the Mac's Connect window closes once a radio's connect has finished,
+//  Feature 022, review V40-1: the Mac's Connect window closes once a radio's connect has finished,
 //  when the radios known already include it, so a radio choice the new radio makes needed (W-15)
 //  shows there rather than being skipped.
 //

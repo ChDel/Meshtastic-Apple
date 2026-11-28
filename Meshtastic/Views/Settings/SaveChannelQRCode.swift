@@ -16,7 +16,7 @@ struct SaveChannelLinkData: Identifiable {
 }
 
 struct SaveChannelQRCode: View {
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@Environment(\.dismiss) private var dismiss
 	@Environment(\.modelContext) private var context

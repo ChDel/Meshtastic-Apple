@@ -175,7 +175,7 @@ extension NodeBackupManager {
 		}
 	}
 
-	// MARK: - Multi-radio (feature 021)
+	// MARK: - Multi-radio (feature 022)
 
 	/// Every observation in the backup; with `skippingExisting`, only keys the live store lacks
 	/// (a merge into a store that has its own, `LegacyStoreRecovery`).

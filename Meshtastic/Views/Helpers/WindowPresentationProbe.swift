@@ -9,7 +9,7 @@ import SwiftUI
 import UIKit
 
 /// Tells whether a view's window is presenting anything: a sheet, cover or alert, a sheet the app
-/// opened further in included (feature 021, review V13 R13-1, V14 P3).
+/// opened further in included (feature 022, review V13 R13-1, V14 P3).
 ///
 /// A window shows one presentation at a time, and one asked for while another is up can be lost.
 /// With several radios the one window's own sheets, gates and prompts are asked for only when

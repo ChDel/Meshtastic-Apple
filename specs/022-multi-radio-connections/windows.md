@@ -1,6 +1,6 @@
-# Spec: One Window per Radio (part of 021)
+# Spec: One Window per Radio (part of 022)
 
-**Feature**: 021-multi-radio-connections, decision D-19 | **Status**: decided 2026-09-29, not started
+**Feature**: 022-multi-radio-connections, decision D-19 | **Status**: decided 2026-09-29, not started
 **Main spec**: [spec.md](./spec.md) | **Tasks**: [tasks.md](./tasks.md)
 
 ## Summary
@@ -19,12 +19,12 @@ moves it to another window or another radio behind the user's back.
   changes that window's radio. The other radios stay connected.
 
 This is what the feature was meant to be from the start. It replaces the focused radio of D-12,
-D-13 and D-17, and ships in the same pull request as the rest of 021 (D-02).
+D-13 and D-17, and ships in the same pull request as the rest of 022 (D-02).
 
 ## Why
 
-In 021 as built so far, one radio is the focused one: Settings and Messages follow it, and the
-others are connected alongside. A lot of 021's complexity is moving that focus between radios:
+In 022 as built so far, one radio is the focused one: Settings and Messages follow it, and the
+others are connected alongside. A lot of 022's complexity is moving that focus between radios:
 the focus handover when the focused radio drops, the radio a BLE restore passed over, the
 connect-first override, "focused this run". Tying the radio to a window removes all of it. Each
 window owns one value, its radio, and nothing hands it over.
@@ -144,7 +144,7 @@ Neither is hard; it's a list of places to change, each small.
 - Navigation: every screen that assumes one connected node has to take the window's radio.
 - Settings screens that fetch "the connected node" when they appear.
 - Catalyst window restoration: each window has to come back with its radio.
-- The pull request grows. 021 is already large; this adds most of the UI side.
+- The pull request grows. 022 is already large; this adds most of the UI side.
 
 ## Non-goals
 

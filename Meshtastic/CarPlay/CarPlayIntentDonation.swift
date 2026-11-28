@@ -94,7 +94,7 @@ enum CarPlayIntentDonation {
 	///
 	/// With several radios the conversation names the radio the message came in on, and a channel
 	/// is spoken by its name on that radio, so a reply goes out through that radio on its own slot
-	/// (feature 021, T157).
+	/// (feature 022, T157).
 	static func incomingMessageIntent(from message: MessageEntity) -> INSendMessageIntent? {
 		guard let fromUser = message.fromUser else { return nil }
 

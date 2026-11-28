@@ -2,7 +2,7 @@
 //  ChannelMessageQueryTests.swift
 //  MeshtasticTests
 //
-//  Feature 021 (T083/T084): a channel is one timeline across radios, grouped by channel key,
+//  Feature 022 (T083/T084): a channel is one timeline across radios, grouped by channel key,
 //  and each radio sends on it in its own slot.
 //
 

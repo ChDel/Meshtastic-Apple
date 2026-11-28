@@ -2,7 +2,7 @@
 //  MultiRadioConnectFlowTests.swift
 //  MeshtasticTests
 //
-//  Feature 021, D-17: a second radio runs the same connect steps as the first one (T071), and
+//  Feature 022, D-17: a second radio runs the same connect steps as the first one (T071), and
 //  the window switches between connected radios without reconnecting (T072). Scripted radios as in
 //  `ConnectFlowCharacterizationTests`.
 //
@@ -1305,7 +1305,7 @@ extension MultiRadioConnectFlowTests {
 		BackfillOwner.recordIfNeeded()
 		defer { BackfillOwner.clear() }
 
-		// A message stored by a build before feature 021: no radio columns yet.
+		// A message stored by a build before feature 022: no radio columns yet.
 		let context = PersistenceController.shared.context
 		let old = MessageEntity()
 		old.messageId = Int64.random(in: 1_000_000...9_000_000)
@@ -1327,7 +1327,7 @@ extension MultiRadioConnectFlowTests {
 		try await manager.disconnect()
 	}
 
-	/// A message stored by a build before feature 021, in the shared store; removed by the caller.
+	/// A message stored by a build before feature 022, in the shared store; removed by the caller.
 	private func insertOldMessage() throws -> MessageEntity {
 		let context = PersistenceController.shared.context
 		let old = MessageEntity()

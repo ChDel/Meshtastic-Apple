@@ -2,7 +2,7 @@
 //  DirectMessageQueryTests.swift
 //  MeshtasticTests
 //
-//  Feature 021 (T085): a direct-message conversation is one radio's thread with a node.
+//  Feature 022 (T085): a direct-message conversation is one radio's thread with a node.
 //
 
 import Foundation

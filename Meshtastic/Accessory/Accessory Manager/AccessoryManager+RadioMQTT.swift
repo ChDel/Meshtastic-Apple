@@ -11,7 +11,7 @@ import MeshtasticProtobufs
 import OSLog
 @preconcurrency import SwiftData
 
-/// One radio's MQTT client proxy (feature 021, T100, T071c).
+/// One radio's MQTT client proxy (feature 022, T100, T071c).
 ///
 /// A radio with MQTT "proxy to client" on has no internet of its own and relies on the phone to
 /// reach the broker. Every connected radio gets its own proxy instance, broker client and forward
@@ -115,7 +115,7 @@ final class RadioMqttClient: @preconcurrency MqttClientProxyManagerDelegate {
 	}
 }
 
-// MARK: - Starting and stopping (feature 021, T100, T071c)
+// MARK: - Starting and stopping (feature 022, T100, T071c)
 
 extension AccessoryManager {
 

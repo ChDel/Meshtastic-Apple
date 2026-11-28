@@ -7,7 +7,7 @@
 
 import SwiftUI
 
-/// App Settings pickers for the radio TAK, CarPlay & Siri and the Apple Watch use (feature 021,
+/// App Settings pickers for the radio TAK, CarPlay & Siri and the Apple Watch use (feature 022,
 /// T102, W-15). Only shown once more than one radio is known; with one, every service uses it.
 struct ServiceRadioPickers: View {
 	@EnvironmentObject var accessoryManager: AccessoryManager

@@ -165,7 +165,7 @@ struct UnheardOnCurrentLoraTests {
 		unheard.heardOnCurrentLora = false
 		let unknown = NodeInfoEntity()
 		unknown.num = 2
-		// The window's radio's answers (feature 021), as `UnheardOnCurrentLoraRefresh` looks them up.
+		// The window's radio's answers (feature 022), as `UnheardOnCurrentLoraRefresh` looks them up.
 		filters.setUnheardOnCurrentLoraNodeNums([unheard.num])
 
 		#expect(filters.matches(unheard))

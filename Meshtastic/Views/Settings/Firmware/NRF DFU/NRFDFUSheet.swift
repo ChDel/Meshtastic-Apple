@@ -11,7 +11,7 @@ import OSLog
 struct NRFDFUSheet: View {
 	@Environment(\.dismiss) var dismiss
 	@EnvironmentObject var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@State var showWarningAlert = true
 	@StateObject private var dfuViewModel = DFUViewModel()

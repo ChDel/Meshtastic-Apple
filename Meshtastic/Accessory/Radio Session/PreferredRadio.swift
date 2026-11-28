@@ -10,7 +10,7 @@ import Foundation
 /// The radio the app connects first at launch and restores first in the background, remembered
 /// across launches: the last one connected that way. The other radios the user keeps connected
 /// are remembered on their `MyInfoEntity` (`autoConnect`) and come back alongside it, or when
-/// discovery sees them (feature 021, T317).
+/// discovery sees them (feature 022, T317).
 ///
 /// It is not "the radio a window shows": a window has its own (`RadioWindow`, D-19). Code that
 /// means the radio it's working with uses its `RadioSession` or its window's. This is the only

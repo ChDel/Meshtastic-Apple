@@ -36,7 +36,7 @@ When a new CarPlay session starts, the set is cleared and up to 50 unread messag
 3. Declare the intent in `Meshtastic.entitlements` under `com.apple.developer.siri`.
 4. Add a usage description in `Info.plist` if the intent requires a new privacy permission.
 
-## Several radios (feature 021)
+## Several radios (feature 022)
 
 With more than one radio connected with this version, conversation identifiers name the radio
 the conversation is on: `channel-<N>:r<radioNum>` and `dm-<nodeNum>:r<radioNum>`

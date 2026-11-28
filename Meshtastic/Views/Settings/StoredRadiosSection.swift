@@ -8,7 +8,7 @@
 import SwiftData
 import SwiftUI
 
-/// App Settings › Your Radios (feature 021, T187): the user's radios that aren't connected, with
+/// App Settings › Your Radios (feature 022, T187): the user's radios that aren't connected, with
 /// Remove for each. A radio that died, was given away, or is only known from an old backup would
 /// otherwise stay one of the user's radios for good: its broadcasts are stored as the user's own
 /// and never notify. A connected radio is removed beside its Disconnect, or from Settings › Device.

@@ -2,7 +2,7 @@
 //  MultiRadioSchemaTests.swift
 //  MeshtasticTests
 //
-//  Feature 021 (multi-radio) schema additions: the new entities and attributes survive a
+//  Feature 022 (multi-radio) schema additions: the new entities and attributes survive a
 //  backup restore, follow a node renumber, and the unique keys collapse repeats.
 //
 

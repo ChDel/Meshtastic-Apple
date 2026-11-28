@@ -100,7 +100,7 @@ enum NodeRenumber {
 		}
 	}
 
-	/// The feature-021 columns and keys that carry node numbers: message numbers and keys,
+	/// The feature-022 columns and keys that carry node numbers: message numbers and keys,
 	/// per-radio observations and packet receptions. The number can be either the observed
 	/// node or the local radio. Rows already stored under the new number lose to the old ones,
 	/// the same way `foldExistingRows` keeps the old node.

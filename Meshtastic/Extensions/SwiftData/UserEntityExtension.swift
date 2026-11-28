@@ -90,7 +90,7 @@ extension UserEntity {
 	@MainActor
 	var unreadMessages: Int { unreadMessages(context: PersistenceController.shared.context) }
 
-	/// Feature 021 (T090): unread direct messages to every one of the user's radios, for the
+	/// Feature 022 (T090): unread direct messages to every one of the user's radios, for the
 	/// Messages badge. With one radio it's that radio's `unreadMessages`, as before.
 	@MainActor
 	static func unreadDirectMessages(toRadios radios: Set<Int64>, context: ModelContext) -> Int {

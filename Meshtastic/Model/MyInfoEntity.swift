@@ -19,7 +19,7 @@ final class MyInfoEntity {
 	var rebootCount: Int32 = 0
 	var registered: Bool = false
 
-	// MARK: Multi-radio (feature 021)
+	// MARK: Multi-radio (feature 022)
 
 	/// When the app last finished connecting to this radio.
 	var lastConnected: Date?

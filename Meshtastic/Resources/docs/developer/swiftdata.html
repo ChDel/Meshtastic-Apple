@@ -134,7 +134,7 @@ final class NodeInfoEntity {
 </tr>
 </tbody>
 </table>
-<h3 id="multi-radio-data-feature-021">Multi-radio data (feature 021)</h3>
+<h3 id="multi-radio-data-feature-022">Multi-radio data (feature 022)</h3>
 <p>Every connected radio writes to the same store. Rows say which radio they came through:</p>
 <ul>
 <li><code>MessageEntity.messageKey</code> (<code>&quot;sender:packetId&quot;</code>) is the unique key, since a packet id is only unique per sender. <code>messageId</code> is no longer unique; replies and tapbacks still refer to it. <code>fromNum</code>, <code>toNum</code>, <code>localNodeNum</code> (the radio that received or sent it) and <code>channelKey</code> (<code>ChannelIdentity</code>) are flat columns so queries don't join.</li>

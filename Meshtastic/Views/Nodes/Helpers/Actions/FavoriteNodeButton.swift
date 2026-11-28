@@ -5,7 +5,7 @@ import SwiftUI
 struct FavoriteNodeButton: View {
 
 	@EnvironmentObject var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@Environment(\.modelContext) private var context
 
@@ -52,7 +52,7 @@ struct FavoriteNodeButton: View {
 
 	private func assignFavorite (node: NodeInfoEntity, setToFavorite: Bool, connectedNodeNum: Int64) async {
 		do {
-			// Feature 021 (D-11): on every connected radio, starting with the first radio.
+			// Feature 022 (D-11): on every connected radio, starting with the first radio.
 			try await accessoryManager.setFavorite(setToFavorite, node: node)
 
 			Task { @MainActor in

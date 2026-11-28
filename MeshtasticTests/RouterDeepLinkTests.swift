@@ -467,12 +467,12 @@ struct RouterURLRoutingTests {
 	}
 }
 
-// MARK: - Radio in Messages deep links (feature 021)
+// MARK: - Radio in Messages deep links (feature 022)
 
 @Suite("Router radio deep links")
 struct RouterRadioDeepLinkTests {
 
-	/// Feature 021 (T091): a notification names the radio the message came in on.
+	/// Feature 022 (T091): a notification names the radio the message came in on.
 	@Test @MainActor func route_messages_withRadio() {
 		let router = Router()
 		router.route(url: URL(string: "meshtastic:///messages?userNum=42&messageId=7&radio=2827")!)

@@ -13,7 +13,7 @@ struct TextMessageField: View {
 	/// Called on the main actor after the sent message is saved so the list can
 	/// reload immediately and show the new bubble.
 	var onMessageSent: (@MainActor () -> Void)?
-	/// The connected radio that sends (feature 021); nil means the radio connected first.
+	/// The connected radio that sends (feature 022); nil means the radio connected first.
 	var viaRadio: Int64?
 	/// That radio's slot for the channel, when it differs from the destination's.
 	var viaChannel: Int32?
@@ -167,7 +167,7 @@ struct TextMessageField: View {
 				replyMessageId = 0
 				await MainActor.run { onMessageSent?() }
 
-				// Through the radio that sent the message, in its slot for the channel (feature 021).
+				// Through the radio that sent the message, in its slot for the channel (feature 022).
 				if sendPositionWithMessage {
 					try await accessoryManager.sendPosition(
 						channel: viaChannel ?? destination.channelNum,

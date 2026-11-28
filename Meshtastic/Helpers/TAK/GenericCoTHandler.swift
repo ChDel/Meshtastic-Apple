@@ -111,7 +111,7 @@ final class GenericCoTHandler {
 
 	/// Send small payload directly (no fountain coding)
 	private func sendDirect(_ payload: Data, channel: UInt32) async throws {
-		// Feature 021 (T103): through the radio chosen for TAK.
+		// Feature 022 (T103): through the radio chosen for TAK.
 		guard let accessoryManager, let takSession = accessoryManager.session(for: .tak) else {
 			throw GenericCoTError.notConnected
 		}
@@ -141,7 +141,7 @@ final class GenericCoTHandler {
 
 	/// Send large payload using fountain coding
 	private func sendFountainCoded(_ payload: Data, channel: UInt32) async throws {
-		// Feature 021 (T103): through the radio chosen for TAK.
+		// Feature 022 (T103): through the radio chosen for TAK.
 		guard let accessoryManager, let takSession = accessoryManager.session(for: .tak) else {
 			throw GenericCoTError.notConnected
 		}
@@ -303,7 +303,7 @@ final class GenericCoTHandler {
 
 	/// Send fountain ACK
 	private func sendFountainAck(transferId: UInt32, hash: Data, to nodeNum: UInt32) async {
-		// Feature 021 (T103): through the radio chosen for TAK.
+		// Feature 022 (T103): through the radio chosen for TAK.
 		guard let accessoryManager, let takSession = accessoryManager.session(for: .tak) else {
 			return
 		}

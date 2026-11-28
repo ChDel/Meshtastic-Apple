@@ -14,7 +14,7 @@ import CoreBluetooth
 private let maxRetries = 2
 private let retryDelay: Duration = .seconds(2)
 
-/// One run of the connect steps for one radio (feature 021, T070). Holds the session Step 1
+/// One run of the connect steps for one radio (feature 022, T070). Holds the session Step 1
 /// makes, so every later step works on that radio's session and connection rather than on
 /// the first radio's.
 @MainActor
@@ -114,7 +114,7 @@ extension AccessoryManager {
 			}
 		}
 
-		// Feature 021 (T064): one handshake at a time across every radio. Step 7 recycles the
+		// Feature 022 (T064): one handshake at a time across every radio. Step 7 recycles the
 		// ingest actor, which must not land in the middle of another radio's node dump.
 		let cancelGeneration = connectCancelGeneration
 		if handshakeGate.isBusy {
@@ -201,7 +201,7 @@ extension AccessoryManager {
 			if let bleTransport = transportForType(.ble) as? BLETransport {
 				await bleTransport.resumeScanningAfterConnectionEstablished(for: UUID(uuidString: device.identifier) ?? device.id)
 			}
-			// Feature 021 (T063): remember this connection, then bring back the radios that were
+			// Feature 022 (T063): remember this connection, then bring back the radios that were
 			// connected alongside it. Their attempts queue on the handshake gate behind this one.
 			// Siri can name this radio now ("Make Base Station my Meshtastic radio", T320), and a
 			// second radio known makes the services in use ask for theirs (W-15).
@@ -412,7 +412,7 @@ extension AccessoryManager {
 				}
 			}
 			
-			// Step 3c: rows from before feature 021 go to the store's radio before this radio's node
+			// Step 3c: rows from before feature 022 go to the store's radio before this radio's node
 			// DB joins them (T186, T193, T203). Its own step once the config is in and the radio's
 			// node number known: no step timeout runs here, and the radio's event loop isn't held
 			// up meanwhile (T210). The store's own radio doesn't wait.

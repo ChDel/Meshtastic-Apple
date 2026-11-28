@@ -50,7 +50,7 @@ enum UnheardNodesStrings {
 	}
 }
 
-/// What the unheard notice may offer to remove (feature 021, review V35).
+/// What the unheard notice may offer to remove (feature 022, review V35).
 ///
 /// On `main` the store is one radio's, so a node with no answer after its node database is one
 /// the radio dropped. Here the store holds every radio's nodes, and each radio answers only for
@@ -60,7 +60,7 @@ enum UnheardNodesStrings {
 enum UnheardNodesRemoval {
 	/// Nodes that aren't favorites, the window's radio or another of the user's radios. Once
 	/// another radio has observations, only the nodes this radio has observed: the ones it had,
-	/// and may have dropped. Otherwise `main`'s list, because rows from before feature 021 have no
+	/// and may have dropped. Otherwise `main`'s list, because rows from before feature 022 have no
 	/// observation until a second radio joins the store.
 	static func candidates(forRadio radioNum: Int64, in context: ModelContext) throws -> [NodeInfoEntity] {
 		// Bound to a local first: a #Predicate that reaches through self for the node number throws
@@ -92,7 +92,7 @@ struct UnheardNodesBanner: View {
 	@Environment(\.modelContext) private var context
 	@Environment(\.scenePhase) private var scenePhase
 	@EnvironmentObject private var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 
 	@State private var unheardNodes: [NodeInfoEntity] = []
@@ -111,7 +111,7 @@ struct UnheardNodesBanner: View {
 	/// Another of the user's radios has nodes in the app, so Remove Them keeps the ones it heard
 	/// (D-18) and the confirmation says so.
 	@State private var otherRadiosKeepNodes = false
-	/// The window's radio's answers, by node (feature 021: each radio answers for its own
+	/// The window's radio's answers, by node (feature 022: each radio answers for its own
 	/// settings, so a node another radio still hears isn't counted here).
 	@State private var answers: [Int64: RadioLoraAnswers.Answer] = [:]
 

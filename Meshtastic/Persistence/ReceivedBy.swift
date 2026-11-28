@@ -12,7 +12,7 @@ import SwiftData
 /// telemetry, PAX, waypoints and trace routes (D-21, T452). Each radio is written as
 /// `",<node number>,"` with the commas shared, so `",1,2,"` is radios 1 and 2 and a query can
 /// match one radio with `contains(token(radio))`. Empty means not known yet: rows from before
-/// feature 021 until the backfill reaches them. Those show for every radio.
+/// feature 022 until the backfill reaches them. Those show for every radio.
 enum ReceivedBy {
 	/// What a query matches for `radio`.
 	static func token(_ radio: Int64) -> String {

@@ -21,7 +21,7 @@ struct ChannelMessageRow: View {
 	let scrollView: ScrollViewProxy
 	let onTapback: (MessageEntity) -> Void
 	let onMessageRetried: () -> Void
-	/// The user's other radios (feature 021): their messages are the user's own too.
+	/// The user's other radios (feature 022): their messages are the user's own too.
 	let ownRadioNums: Set<Int64>
 
 	private var isCurrentUser: Bool {
@@ -166,7 +166,7 @@ struct ChannelMessageRow: View {
 							.font(.caption).foregroundColor(.gray).offset(y: 8)
 							.accessibilityHidden(true) // Folded into the message bubble's combined label
 					} else if isCurrentUser, ownRadioNums.count > 1, let sender = message.fromUser {
-						// Feature 021 (T086): with several radios, which one sent it.
+						// Feature 022 (T086): with several radios, which one sent it.
 						Text(String.localizedStringWithFormat("via %@".localized, sender.shortName ?? sender.longName ?? "?"))
 							.font(.caption).foregroundColor(.gray).offset(y: 8)
 					}

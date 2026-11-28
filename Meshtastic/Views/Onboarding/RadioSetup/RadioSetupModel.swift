@@ -110,7 +110,7 @@ final class RadioSetupModel {
 	/// Copies what the flow needs from the node in the store. Nil when the node is not there.
 	convenience init?(nodeNum: Int64, context: ModelContext, accessoryManager: AccessoryManager) {
 		guard let node = getNodeInfo(id: nodeNum, context: context) else { return nil }
-		// This radio's connection, which needn't be the first radio's (feature 021).
+		// This radio's connection, which needn't be the first radio's (feature 022).
 		let session = accessoryManager.connectedSession(forRadio: nodeNum)
 		let supports2_8 = session.map { accessoryManager.isVersionSupported(forVersion: "2.8.0", on: $0) }
 			?? AccessoryManager.isFirmwareSupported(accessoryManager.knownFirmwareVersions[nodeNum], minimum: "2.8.0")

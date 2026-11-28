@@ -9,7 +9,7 @@ import Foundation
 import MeshtasticProtobufs
 import OSLog
 
-// MARK: - Radios connected alongside the first one (feature 021)
+// MARK: - Radios connected alongside the first one (feature 022)
 
 // Every connected radio is a `RadioSession` and runs the same connect steps (D-17, plan.md ›
 // Every radio the same). The one connected first is `AccessoryManager.activeConnection`; the
@@ -279,7 +279,7 @@ extension AccessoryManager {
 		return connection
 	}
 
-	/// Runs the backfill for rows from before feature 021 when radio `radioNum` reports itself and
+	/// Runs the backfill for rows from before feature 022 when radio `radioNum` reports itself and
 	/// isn't the radio those rows belong to (`BackfillOwner`), the first radio or another: a radio added
 	/// alongside, or one the user switched to (T186, T193). Run by connect Step 3c, once the
 	/// config is in and before the radio's node DB, and matched by node number (T203): a

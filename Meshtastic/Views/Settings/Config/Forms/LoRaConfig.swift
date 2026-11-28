@@ -44,7 +44,7 @@ extension Config.LoRaConfig: ConfigFormMessage {
 struct LoRaConfig: View {
 	@Environment(\.modelContext) private var context
 	@EnvironmentObject private var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	let node: NodeInfoEntity?
 
@@ -161,7 +161,7 @@ struct LoRaConfig: View {
 				_ = try await accessoryManager.saveLoRaConfig(config: config, fromUser: from, toUser: to)
 				// A change to the connected radio applies without a reboot on 2.8, so ask it for the
 				// node database to pick up its answers for the new settings. Each connected radio answers
-				// for its own settings (feature 021), so it's this radio that's asked.
+				// for its own settings (feature 022), so it's this radio that's asked.
 				accessoryManager.refreshNodeDatabaseAfterLoRaChange(forRadio: to.num)
 			})
 		.navigationTitle("LoRa Config")
@@ -174,7 +174,7 @@ private struct RegionRow: View {
 	@Binding var config: Config.LoRaConfig
 	let node: NodeInfoEntity?
 	@EnvironmentObject private var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 
 	private static let metadata = FieldMetadataRegistry.get("meshtastic.Config.LoRaConfig", tag: 7)
@@ -258,7 +258,7 @@ private struct ModemPresetRow: View {
 	@Binding var config: Config.LoRaConfig
 	let node: NodeInfoEntity?
 	@EnvironmentObject private var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 
 	private static let metadata = FieldMetadataRegistry.get("meshtastic.Config.LoRaConfig", tag: 2)
@@ -338,7 +338,7 @@ private struct BandwidthRow: View {
 private struct CodingRateRows: View {
 	@Binding var config: Config.LoRaConfig
 	@EnvironmentObject private var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 
 	private var preset: ModemPresets { ModemPresets(rawValue: config.modemPreset.rawValue) ?? .longFast }

@@ -106,7 +106,7 @@ Key model types:
 | `NodeObservationEntity` | One local radio's view of one node (signal, hops, last heard, admin session), unique on `"radio:node"` |
 | `PacketReceptionEntity` | One local radio's reception of one packet, unique on `"radio:sender:packet"`; kept for 30 days or 50,000 rows |
 
-### Multi-radio data (feature 021)
+### Multi-radio data (feature 022)
 
 Every connected radio writes to the same store. Rows say which radio they came through:
 

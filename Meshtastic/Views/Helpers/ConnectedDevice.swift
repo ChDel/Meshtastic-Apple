@@ -5,7 +5,7 @@
 
 import SwiftUI
 
-/// The indicator for the window's radio (feature 021, D-19, T303): its short name and whether it's
+/// The indicator for the window's radio (feature 022, D-19, T303): its short name and whether it's
 /// connected. Screens use this rather than reading the manager's first radio.
 struct WindowConnectedDevice: View {
 	@EnvironmentObject private var accessoryManager: AccessoryManager

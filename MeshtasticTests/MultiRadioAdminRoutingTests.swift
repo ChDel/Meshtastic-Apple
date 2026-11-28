@@ -2,7 +2,7 @@
 //  MultiRadioAdminRoutingTests.swift
 //  MeshtasticTests
 //
-//  Feature 021, T089: which connected radio an admin packet goes through, and the relaying
+//  Feature 022, T089: which connected radio an admin packet goes through, and the relaying
 //  radio's own session passkey.
 //
 

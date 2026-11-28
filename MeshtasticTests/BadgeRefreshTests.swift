@@ -2,7 +2,7 @@
 //  BadgeRefreshTests.swift
 //  MeshtasticTests
 //
-//  Feature 021, review V40-4: the unread count behind the Dock badge follows message changes from
+//  Feature 022, review V40-4: the unread count behind the Dock badge follows message changes from
 //  `AppState`, with no window of its own, so it keeps following them once the Mac's Connect window
 //  has closed.
 //

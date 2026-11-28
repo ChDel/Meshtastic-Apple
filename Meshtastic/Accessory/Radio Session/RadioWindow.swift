@@ -8,7 +8,7 @@
 import MeshtasticProtobufs
 import SwiftUI
 
-/// The radio a window works with (feature 021, D-19): every screen in the window shows that
+/// The radio a window works with (feature 022, D-19): every screen in the window shows that
 /// radio's settings, messages and connection. Named by its device id (its peripheral id), which
 /// is known before its node number.
 ///
@@ -32,7 +32,7 @@ struct OfflineRadio: Identifiable, Equatable, Sendable {
 	var id: UUID { deviceId }
 }
 
-/// Whether each radio gets its own window (feature 021, D-19): on the Mac. iPhone and iPad keep
+/// Whether each radio gets its own window (feature 022, D-19): on the Mac. iPhone and iPad keep
 /// one window that switches between radios (W-04; iPad decided 2026-09-29).
 enum RadioWindows {
 	static var areEnabled: Bool { ProcessInfo.processInfo.isMacCatalystApp }
@@ -392,7 +392,7 @@ extension AccessoryManager {
 	}
 }
 
-/// Gives a window's views its radio's lock-down state (feature 021, T301): the passphrase sheet,
+/// Gives a window's views its radio's lock-down state (feature 022, T301): the passphrase sheet,
 /// Settings' lock-down section and the gates that wait on it follow the window's radio. Lock Now
 /// acknowledged is handled by the manager (`lockdownStateChanged`).
 struct WindowLockdownScope: ViewModifier {

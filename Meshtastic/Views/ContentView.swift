@@ -9,7 +9,7 @@ import UIKit
 struct ContentView: View {
 	@ObservedObject var appState: AppState
 	@EnvironmentObject var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@EnvironmentObject var lockdown: LockdownCoordinator
 	// Observe (not just hold) the router so a *programmatic* `selectedTab` change re-renders
@@ -203,13 +203,13 @@ struct ContentView: View {
 					.environmentObject(MeshtasticAPI.shared)
 			}
 			// A locked radio the window isn't showing enters its passphrase here, without the window
-			// switching to it (feature 021, T188).
+			// switching to it (feature 022, T188).
 			// On the Mac each radio's own window shows its sheets instead (D-19). It waits for the
 			// gates, the Choose Radios sheet and a free window (T359, review V14 P3).
 			.sheet(item: RadioWindows.areEnabled || !otherRadio.showsUnlockSheet ? .constant(nil) : $accessoryManager.radioUnlockRequest, onDismiss: updateGates) { request in
 				RadioUnlockSheet(request: request)
 			}
-			// A radio this window doesn't show needs the user (feature 021, T073). Unlock opens its
+			// A radio this window doesn't show needs the user (feature 022, T073). Unlock opens its
 			// passphrase sheet above; Update shows it in the window, which shows the update screen
 			// (T324).
 			.alert(item: RadioWindows.areEnabled || !otherRadio.showsPrompt ? .constant(nil) : $accessoryManager.radioAttentionPrompt) { prompt in
@@ -338,7 +338,7 @@ struct ContentView: View {
 		@ObservedObject var appState: AppState
 		@ObservedObject var router: Router
 		@EnvironmentObject var accessoryManager: AccessoryManager
-		/// The radio this window works with (feature 021, D-19).
+		/// The radio this window works with (feature 022, D-19).
 		@Environment(\.windowRadio) private var windowRadio
 		/// True while the first-launch device-onboarding sheet or the radio setup flow is
 		/// up. The event sheet must not auto-present over them — two sheets presented from
@@ -609,7 +609,7 @@ extension ContentView {
 	/// flow opens, so one the user closes, or the app loses, never comes back by itself; the
 	/// Set Up Radio rows on Connect and Settings open it any time.
 	private func presentRadioSetupIfNeeded() {
-		// The window's radio (feature 021): each window offers its own radio's setup.
+		// The window's radio (feature 022): each window offers its own radio's setup.
 		guard radioSetupRequest == nil, let nodeNum = accessoryManager.nodeNum(for: windowRadio) else { return }
 		let trigger = RadioSetupTrigger(
 			nodeNum: nodeNum,

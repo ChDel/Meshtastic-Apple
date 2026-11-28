@@ -29,7 +29,7 @@ extension AccessoryManager {
 
 	public func getCannedMessageModuleMessages(destNum: Int64, wantResponse: Bool) throws {
 		// Sent by the radio it's for when that's one of the connected radios (its own local admin),
-		// otherwise by the first radio (feature 021, T071).
+		// otherwise by the first radio (feature 022, T071).
 		guard let deviceNum = (connectedSession(forRadio: destNum) ?? self.activeConnection)?.device.num else {
 			Logger.services.error("Error while sending CannedMessageModule request.  No active device.")
 			throw AccessoryError.ioFailed("No active device")
@@ -68,7 +68,7 @@ extension AccessoryManager {
 	
 	public func getRingtone(destNum: Int64, wantResponse: Bool) throws {
 		// Sent by the radio it's for when that's one of the connected radios (its own local admin),
-		// otherwise by the first radio (feature 021, T071).
+		// otherwise by the first radio (feature 022, T071).
 		guard let deviceNum = (connectedSession(forRadio: destNum) ?? self.activeConnection)?.device.num else {
 			Logger.services.error("Error while sending RtttlConfig request.  No active device.")
 			throw AccessoryError.ioFailed("No active device")
@@ -199,7 +199,7 @@ extension AccessoryManager {
 
 	// Send an admin message to a radio, save a message to core data for logging
 	private func sendAdminMessageToRadio(meshPacket: MeshPacket, adminDescription: String?) async throws {
-		// Feature 021: the connected radio it goes through (`adminRoute(for:)`). With one radio
+		// Feature 022: the connected radio it goes through (`adminRoute(for:)`). With one radio
 		// that's always the first radio, as before.
 		guard let session = adminRoute(for: meshPacket) else {
 			var toRadio = ToRadio()
@@ -215,7 +215,7 @@ extension AccessoryManager {
 		}
 	}
 
-	/// Adds a shared contact to a radio. `viaRadio` picks the connected radio (feature 021); nil
+	/// Adds a shared contact to a radio. `viaRadio` picks the connected radio (feature 022); nil
 	/// means the first radio.
 	/// - Parameter acceptsKeyReplacement: Only true when the add-contact sheet showed that this
 	///   contact's key differs from the one the node holds and the person confirmed replacing it.
@@ -299,7 +299,7 @@ extension AccessoryManager {
 	}
 	
 	// toConnection parameter can be used during connection process before the AccessoryManager is fully setup.
-	// `session` sends it through that radio (feature 021, T070); nil is the first radio.
+	// `session` sends it through that radio (feature 022, T070); nil is the first radio.
 	public func sendHeartbeat(toConnection: Connection? = nil, on session: RadioSession? = nil) async throws {
 		var heartbeatToRadio: ToRadio = ToRadio()
 		var heartbeatPacket = Heartbeat()
@@ -397,7 +397,7 @@ extension AccessoryManager {
 		try await sendAdminMessageToRadio(meshPacket: meshPacket, adminDescription: messageDescription)
 	}
 
-	/// Sends a text message. `viaRadio` picks the connected radio that sends it (feature 021);
+	/// Sends a text message. `viaRadio` picks the connected radio that sends it (feature 022);
 	/// nil means the first radio.
 	public func sendMessage(message: String, toUserNum: Int64, channel: Int32, isEmoji: Bool, replyID: Int64, viaRadio: Int64? = nil) async throws {
 		guard let sendingSession = connectedSession(forRadio: viaRadio), let fromUserNum = sendingSession.nodeNum else {
@@ -450,7 +450,7 @@ extension AccessoryManager {
 					newMessage.messagePayload = message
 					newMessage.messagePayloadMarkdown = generateMessageMarkdown(message: message)
 					newMessage.read = true
-					// Feature 021: the sending radio owns the message, and the key matches the
+					// Feature 022: the sending radio owns the message, and the key matches the
 					// radio's echo of it (same sender, same packet id), so the two merge.
 					newMessage.fromNum = fromUserNum
 					newMessage.messageKey = MessageEntity.key(fromNum: fromUserNum, messageId: newMessage.messageId)
@@ -483,7 +483,7 @@ extension AccessoryManager {
 						Task { @MainActor in
 							// Both follow-ups below are admin messages to the sending radio, so a DM
 							// through another radio refreshes and pins the contact on that radio
-							// (feature 021).
+							// (feature 022).
 							let am = self
 							if let user = newMessage.toUser {
 								var contact = SharedContact()
@@ -610,7 +610,7 @@ extension AccessoryManager {
 	/// the row shows "Sending…" again: `messageTimestamp` has to move with it, because the status
 	/// is derived from how long ago the message was sent.
 	public func resendMessage(_ message: MessageEntity) async throws {
-		// Feature 021: the same packet id only makes the same message from the same sender, so a
+		// Feature 022: the same packet id only makes the same message from the same sender, so a
 		// resend goes through the radio that sent it. Rows from before the backfill use the
 		// first radio, as before.
 		let sendingRadio = message.localNodeNum ?? message.fromNum
@@ -783,7 +783,7 @@ extension AccessoryManager {
 		)
 	}
 
-	/// Saves a channel set to radio `viaRadio` (the window's, feature 021); nil is the radio
+	/// Saves a channel set to radio `viaRadio` (the window's, feature 022); nil is the radio
 	/// connected first. A radio that isn't connected isn't swapped for another.
 	public func saveChannelSet(channelSet incomingChannelSet: ChannelSet, addChannels: Bool = false, okToMQTT: Bool = false, viaRadio: Int64? = nil) async throws {
 		guard let session = connectedSession(forRadio: viaRadio), let deviceNum = session.device.num else {
@@ -1120,7 +1120,7 @@ extension AccessoryManager {
 	/// The region and preset `joinBeaconMesh` will put the radio on: the beacon's, or the radio's
 	/// own region and that region's default preset when the beacon didn't advertise them.
 	///
-	/// `viaRadio` is the radio that joins (feature 021); nil is the first radio.
+	/// `viaRadio` is the radio that joins (feature 022); nil is the first radio.
 	@MainActor
 	func beaconJoinRegionAndPreset(
 		region: RegionCodes?,
@@ -3400,7 +3400,7 @@ extension AccessoryManager {
 		toRadio.packet = meshPacket
 
 		let logString = String.localizedStringWithFormat("Sent User Info Exchange request from %@ to %@".localized, fromUser.longName ?? "Unknown".localized, toUser.longName ?? "Unknown".localized)
-		// On the connection of the radio it's from, the window's (feature 021); never another radio's
+		// On the connection of the radio it's from, the window's (feature 022); never another radio's
 		// while that one is off (review V11 R11-3).
 		guard let session = connectedSession(forRadio: Int64(fromUser.num)) else {
 			throw AccessoryError.ioFailed("No active device")

@@ -15,7 +15,7 @@ import SwiftUI
 struct WaypointForm: View {
 
 	@EnvironmentObject var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@Environment(\.modelContext) private var context
 	@Environment(\.dismiss) private var dismiss

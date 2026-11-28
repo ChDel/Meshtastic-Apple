@@ -8,7 +8,7 @@
 import SwiftData
 import SwiftUI
 
-// MARK: - Heard-by filter (feature 021, T087)
+// MARK: - Heard-by filter (feature 022, T087)
 
 extension NodeFilterParameters {
 
@@ -27,7 +27,7 @@ extension NodeFilterParameters {
 	/// The radio whose nodes the lists and the map show: with one radio shown and the store
 	/// holding several, that radio's (D-21), as `main` shows the connected radio's store.
 	/// Otherwise the Heard By choice, 0 for every node. A store with one radio shows every node,
-	/// as on `main`: nodes stored before feature 021 have no observation until the backfill runs,
+	/// as on `main`: nodes stored before feature 022 have no observation until the backfill runs,
 	/// which it does once a second radio joins.
 	static func listedRadio(chosen: Int64, in context: ModelContext) -> Int64 {
 		if let shown = ShownRadio.nodeNum, ((try? context.fetchCount(FetchDescriptor<MyInfoEntity>())) ?? 0) > 1 {

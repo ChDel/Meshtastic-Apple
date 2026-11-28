@@ -151,7 +151,7 @@ enum FirmwareUpdateNotifier {
 		)
 	}
 
-	/// Notifies once about an update for `window`'s radio (feature 021: each radio's connect asks
+	/// Notifies once about an update for `window`'s radio (feature 022: each radio's connect asks
 	/// about its own).
 	@MainActor
 	static func notifyIfNeeded(accessoryManager: AccessoryManager, window: RadioWindow = .firstRadio) async {
@@ -173,7 +173,7 @@ enum FirmwareUpdateNotifier {
 		UserDefaults.recordFirmwareUpdateNotificationKey(notification.id)
 	}
 
-	/// The update notice for `window`'s radio (feature 021, D-19); `.firstRadio` is the first radio.
+	/// The update notice for `window`'s radio (feature 022, D-19); `.firstRadio` is the first radio.
 	@MainActor
 	static func notice(accessoryManager: AccessoryManager, window: RadioWindow = .firstRadio) -> FirmwareUpdateNotice? {
 		guard let candidate = candidate(accessoryManager: accessoryManager, window: window) else { return nil }

@@ -1,6 +1,6 @@
 # Spec: Multiple Radios Connected at Once
 
-**Feature**: 021-multi-radio-connections | **Plan**: [plan.md](./plan.md) | **Tasks**: [tasks.md](./tasks.md)
+**Feature**: 022-multi-radio-connections | **Plan**: [plan.md](./plan.md) | **Tasks**: [tasks.md](./tasks.md)
 **Branch**: `feature/multi-radio`, the reference for the whole feature. It reaches `main` layer by layer, in several pull requests (D-20; plan.md › Delivery in layers).
 **Background research**: [research/multi-radio-connections-report.md](../../research/multi-radio-connections-report.md), §13 is the chosen design.
 

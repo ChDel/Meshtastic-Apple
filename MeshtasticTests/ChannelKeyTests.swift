@@ -10,7 +10,7 @@ import MeshtasticProtobufs
 import Testing
 @testable import Meshtastic
 
-@Suite("Channel key (feature 021)")
+@Suite("Channel key (feature 022)")
 struct ChannelKeyTests {
 	private let longFast = Int32(Config.LoRaConfig.ModemPreset.longFast.rawValue)
 	private let mediumFast = Int32(Config.LoRaConfig.ModemPreset.mediumFast.rawValue)

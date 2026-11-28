@@ -550,7 +550,7 @@ actor MeshPackets {
 		let multiplier = Self.appIsActive ? 2 : 1
 		evictNodesIfOverCap(Self.maxTotalNodes * multiplier)
 		evictWaypointsIfOverCap(Self.maxTotalWaypoints * multiplier)
-		// Feature 021: receptions grow with every packet. Nothing renders them yet, so trimming
+		// Feature 022: receptions grow with every packet. Nothing renders them yet, so trimming
 		// them in the foreground can't pull rows from under a view (revisit with T087/T088).
 		do {
 			try PacketReceptionEntity.prune(in: modelContext, rowLimit: PacketReceptionEntity.retentionRowLimit * multiplier)
@@ -673,7 +673,7 @@ actor MeshPackets {
 				WatchNode.make(from: node, position: $0, userLocation: userLocation, maxDistanceMeters: maxDistanceMeters)
 			}
 		}
-		// Feature 021 (T105): with a radio picked for the Watch, the nodes it heard, as it heard them.
+		// Feature 022 (T105): with a radio picked for the Watch, the nodes it heard, as it heard them.
 		// A radio that's no longer one of the user's radios shows every node, like the Heard By filter.
 		guard let radioNum,
 			  ((try? modelContext.fetchCount(FetchDescriptor<MyInfoEntity>(predicate: #Predicate { $0.myNodeNum == radioNum }))) ?? 0) > 0 else {
@@ -1337,7 +1337,7 @@ actor MeshPackets {
 	/// After a full node database download: nodes the radio did not include are ones it no longer
 	/// has, so it has no answer for them. Their stored heard-on-current-LoRa goes back to unknown,
 	/// rather than keeping an answer from an earlier download. On the node rows, as on `main`, and
-	/// on radio `radioNum`'s observations, which are what its window shows (feature 021).
+	/// on radio `radioNum`'s observations, which are what its window shows (feature 022).
 	func markAbsentFromRadio(presentNums: Set<Int64>, radioNum: Int64? = nil) {
 		let descriptor = FetchDescriptor<NodeInfoEntity>(predicate: #Predicate { $0.heardOnCurrentLora != nil })
 		for node in (try? modelContext.fetch(descriptor)) ?? [] where !presentNums.contains(node.num) {
@@ -1775,7 +1775,7 @@ actor MeshPackets {
 					break
 				}
 			}
-			// Feature 021 (T045): the passkey belongs to the session between this node and the
+			// Feature 022 (T045): the passkey belongs to the session between this node and the
 			// radio that asked; another local radio administering the same node gets its own.
 			if let connectedNodeNum, Int64(packet.to) == connectedNodeNum, !adminMessage.sessionPasskey.isEmpty {
 				recordAdminSession(passkey: adminMessage.sessionPasskey, nodeNum: Int64(packet.from), radioNum: connectedNodeNum)
@@ -2238,7 +2238,7 @@ actor MeshPackets {
 		var path = path
 		var replyRadio: Int64?
 		if let radioName = receivingRadioName(for: message), let radioNum = message.localNodeNum {
-			// Feature 021 (T091): with several radios, which one it came in on, and a deep link
+			// Feature 022 (T091): with several radios, which one it came in on, and a deep link
 			// that opens that radio's thread. Quick replies go out through it too.
 			subtitle += " · " + String.localizedStringWithFormat("on %@".localized, radioName)
 			if path.hasPrefix("meshtastic:///messages") {
@@ -2342,7 +2342,7 @@ actor MeshPackets {
 					// Android's findPacketsWithId(dataPacket.id) guard in rememberDataPacket.
 					// A replay stores under the message it replays, so a second replay — and a
 					// replay of something already received live — lands on this row instead of
-					// inserting another one. A packet id is only unique per sender (feature 021),
+					// inserting another one. A packet id is only unique per sender (feature 022),
 					// so the match is on `messageKey`; rows not yet backfilled have no key and
 					// match on the id alone.
 					let packetId = Int64(storeForwardOriginalId != 0 ? storeForwardOriginalId : packet.id)
@@ -2360,7 +2360,7 @@ actor MeshPackets {
 					// notification (Android's handlePacketNotification has no fromLocal guard and
 					// relies on dedupe alone, but that still fires for S&F replays of our own
 					// messages that were never locally stored). Any of the user's radios counts as
-					// self (feature 021): radio B hearing what the user sent through radio A.
+					// self (feature 022): radio B hearing what the user sent through radio A.
 					let isFromSelf = fromNum == connectedNode || localRadioNums().contains(fromNum)
 
 					let newMessage = MessageEntity()
@@ -2534,7 +2534,7 @@ actor MeshPackets {
 							// quadratic work, so it gets the same ~1/sec rate limit.
 							if packet.to == connectedNode, shouldRecomputeDirectUnread() {
 								var unreadCount = await newMessage.toUser?.unreadMessages(context: modelContext, skipLastMessageCheck: true) ?? 0 // skipLastMessageCheck=true because we don't update lastMessage on our own connected node
-								// Feature 021 (T090): the badge counts direct messages to every radio.
+								// Feature 022 (T090): the badge counts direct messages to every radio.
 								unreadCount += unreadDirectMessageCount(toRadiosOtherThan: connectedNode)
 								Task { @MainActor in
 									appState?.unreadDirectMessages = unreadCount
@@ -2596,7 +2596,7 @@ actor MeshPackets {
 									// to ~1/sec — the badge tolerates brief lag and resyncs on app-active and on read.
 									let recountUnread = shouldRecomputeChannelUnread()
 									let connectedNodeNum = connectedNode
-									// Feature 021 (T158): a message heard by several radios is handled by the
+									// Feature 022 (T158): a message heard by several radios is handled by the
 									// first to deliver it, so mute and mentions can't depend on which that was.
 									// The channel is muted if the user muted it on any radio that has it, and
 									// a mention of any of the user's radios counts.

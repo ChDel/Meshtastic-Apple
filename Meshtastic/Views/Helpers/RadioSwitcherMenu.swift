@@ -8,7 +8,7 @@
 import SwiftUI
 import UIKit
 
-/// Wraps the connected-radio indicator (feature 021, T082). With one radio it's the indicator,
+/// Wraps the connected-radio indicator (feature 022, T082). With one radio it's the indicator,
 /// unchanged. With more, it adds a "+N" badge and becomes a menu that shows another connected
 /// radio in this window (W-13).
 struct RadioSwitcherMenu<Content: View>: View {

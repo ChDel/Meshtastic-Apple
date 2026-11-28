@@ -8,7 +8,7 @@
 import Foundation
 import OSLog
 
-// MARK: - Resetting or removing one of several radios (feature 021, D-18, T147)
+// MARK: - Resetting or removing one of several radios (feature 022, D-18, T147)
 
 extension AccessoryManager {
 
@@ -101,7 +101,7 @@ extension AccessoryManager {
 			deviceIds.insert(preferred)
 		}
 		let wasConnected = connectedSession(forRadio: radioNum) != nil
-		// Whose the store's rows from before feature 021 are, before the preferred radio moves on.
+		// Whose the store's rows from before feature 022 are, before the preferred radio moves on.
 		let backfillOwner = BackfillOwner.current().nodeNum
 		radiosBeingRemoved.insert(radioNum)
 		deviceIdsBeingRemoved.formUnion(deviceIds)
@@ -193,12 +193,12 @@ extension AccessoryManager {
 	/// Whether removing `radioNum` clears the store (D-18): nothing else is in it, by
 	/// `storedRadios` and by what that doesn't count (`othersHoldData`, review V27-3), and no
 	/// other radio is connected or connecting (`otherRadioActive`). `removeRadioData` would leave
-	/// what a single radio stored before feature 021, which has no radio recorded on it.
+	/// what a single radio stored before feature 022, which has no radio recorded on it.
 	///
 	/// A radio the store doesn't have that wasn't connected (a ghost after Clear App Data or a
 	/// restore) is only forgotten (review V27-4): clearing would only recreate the container.
 	/// The store has the radio when `storedRadios` counts it, when it was connected (still in its
-	/// first download it has stored nothing yet), or when the store's rows from before feature 021
+	/// first download it has stored nothing yet), or when the store's rows from before feature 022
 	/// are its own and wait for the backfill (`ownsPendingBackfill`, review V28-3): before its
 	/// first connect since the update `storedRadios` doesn't count it.
 	// swiftlint:disable:next function_parameter_count

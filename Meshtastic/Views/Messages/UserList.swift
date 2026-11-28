@@ -88,7 +88,7 @@ struct UserList: View {
 
 private struct FilteredUserList: View {
 	@EnvironmentObject var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@EnvironmentObject var appState: AppState
 	@Environment(\.modelContext) private var context
@@ -328,7 +328,7 @@ private struct DirectMessageUserRow: View {
 				if !(userNode.favorite) {
 					userNode.favorite = true
 					Task {
-						// Feature 021 (D-11): on every connected radio.
+						// Feature 022 (D-11): on every connected radio.
 						try await accessoryManager.setFavorite(true, node: userNode)
 						Logger.data.info("Favorited a node")
 					}
@@ -440,7 +440,7 @@ fileprivate extension NodeFilterParameters {
 		heardByNodeNums: Set<Int64>? = nil,
 		radioNum: Int64 = PreferredRadio.nodeNum
 	) -> Bool {
-		// Heard-by filter (feature 021): nil when not filtering by radio
+		// Heard-by filter (feature 022): nil when not filtering by radio
 		if let heardByNodeNums, !heardByNodeNums.contains(user.num) { return false }
 		// Search text
 		if !normalizedSearchText.isEmpty {

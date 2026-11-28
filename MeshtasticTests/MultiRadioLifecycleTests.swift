@@ -2,7 +2,7 @@
 //  MultiRadioLifecycleTests.swift
 //  MeshtasticTests
 //
-//  Feature 021: one handshake at a time (T064), bounded automatic connects, remembered radios
+//  Feature 022: one handshake at a time (T064), bounded automatic connects, remembered radios
 //  (T063) and ACK matching per radio.
 //
 

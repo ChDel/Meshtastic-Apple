@@ -29,7 +29,7 @@ class Router: ObservableObject {
 	@Published
 	var messagesSection: MessagesNavigationState?
 
-	/// The radio a Messages deep link names with `radio=` (feature 021, T091): the radio the
+	/// The radio a Messages deep link names with `radio=` (feature 022, T091): the radio the
 	/// message came in on. Read once by the conversation it opens, which then clears it. Kept out
 	/// of `MessagesNavigationState` so the sidebar's payload-free values and their matches stay
 	/// as they are.

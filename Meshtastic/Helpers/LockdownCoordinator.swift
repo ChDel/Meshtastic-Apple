@@ -42,7 +42,7 @@ final class LockdownCoordinator: ObservableObject {
 	@Published private(set) var state: LockdownState = .none
 
 	/// Why the last passphrase couldn't be sent, shown in the passphrase sheet until the next
-	/// try or the radio's next status (feature 021, T301).
+	/// try or the radio's next status (feature 022, T301).
 	@Published private(set) var sendError: String?
 
 	/// A passphrase was sent and the radio hasn't answered yet.
@@ -55,7 +55,7 @@ final class LockdownCoordinator: ObservableObject {
 		(sender?.myNodeNum ?? 0) != 0
 	}
 
-	/// For views with no connected radio (feature 021, T301): never blocks, never sends.
+	/// For views with no connected radio (feature 022, T301): never blocks, never sends.
 	static let noRadio = LockdownCoordinator()
 
 	/// `true` iff `state == .unlocked(...)`. Convenience for views that gate
@@ -287,7 +287,7 @@ final class LockdownCoordinator: ObservableObject {
 								lockNow: false)
 	}
 
-	/// The passphrase just submitted couldn't be sent (feature 021, T301): the sheet comes back,
+	/// The passphrase just submitted couldn't be sent (feature 022, T301): the sheet comes back,
 	/// saying so, rather than staying hidden waiting for an answer that won't come.
 	func passphraseSendFailed(_ message: String) {
 		guard pendingPassphrase != nil, case .none = state else { return }

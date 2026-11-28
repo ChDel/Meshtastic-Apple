@@ -126,7 +126,7 @@ struct Settings: View {
 	@Environment(\.modelContext) private var context
 	@Environment(\.colorScheme) private var colorScheme
 	@EnvironmentObject var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@Environment(\.openRadioSetup) private var openRadioSetup
 	/// Node snapshots for the admin picker / config gating, refreshed on a throttled cadence (see the
@@ -792,7 +792,7 @@ struct Settings: View {
 											}
 											.tag(Int(node.num))
 										} else if let radio = accessoryManager.connectedSession(forRadio: node.num) {
-											/// Another connected radio (feature 021): configured over its own
+											/// Another connected radio (feature 022): configured over its own
 											/// connection, as local admin (`adminRoute(for:)`).
 											Label {
 												Text("Connected") + Text(verbatim: ": \(node.userLongName?.addingVariationSelectors ?? "Unknown".localized)")

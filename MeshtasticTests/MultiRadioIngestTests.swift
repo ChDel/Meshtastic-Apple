@@ -2,7 +2,7 @@
 //  MultiRadioIngestTests.swift
 //  MeshtasticTests
 //
-//  Feature 021 ingest: which local radio heard a packet, per-radio node observations and
+//  Feature 022 ingest: which local radio heard a packet, per-radio node observations and
 //  their aggregate, and messages stored once per sender and packet id.
 //
 

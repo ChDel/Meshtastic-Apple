@@ -523,7 +523,7 @@ private struct DirectLinksToggle: View {
 	@AppStorage("meshMapShowDirectLinks") private var showDirectLinks = false
 	@EnvironmentObject private var accessoryManager: AccessoryManager
 	@Environment(\.modelContext) private var context
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 
 	/// The window's radio has sent its Neighbor Info settings and the module is off. Its radio

@@ -136,7 +136,7 @@ final class WatchSessionManager: NSObject, ObservableObject {
 	/// Maximum distance in meters to include a node (0.5 miles).
 	private static let maxDistanceMeters: Double = 804.672
 
-	/// The radio picked for the Watch in App Settings (feature 021, T105), or nil to show every
+	/// The radio picked for the Watch in App Settings (feature 022, T105), or nil to show every
 	/// node as the app does. Only an explicit choice narrows the list: "follow the first radio"
 	/// keeps today's behaviour, since every node is already the first radio's with one radio.
 	static var watchRadio: Int64? {
@@ -225,7 +225,7 @@ struct WatchNode: Codable, Sendable {
 		)
 	}
 
-	/// This node as one radio heard it (feature 021, T105): that radio's last-heard time and
+	/// This node as one radio heard it (feature 022, T105): that radio's last-heard time and
 	/// signal in place of the node's, which aggregate every radio.
 	func heard(by observation: NodeObservationEntity) -> WatchNode {
 		WatchNode(

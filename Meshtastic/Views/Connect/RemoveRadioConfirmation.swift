@@ -7,7 +7,7 @@
 
 import SwiftUI
 
-// MARK: - Remove Radio (feature 021, D-18, W-02)
+// MARK: - Remove Radio (feature 022, D-18, W-02)
 
 /// One of the user's radios to remove, for the confirmation.
 struct RadioToRemove: Identifiable, Equatable {

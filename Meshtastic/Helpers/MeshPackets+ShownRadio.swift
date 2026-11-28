@@ -72,7 +72,7 @@ extension MeshPackets {
 	/// that radio's observation, and a node it hasn't observed is reset as a node new to it would
 	/// be on `main` (it isn't listed, `resetPerRadioFields`). With every radio (nil), a node shows the aggregate of all
 	/// observations (`applyAggregate`). The user's own radios and nodes no radio has observed (rows
-	/// from before feature 021 that the backfill hasn't reached) are left as they are.
+	/// from before feature 022 that the backfill hasn't reached) are left as they are.
 	///
 	/// Each node's latest position becomes the newest one the radio received, so the map and the
 	/// distance filter, which read the `latest` flag, show that radio's. A store with one radio is

@@ -8,7 +8,7 @@
 import Foundation
 import SwiftData
 
-/// Queries for one channel's conversation (feature 021, T083/T084).
+/// Queries for one channel's conversation (feature 022, T083/T084).
 ///
 /// A conversation belongs to its channel, not to the slot the channel sits in, as on `main`
 /// (#2942). With one radio that's `main`'s query by slot: its reconcile moves a channel's messages

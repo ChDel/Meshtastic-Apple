@@ -9,7 +9,7 @@ import Foundation
 import OSLog
 import SwiftData
 
-// MARK: - Resetting or removing one of several radios (feature 021, D-18, T147)
+// MARK: - Resetting or removing one of several radios (feature 022, D-18, T147)
 
 /// What happens to one radio's data when the store holds other radios too.
 enum RadioDataRemoval: Sendable, Equatable {
@@ -82,7 +82,7 @@ extension MeshPackets {
 		}
 	}
 
-	/// Whether `radioNum` is the radio the store's rows from before feature 021 belong to
+	/// Whether `radioNum` is the radio the store's rows from before feature 022 belong to
 	/// (`backfillOwner`) and some still wait for the backfill (review V28-3). Before its first
 	/// connect since the update it has no `lastConnected` and no observations, so `storedRadios`
 	/// doesn't count it, but the store is its data: removing it clears the store, or its old rows

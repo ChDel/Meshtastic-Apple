@@ -7,7 +7,7 @@
 
 import SwiftUI
 
-/// One of the user's radios that's off (feature 021, W-02): on its window's Connect tab, and in
+/// One of the user's radios that's off (feature 022, W-02): on its window's Connect tab, and in
 /// the Mac's Connect window, which can also open its window. Connect connects it as picking it
 /// from the radios found does, once discovery sees it; Remove Radio asks first, through the list's
 /// confirmation (`askToRemoveRadio`).

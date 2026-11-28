@@ -8,7 +8,7 @@
 import AppIntents
 import Foundation
 
-/// One of the user's radios, by name, for Siri and Shortcuts (feature 021, W-10, T320): "Send a
+/// One of the user's radios, by name, for Siri and Shortcuts (feature 022, W-10, T320): "Send a
 /// message via Base Station". Its id is the radio's node number.
 struct RadioEntity: AppEntity {
 	static let typeDisplayRepresentation: TypeDisplayRepresentation = "Radio"

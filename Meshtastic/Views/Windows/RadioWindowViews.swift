@@ -7,7 +7,7 @@
 
 import SwiftUI
 
-// MARK: - One window per radio on the Mac (feature 021, D-19, T310–T313)
+// MARK: - One window per radio on the Mac (feature 022, D-19, T310–T313)
 
 /// Which radios' windows to open. A radio's window opens once when it connects; closing it only
 /// hides it (W-01), so it isn't opened again while the radio stays connected. Disconnecting the

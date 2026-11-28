@@ -9,7 +9,7 @@ import Foundation
 import OSLog
 import SwiftData
 
-/// Merges one radio's backup into the shared store (feature 021, D-09, T030).
+/// Merges one radio's backup into the shared store (feature 022, D-09, T030).
 ///
 /// Before the shared store, switching radios backed up the store, cleared it and restored the
 /// next radio's backup, so each radio's history sits in its own backup. The merge brings it into

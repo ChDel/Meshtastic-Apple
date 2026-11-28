@@ -470,7 +470,7 @@ struct RouterTests {
 	}
 }
 
-// MARK: - One router per window (feature 021, D-19, T308)
+// MARK: - One router per window (feature 022, D-19, T308)
 
 @MainActor
 @Suite("Window routers")
@@ -577,7 +577,7 @@ struct WindowRoutersTests {
 	}
 }
 
-// MARK: - Radio windows on the Mac (feature 021, D-19, T310)
+// MARK: - Radio windows on the Mac (feature 022, D-19, T310)
 
 @MainActor
 @Suite("Radio window tracker")

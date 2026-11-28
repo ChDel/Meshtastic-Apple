@@ -14,7 +14,7 @@ struct NodeList: View {
 	@Environment(\.modelContext) private var context
 	@Environment(\.horizontalSizeClass) private var horizontalSizeClass
 	@EnvironmentObject var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@EnvironmentObject var router: Router
 	@AppStorage("nodeListDensity") private var nodeListDensity: NodeListDensity = .standard
@@ -299,7 +299,7 @@ private struct NodeListEntry: Identifiable {
 
 private struct FilteredNodeList: View {
 	@EnvironmentObject var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@EnvironmentObject var router: Router
 	@Environment(\.modelContext) private var context
@@ -590,7 +590,7 @@ private struct NodeListFilterLookup {
 	/// so that nodes with no position data pass through the distance filter rather than
 	/// being silently excluded.
 	private let positionedNodeNums: Set<Int64>?
-	/// Nodes the "Heard By" radio has heard (feature 021); nil when not filtering by radio.
+	/// Nodes the "Heard By" radio has heard (feature 022); nil when not filtering by radio.
 	var heardByNodeNums: Set<Int64>?
 
 	init(
@@ -687,7 +687,7 @@ fileprivate extension NodeFilterParameters {
 		distanceBounds: NodeDistanceFilterBounds?,
 		lookup: NodeListFilterLookup
 	) -> Bool {
-		// Heard-by filter (feature 021): nil when not filtering by radio
+		// Heard-by filter (feature 022): nil when not filtering by radio
 		if let heardByNodeNums = lookup.heardByNodeNums, !heardByNodeNums.contains(node.num) { return false }
 
 		// Search text (requires relationship traversal)

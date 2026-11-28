@@ -7,7 +7,7 @@
 
 import Foundation
 
-// MARK: - Connecting at launch (feature 021)
+// MARK: - Connecting at launch (feature 022)
 
 extension AccessoryManager {
 

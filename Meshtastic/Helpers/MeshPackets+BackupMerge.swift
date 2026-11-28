@@ -9,7 +9,7 @@ import Foundation
 import OSLog
 import SwiftData
 
-// MARK: - Backup merge (feature 021, D-09, T030)
+// MARK: - Backup merge (feature 022, D-09, T030)
 
 extension MeshPackets {
 
@@ -116,7 +116,7 @@ extension MeshPackets {
 		(try? MultiRadioBackfill.otherRadiosHaveObservations(than: ownRadio, in: modelContext)) ?? true
 	}
 
-	/// Whether messages still wait for the backfill (a store from before feature 021, or a
+	/// Whether messages still wait for the backfill (a store from before feature 022, or a
 	/// restored backup). Channel keys aren't counted: a radio without LoRa settings keeps its
 	/// channels keyless, and they're set when its settings arrive (T144).
 	func hasPendingBackfill() -> Bool {
@@ -126,7 +126,7 @@ extension MeshPackets {
 	}
 
 	/// Whether rows wait for the radios that received them (`receivedBy`, D-21). Rows from before
-	/// feature 021 have no radio of any kind (`hasPendingBackfill`); later ones were written before
+	/// feature 022 have no radio of any kind (`hasPendingBackfill`); later ones were written before
 	/// the field, with their radio recorded otherwise.
 	func hasPendingReceivedBy() -> Bool {
 		var messages = FetchDescriptor<MessageEntity>(predicate: #Predicate { $0.receivedBy == "" })

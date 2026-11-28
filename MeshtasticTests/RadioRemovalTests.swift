@@ -2,7 +2,7 @@
 //  RadioRemovalTests.swift
 //  MeshtasticTests
 //
-//  Feature 021 (D-18, T147): resetting or removing one of several radios removes only that
+//  Feature 022 (D-18, T147): resetting or removing one of several radios removes only that
 //  radio's data, keeps nodes another radio on the same mesh hears, and keeps the history of
 //  channels another radio has.
 //
@@ -167,7 +167,7 @@ struct RadioRemovalTests {
 		#expect(await packets.holdsUncountedData(ofRadiosOtherThan: radioA, backfillOwner: radioA))
 		#expect(!(await packets.holdsUncountedData(ofRadiosOtherThan: radioB, backfillOwner: radioB)), "its own rows")
 
-		// Rows from before feature 021 are the backfill owner's.
+		// Rows from before feature 022 are the backfill owner's.
 		let old = MessageEntity()
 		old.messageId = 2
 		context.insert(old)
@@ -181,7 +181,7 @@ struct RadioRemovalTests {
 	func ownRadioBeforeItsFirstConnect() async throws {
 		let container = try makeContainer()
 		let context = ModelContext(container)
-		// A store from before feature 021: its radio hasn't connected since the update, and its rows
+		// A store from before feature 022: its radio hasn't connected since the update, and its rows
 		// have no radio recorded yet.
 		makeRadio(radioA, connected: false, in: context)
 		let old = MessageEntity()

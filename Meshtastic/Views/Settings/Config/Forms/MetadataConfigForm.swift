@@ -22,7 +22,7 @@ import MeshtasticProtobufs
 struct MetadataConfigForm<M: ConfigFormMessage, Leading: View, Trailing: View>: View {
 	@Environment(\.modelContext) private var context
 	@EnvironmentObject private var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@Environment(\.dismiss) private var goBack
 

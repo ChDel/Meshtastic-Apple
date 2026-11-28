@@ -2,7 +2,7 @@
 //  RestoredLinkConnectTests.swift
 //  MeshtasticTests
 //
-//  Feature 021: a radio whose link iOS kept connected through a restore of the app connects
+//  Feature 022: a radio whose link iOS kept connected through a restore of the app connects
 //  asking only for its config, as `main` does for its restored radio (#2584), whether it's the
 //  first radio or one alongside.
 //

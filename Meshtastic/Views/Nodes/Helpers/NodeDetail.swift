@@ -52,7 +52,7 @@ struct NodeDetail: View {
 	) ?? ModemPresets.longFast
 	@Environment(\.modelContext) private var context
 	@EnvironmentObject var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19).
+	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 	@EnvironmentObject var router: Router
 	@State private var showingShutdownConfirm: Bool = false
@@ -134,7 +134,7 @@ struct NodeDetail: View {
 		return node.hasBeenAdministered && node.firmwareSupportsStatusMessage
 	}
 	@State var showingCompassSheet = false
-	/// The window's radio reports the node not heard on its current LoRa settings (feature 021:
+	/// The window's radio reports the node not heard on its current LoRa settings (feature 022:
 	/// each radio answers for its own). Looked up again when the shown node changes too: a split
 	/// view's detail column keeps this view, and its state, across selections (review V37-1).
 	@State private var isUnheardOnCurrentLora = false
@@ -251,7 +251,7 @@ struct NodeDetail: View {
 			RemoteShellView(
 				nodeNum: nodeNum,
 				nodeName: currentUser?.displayLongName ?? nodeNum.toHex(),
-				// The window's radio, as its other requests use (feature 021).
+				// The window's radio, as its other requests use (feature 022).
 				viaRadio: accessoryManager.sendingRadio(for: windowRadio),
 				accessoryManager: accessoryManager
 			)

@@ -12,7 +12,7 @@ import Intents
 enum IntentMessageConverters {
 	static let meshtasticDomain = "@meshtastic.local"
 
-	// MARK: - Conversations and radios (feature 021, T157)
+	// MARK: - Conversations and radios (feature 022, T157)
 
 	/// A Siri / CarPlay conversation: a channel slot or a DM, and with several radios the radio
 	/// it's on. A slot number only means something on one radio, and a DM reply goes through the
@@ -181,7 +181,7 @@ enum IntentMessageConverters {
 	/// breaking channel replies from CarPlay.
 	@MainActor
 	static func findChannels(matching name: String, in context: ModelContext) -> [ChannelEntity] {
-		// Feature 021 (T104): the radio CarPlay & Siri send through.
+		// Feature 022 (T104): the radio CarPlay & Siri send through.
 		let connectedNum = AccessoryManager.shared.radioNum(for: .carPlay)
 
 		// Filter to the connected node's myInfo in Swift, not the predicate —

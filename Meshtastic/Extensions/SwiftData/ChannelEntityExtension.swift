@@ -9,7 +9,7 @@ import Foundation
 import MeshtasticProtobufs
 
 extension ChannelEntity {
-	/// The query for this channel's conversation. Feature 021: with more than one radio, the
+	/// The query for this channel's conversation. Feature 022: with more than one radio, the
 	/// channel's messages are grouped by its key; with one, it's the slot query it always was.
 	/// The key is read as saved: this object can be the main context's copy from before a preset
 	/// change saved elsewhere. With one radio the query doesn't use the key, so it isn't read

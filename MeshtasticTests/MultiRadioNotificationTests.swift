@@ -2,7 +2,7 @@
 //  MultiRadioNotificationTests.swift
 //  MeshtasticTests
 //
-//  Feature 021 (T158): a channel message heard by several of the user's radios is handled by
+//  Feature 022 (T158): a channel message heard by several of the user's radios is handled by
 //  whichever delivers it first, so channel mute and @mentions must not depend on which that was.
 //
 

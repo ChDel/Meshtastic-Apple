@@ -136,7 +136,7 @@ final class WidgetDataBroker {
 			// Mid node database download, every node changes what the widgets show. Keep the
 			// triggers and look again shortly; the download's save usually refreshes first, and
 			// this still builds if that save fails.
-			// The widgets describe the first radio (feature 021).
+			// The widgets describe the first radio (feature 022).
 			if AccessoryManager.shared.activeConnection?.nodeDatabaseDumpInProgress == true {
 				self.retry(after: 5)
 				return

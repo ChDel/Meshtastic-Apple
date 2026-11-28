@@ -2,7 +2,7 @@
 //  MultiRadioBackfillTests.swift
 //  MeshtasticTests
 //
-//  Feature 021: the backfill fills the new columns on rows an older build stored, and the
+//  Feature 022: the backfill fills the new columns on rows an older build stored, and the
 //  reception prune keeps the table inside its retention.
 //
 

@@ -2,7 +2,7 @@
 //  MultiRadioLockdownTests.swift
 //  MeshtasticTests
 //
-//  Feature 021, T065, T301: lock-down status from any connected radio, each on its own
+//  Feature 022, T065, T301: lock-down status from any connected radio, each on its own
 //  coordinator.
 //
 

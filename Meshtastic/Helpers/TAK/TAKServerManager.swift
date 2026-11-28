@@ -181,7 +181,7 @@ final class TAKServerManager: ObservableObject {
 	/// Returns true if the primary channel is valid for TAK server operation
 	func checkPrimaryChannelValidity() {
 		let context = PersistenceController.shared.context
-		// Feature 021: the radio TAK goes through. The shared store holds a MyInfo per radio,
+		// Feature 022: the radio TAK goes through. The shared store holds a MyInfo per radio,
 		// so an unfiltered fetch could check another radio's channels.
 		let takRadioNum = AccessoryManager.shared.radioNum(for: .tak) ?? PreferredRadio.nodeNum
 		var descriptor = FetchDescriptor<MyInfoEntity>(predicate: #Predicate { $0.myNodeNum == takRadioNum })
@@ -766,7 +766,7 @@ final class TAKServerManager: ObservableObject {
 
 		let context = PersistenceController.shared.context
 
-		// Feature 021: the radio TAK goes through (the first radio unless another was picked).
+		// Feature 022: the radio TAK goes through (the first radio unless another was picked).
 		guard let connectedNodeNum = accessoryManager.radioNum(for: .tak) else {
 			Logger.tak.error("Cannot fix channel: No active device number")
 			return false

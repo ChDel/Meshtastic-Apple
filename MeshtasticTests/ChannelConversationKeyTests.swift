@@ -2,7 +2,7 @@
 //  ChannelConversationKeyTests.swift
 //  MeshtasticTests
 //
-//  Feature 021 with main's channel conversations (#2942): with several radios, a channel's
+//  Feature 022 with main's channel conversations (#2942): with several radios, a channel's
 //  conversation is every message with its key, whichever radio heard it, and follows the channel,
 //  not the slot. A channel is its effective name and key, as on main; the mesh isn't part of it.
 //

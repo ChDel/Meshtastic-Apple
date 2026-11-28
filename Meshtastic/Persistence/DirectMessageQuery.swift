@@ -8,7 +8,7 @@
 import Foundation
 import SwiftData
 
-/// Queries for one direct-message conversation (feature 021, T085).
+/// Queries for one direct-message conversation (feature 022, T085).
 ///
 /// A direct message is between one of the user's radios and a remote node: only that radio can
 /// decrypt it or reply as the node it was sent to. With `radio` set, the conversation is that

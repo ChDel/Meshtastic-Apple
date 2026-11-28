@@ -83,7 +83,7 @@ final class RemoteShellSession: ObservableObject {
 	let nodeNum: Int64
 	let nodeName: String
 	/// The radio the shell runs through: nil for the first radio, otherwise the window's own
-	/// (feature 021, `sendingRadio(for:)`).
+	/// (feature 022, `sendingRadio(for:)`).
 	let viaRadio: Int64?
 
 	@Published private(set) var state = State.startingAdmin

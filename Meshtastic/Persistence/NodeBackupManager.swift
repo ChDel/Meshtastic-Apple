@@ -338,7 +338,7 @@ final class NodeBackupManager: NodeBackupManaging {
 			checksum: checksum,
 			backupPath: nodeDirName,
 			// A copy of the shared store holds nothing the store lacks, so there is nothing to merge
-			// (feature 021, D-09).
+			// (feature 022, D-09).
 			mergedChecksum: checksum
 		)
 		backupIndex.entries[nodeDirName] = entry
@@ -785,7 +785,7 @@ final class NodeBackupManager: NodeBackupManaging {
 	}
 }
 
-// MARK: - Merge into the shared store (feature 021, D-09, T030)
+// MARK: - Merge into the shared store (feature 022, D-09, T030)
 
 extension NodeBackupManager {
 

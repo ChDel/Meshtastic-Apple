@@ -180,7 +180,7 @@ extension AccessoryManager {
 
 		updateDevice(deviceId: session.device.id, key: \.num, value: Int64(myNodeInfo.myNodeNum))
 
-		// Feature 021 (shared store, T066): a radio the store hasn't seen before simply joins it;
+		// Feature 022 (shared store, T066): a radio the store hasn't seen before simply joins it;
 		// every row is scoped to the radio it came through (observations, receptions,
 		// `localNodeNum`). The one case still handled here is the same radio reporting a new
 		// node number (2.8 upgrade), which renumbers the store instead of adding a stranger.
@@ -248,7 +248,7 @@ extension AccessoryManager {
 
 	/// Renumbers the store when the connecting radio is one it already knows under another
 	/// node number (a 2.8 firmware upgrade changes the number a radio reports). Any other radio
-	/// joins the shared store as it is (feature 021): no backup, no reset.
+	/// joins the shared store as it is (feature 022): no backup, no reset.
 	private func renumberIfSameRadio(incomingNodeNum: Int64, incomingDeviceId: Data, peripheralId: String) async {
 		// Fresh throwaway context: no stale registrations, and this runs before any ingest for
 		// the connecting radio, so what it sees is exactly what earlier sessions left behind.
@@ -436,7 +436,7 @@ extension AccessoryManager {
 		await MeshPackets.shared.localConfig(config: config, nodeNum: Int64(truncatingIfNeeded: deviceNum), nodeLongName: longName)
 
 		if case .lora(let lora)? = config.payloadVariant, let target = session ?? activeConnection {
-			// Each radio's window reads its own (feature 021), so the views hear about any radio's.
+			// Each radio's window reads its own (feature 022), so the views hear about any radio's.
 			objectWillChange.send()
 			target.loRaRegionCode = lora.region.rawValue
 		}

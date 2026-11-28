@@ -2,7 +2,7 @@
 //  ShownRadioTests.swift
 //  MeshtasticTests
 //
-//  Feature 021, D-21: with one radio at a time the app shows only that radio's data, as `main`
+//  Feature 022, D-21: with one radio at a time the app shows only that radio's data, as `main`
 //  does after a switch; every radio's data shows together only with several connected.
 //
 

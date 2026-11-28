@@ -34,7 +34,7 @@ final class BeaconJoinController {
 	}
 
 	/// Applies a beacon's advertised channel and region/preset to radio `viaRadio` (the window's,
-	/// feature 021; nil is the first radio). Before firmware 2.8 the radio reboots onto the
+	/// feature 022; nil is the first radio). Before firmware 2.8 the radio reboots onto the
 	/// advertised mesh. Failures surface in an alert.
 	func switchToBeaconChannel(_ beacon: DiscoveredBeaconEntity, using accessoryManager: AccessoryManager, viaRadio: Int64?) {
 		beaconToJoin = nil
@@ -105,7 +105,7 @@ extension View {
 private struct BeaconJoinPrompts: ViewModifier {
 	let controller: BeaconJoinController
 	@EnvironmentObject private var accessoryManager: AccessoryManager
-	/// The radio this window works with (feature 021, D-19): the one that joins.
+	/// The radio this window works with (feature 022, D-19): the one that joins.
 	@Environment(\.windowRadio) private var windowRadio
 
 	private var viaRadio: Int64? { accessoryManager.sendingRadio(for: windowRadio) }

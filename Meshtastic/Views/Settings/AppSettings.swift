@@ -13,7 +13,7 @@ struct AppSettings: View {
 	@State var totalDownloadedTileSize = ""
 	@State private var isPresentingCoreDataResetConfirm = false
 	/// The user's radios whose data Clear App Data erases; named in its confirmation when there
-	/// are several (feature 021, D-18).
+	/// are several (feature 022, D-18).
 	@State private var radiosToErase: [StoredRadio] = []
 	@State private var isPresentingDeleteMapTilesConfirm = false
 	@State private var isPresentingAppIconSheet = false

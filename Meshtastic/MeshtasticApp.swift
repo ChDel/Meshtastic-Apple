@@ -163,7 +163,7 @@ struct MeshtasticAppleApp: App {
 				try? Tips.resetDatastore()
 			}
 #endif
-			// Feature 021 (D-09): bring each radio's old backup into the shared store, once. It holds
+			// Feature 022 (D-09): bring each radio's old backup into the shared store, once. It holds
 			// the handshake gate, so a radio connecting meanwhile waits rather than timing out behind
 			// the ingest actor, and the actor isn't recycled mid-merge.
 			// The merge drains the store's own backfill first. Without backups to merge, a store
@@ -432,7 +432,7 @@ struct MeshtasticAppleApp: App {
 			RadioWindowCommands(accessoryManager: accessoryManager, tracker: appState.radioWindowTracker)
 		}
 
-			// A radio's own window on the Mac (feature 021, D-19, T310): opened when the radio
+			// A radio's own window on the Mac (feature 022, D-19, T310): opened when the radio
 			// connects, and from the Window menu.
 			WindowGroup(id: RadioWindows.radioWindowID, for: RadioWindow.self) { $window in
 				if Self.shouldInitializeAppServices, let persistenceController, !appState.isDatabaseResetting {

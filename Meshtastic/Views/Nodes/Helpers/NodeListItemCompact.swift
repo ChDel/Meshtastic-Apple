@@ -132,7 +132,7 @@ struct NodeListItemCompact: View {
 		var connectedNode: Int64
 	var modemPreset: ModemPresets = ModemPresets(rawValue: UserDefaults.modemPreset) ?? ModemPresets.longFast
 	/// Whether the window's radio reports the node not heard on its current LoRa settings
-	/// (feature 021); nil shows the node's own answer.
+	/// (feature 022); nil shows the node's own answer.
 	var unheardOnCurrentLora: Bool?
 
 	func locationData(for nodeCoordinate: CLLocationCoordinate2D?) -> (nodeLocation: CLLocation, myLocation: CLLocation)? {

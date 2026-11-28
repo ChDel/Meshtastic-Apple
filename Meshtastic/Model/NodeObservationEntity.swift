@@ -8,7 +8,7 @@
 import Foundation
 import SwiftData
 
-/// One local radio's view of one mesh node (feature 021).
+/// One local radio's view of one mesh node (feature 022).
 ///
 /// With several radios connected, the same node is heard at different signal strengths and hop
 /// counts, and can be a favorite or ignored on one radio but not another. Node identity (user,
