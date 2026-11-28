@@ -240,6 +240,16 @@ struct RadioWindowRoot: View {
 				})
 				.navigationTitle(accessoryManager.radioName(of: deviceId) ?? "Meshtastic")
 				.removeRadioConfirmation($radioToRemove)
+				// A map file opened while this window was the last one used is imported by its
+				// router, so the window says when that fails, as the main window does.
+				.alert("Couldn't Import Map File", isPresented: Binding(
+					get: { router.mapImportError != nil },
+					set: { if !$0 { router.mapImportError = nil } }
+				)) {
+					Button("OK", role: .cancel) { router.mapImportError = nil }
+				} message: {
+					Text(router.mapImportError ?? "")
+				}
 				.onAppear { appState.radioWindowTracker.windowAppeared(deviceId) }
 				.onDisappear { appState.radioWindowTracker.windowDisappeared(deviceId) }
 				.onReceive(accessoryManager.radioRemoved) { removed in

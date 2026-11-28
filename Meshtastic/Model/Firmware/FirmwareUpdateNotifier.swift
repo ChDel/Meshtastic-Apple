@@ -228,7 +228,7 @@ enum FirmwareUpdateNotifier {
 
 		return candidate(from: FirmwareUpdateNotificationSource(
 			nodeNum: node.num,
-			deviceName: node.user?.longName ?? session?.device.longName ?? session?.device.name,
+			deviceName: node.user?.localLongName ?? session?.device.longName ?? session?.device.name,
 			platformioTarget: platformioTarget,
 			architecture: hardware.architecture,
 			metadataVersion: node.metadata?.firmwareVersion,

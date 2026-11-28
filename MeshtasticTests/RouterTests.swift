@@ -70,6 +70,19 @@ struct RouterTests {
 		#expect(await registry.allRouters.count == 2)
 	}
 
+	@Test @MainActor func poppingEverySceneRunsTheRegisteredStacks() {
+		let registry = WindowRouters()
+		var popped = 0
+		let token = registry.register(stack: { popped += 1 })
+
+		registry.popAllStacks()
+		#expect(popped == 1)
+
+		registry.unregisterPopOnly(token)
+		registry.popAllStacks()
+		#expect(popped == 1)
+	}
+
 	// MARK: - Invalid URL Handling
 
 	@Test func invalidSchemeIsIgnored() async throws {
@@ -220,6 +233,46 @@ struct RouterTests {
 		)
 	}
 
+	// MARK: - Spatial map
+
+	@Test func spatialMapRequestParsesTheQuery() throws {
+		func request(_ query: String) throws -> SpatialMapOpenRequest? {
+			let components = try #require(URLComponents(string: "meshtastic:///map?\(query)"))
+			return Router.spatialMapRequest(in: components)
+		}
+		#expect(try request("spatial=1&nodenum=5")?.nodeNum == 5)
+		#expect(try request("spatial=true")?.nodeNum == nil)
+		#expect(try request("spatial=1&nodenum=abc") != nil)
+		#expect(try request("spatial=1&nodenum=abc")?.nodeNum == nil)
+		#expect(try request("spatial=0&nodenum=5") == nil)
+		#expect(try request("spatial=abc") == nil)
+		#expect(try request("nodenum=5") == nil)
+	}
+
+	#if os(visionOS)
+	@Test func routeMapSpatialAsksForTheVolumeAndKeepsTheTab() async throws {
+		let router = await Router()
+		let url = try #require(URL(string: "meshtastic:///map?spatial=1&nodenum=5"))
+		await router.route(url: url)
+		#expect(await router.spatialMapRequest?.nodeNum == 5)
+		#expect(await router.selectedTab == .connect)
+		#expect(await router.mapState == nil)
+		#expect(await router.claimSpatialMapRequest()?.nodeNum == 5)
+		#expect(await router.claimSpatialMapRequest() == nil)
+	}
+	#else
+	@Test func routeMapSpatialFallsBackToTheMapTab() async throws {
+		try await assertRoute(
+			"meshtastic:///map?spatial=1&nodenum=5",
+			NavigationState(selectedTab: .map, map: .selectedNode(5))
+		)
+		try await assertRoute(
+			"meshtastic:///map?spatial=1",
+			NavigationState(selectedTab: .map)
+		)
+	}
+	#endif
+
 	// MARK: - Settings
 
 	@Test func routeSettings() async throws {
@@ -257,7 +310,6 @@ struct RouterTests {
 		("security", SettingsNavigationState.security),
 		("storeAndForward", SettingsNavigationState.storeAndForward),
 		("telemetry", SettingsNavigationState.telemetry),
-		("trafficManagement", SettingsNavigationState.trafficManagement),
 		("debugLogs", SettingsNavigationState.debugLogs),
 		("appFiles", SettingsNavigationState.appFiles),
 		("firmwareUpdates", SettingsNavigationState.firmwareUpdates),

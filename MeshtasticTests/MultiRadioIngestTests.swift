@@ -54,7 +54,8 @@ struct MultiRadioIngestTests {
 		try context.save()
 	}
 
-	private func packet(id: UInt32, from: Int64, to: UInt32 = Constants.maximumNodeNum, text: String? = nil, snr: Float = 0, hopStart: UInt32 = 0, hopLimit: UInt32 = 0) -> MeshPacket {
+	/// A live LoRa reception by default: only those carry an RSSI, which signal values need (#2619).
+	private func packet(id: UInt32, from: Int64, to: UInt32 = Constants.maximumNodeNum, text: String? = nil, snr: Float = 0, hopStart: UInt32 = 0, hopLimit: UInt32 = 0, rssi: Int32? = -90) -> MeshPacket {
 		var data = DataMessage()
 		data.portnum = text == nil ? .positionApp : .textMessageApp
 		data.payload = Data((text ?? "").utf8)
@@ -64,6 +65,7 @@ struct MultiRadioIngestTests {
 		packet.to = to
 		packet.rxTime = 1_800_000_000
 		packet.rxSnr = snr
+		if let rssi { packet.rxRssi = rssi }
 		packet.hopStart = hopStart
 		packet.hopLimit = hopLimit
 		packet.decoded = data
@@ -446,6 +448,43 @@ struct MultiRadioIngestTests {
 		#expect(observation.snr == 3)
 		#expect(observation.favorite)
 		#expect(observation.lastHeard == Date(timeIntervalSince1970: 1_800_000_000))
+	}
+
+	@Test("A packet the radio replays after its node database leaves its observation as it was")
+	func replayLeavesObservation() async throws {
+		let container = try makeContainer()
+		try seedNodes([remote], in: container)
+		let packets = await makePackets(container)
+
+		await packets.updateAnyPacketFrom(packet: packet(id: 1, from: remote, snr: 6, hopStart: 3, hopLimit: 2), activeDeviceNum: radioA)
+		// Marked LoRa with no RSSI, and an older receive time: what 2.8 radios resend (#2619).
+		var replay = packet(id: 2, from: remote, snr: -20, hopStart: 3, hopLimit: 0, rssi: nil)
+		replay.transportMechanism = .transportLora
+		replay.rxTime = 1_700_000_000
+		await packets.updateAnyPacketFrom(packet: replay, activeDeviceNum: radioA)
+		await packets.savePendingChanges()
+
+		let observation = try #require(try fetch(NodeObservationEntity.self, in: container).first)
+		#expect(observation.snr == 6)
+		#expect(observation.hopsAway == 1)
+		#expect(observation.lastHeard == Date(timeIntervalSince1970: 1_800_000_000))
+	}
+
+	@Test("A node database entry without a hop count leaves its observation's hops")
+	func nodeDBObservationWithoutHops() async throws {
+		let container = try makeContainer()
+		let packets = await makePackets(container)
+		var info = NodeInfo()
+		info.num = UInt32(remote)
+		info.hopsAway = 2
+		_ = await packets.nodeInfoPacket(nodeInfo: info, channel: 0, connectedNodeNum: radioA)
+		// Unknown to the radio, which leaves the field out; read anyway it would be 0, direct.
+		info.clearHopsAway()
+		_ = await packets.nodeInfoPacket(nodeInfo: info, channel: 0, connectedNodeNum: radioA)
+		await packets.savePendingChanges()
+
+		let observation = try #require(try fetch(NodeObservationEntity.self, in: container).first)
+		#expect(observation.hopsAway == 2)
 	}
 }
 

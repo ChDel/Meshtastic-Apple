@@ -18,9 +18,6 @@ import Intents
 import OSLog
 @preconcurrency import SwiftData
 import UserNotifications
-#if canImport(ActivityKit)
-import ActivityKit
-#endif
 
 class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPInterfaceControllerDelegate {
 
@@ -29,6 +26,9 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 	// Retained template references so we can call updateSections rather than replacing the whole tree.
 	private var channelsTemplate: CPListTemplate?
 	private var directMessagesTemplate: CPListTemplate?
+	private var tabBarTemplate: CPTabBarTemplate?
+	/// The tab a widget's link asked for before the templates were built.
+	private var pendingWidgetLink: CarPlayWidgetLink?
 	// Tracks which conversation identifiers have already had a compose-contact
 	// intent donated during this CarPlay session so we don't re-donate on every
 	// refresh.
@@ -49,12 +49,40 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 	/// Returns a human-readable "last heard" string.
 	/// `now` is passed in so all rows in a single render share one `Date()` allocation.
 	private func lastHeardText(_ date: Date?, now: Date) -> String {
-		guard let date else { return "Never heard" }
+		guard let date else { return String(localized: "Never heard") }
 		let interval = now.timeIntervalSince(date)
-		if interval < 60 { return "Just now" }
-		if interval < 3600 { return "\(Int(interval / 60))m ago" }
-		if interval < 86400 { return "\(Int(interval / 3600))h ago" }
-		return "\(Int(interval / 86400))d ago"
+		if interval < 60 { return String(localized: "Just now") }
+		if interval < 3600 { return String(localized: "\(Int(interval / 60))m ago") }
+		if interval < 86400 { return String(localized: "\(Int(interval / 3600))h ago") }
+		return String(localized: "\(Int(interval / 86400))d ago")
+	}
+
+	// MARK: - Widget Links
+
+	/// A widget tapped on the CarPlay home screen while the CarPlay app wasn't running: its link
+	/// comes with the connection, before the templates exist.
+	func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
+		pendingWidgetLink = connectionOptions.urlContexts.lazy.compactMap { CarPlayWidgetLink(url: $0.url) }.first
+	}
+
+	/// A widget tapped while the CarPlay app is running.
+	func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+		guard let link = URLContexts.lazy.compactMap({ CarPlayWidgetLink(url: $0.url) }).first else { return }
+		if tabBarTemplate == nil {
+			pendingWidgetLink = link
+		} else {
+			show(link)
+		}
+	}
+
+	private func show(_ link: CarPlayWidgetLink) {
+		let template: CPTemplate? = switch link {
+		case .channels: channelsTemplate
+		case .directMessages: directMessagesTemplate
+		}
+		guard let tabBarTemplate, let template else { return }
+		Logger.services.info("🚗 [CarPlay] Widget link opens \(String(describing: link), privacy: .public)")
+		tabBarTemplate.select(template)
 	}
 
 	// MARK: - CPTemplateApplicationSceneDelegate
@@ -90,6 +118,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 		// the templates were frozen between connection changes and unread counts
 		// went stale for the whole drive.
 		NotificationCenter.default.publisher(for: .meshMessagesDidChange)
+			.merge(with: NotificationCenter.default.publisher(for: NodeDisplayNameStore.didChangeNotification))
 			.debounce(for: .milliseconds(500), scheduler: DispatchQueue.main)
 			.sink { [weak self] _ in
 				self?.refreshSections()
@@ -113,6 +142,8 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 		donatedReadKeys.removeAll()
 		channelsTemplate = nil
 		directMessagesTemplate = nil
+		tabBarTemplate = nil
+		pendingWidgetLink = nil
 		self.interfaceController = nil
 	}
 
@@ -138,7 +169,12 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 		directMessagesTemplate = dmTemplate
 
 		let tabBar = CPTabBarTemplate(templates: [chTemplate, dmTemplate])
+		tabBarTemplate = tabBar
 		interfaceController?.setRootTemplate(tabBar, animated: animated, completion: nil)
+		if let link = pendingWidgetLink {
+			pendingWidgetLink = nil
+			show(link)
+		}
 	}
 
 	/// Called on subsequent connection-state changes — updates sections in-place
@@ -221,7 +257,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 
 			return nodes.compactMap { node -> CPMessageListItem? in
 				guard let user = node.user else { return nil }
-				let name = user.longName ?? user.shortName ?? "Unknown"
+				let name = user.localLongName ?? user.shortName ?? "Unknown"
 				let unreadCount = unreadCounts[node.num] ?? 0
 				let hasUnread = unreadCount > 0
 				// The CarPlay list is the CarPlay radio's view; with several radios its rows name it,
@@ -244,7 +280,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 						text: name,
 						leadingConfiguration: leadingConfig,
 						trailingConfiguration: nil,
-						detailText: "\(unreadCount) unread",
+						detailText: String(localized: "\(unreadCount) unread"),
 						trailingText: lastHeardText(node.lastHeard, now: now)
 					)
 					donateLatestIncomingDM(nodeNum: node.num, conversationId: convId, name: name)
@@ -259,7 +295,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 						trailingText: lastHeardText(node.lastHeard, now: now)
 					)
 					item.conversationIdentifier = convId
-					donateMessageIntentIfNeeded(conversationId: convId, toNodeNum: node.num, name: name)
+					donateMessageIntentIfNeeded(conversationId: convId, toNodeNum: node.num, name: user.longName ?? user.shortName ?? "Unknown")
 				}
 				item.userInfo = node.num
 
@@ -309,7 +345,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 					text: name,
 					leadingConfiguration: leadingConfig,
 					trailingConfiguration: nil,
-					detailText: "\(unreadCount) unread",
+					detailText: String(localized: "\(unreadCount) unread"),
 					trailingText: nil
 				)
 				donateLatestIncomingChannelMessage(channelIndex: Int32(channelIndex), conversationId: convId, channelName: name)
@@ -360,7 +396,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 					if lhsLastMessage != rhsLastMessage {
 						return lhsLastMessage > rhsLastMessage
 					}
-					return (lhs.longName ?? lhs.shortName ?? "") < (rhs.longName ?? rhs.shortName ?? "")
+					return (lhs.localLongName ?? lhs.shortName ?? "") < (rhs.localLongName ?? rhs.shortName ?? "")
 				}
 				.prefix(24)
 			let nodeNums = filteredUsers.compactMap { $0.userNode?.num }
@@ -370,7 +406,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 
 			return filteredUsers.compactMap { user -> CPMessageListItem? in
 				guard let node = user.userNode else { return nil }
-				let name = user.longName ?? user.shortName ?? "Unknown"
+				let name = user.localLongName ?? user.shortName ?? "Unknown"
 				let nodeNum = node.num
 				let unreadCount = unreadCounts[nodeNum] ?? 0
 				let hasUnread = unreadCount > 0
@@ -391,7 +427,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 						text: name,
 						leadingConfiguration: leadingConfig,
 						trailingConfiguration: nil,
-						detailText: "\(unreadCount) unread",
+						detailText: String(localized: "\(unreadCount) unread"),
 						trailingText: lastHeardText(node.lastHeard, now: now)
 					)
 					donateLatestIncomingDM(nodeNum: nodeNum, conversationId: convId, name: name)
@@ -406,7 +442,7 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 						trailingText: lastHeardText(node.lastHeard, now: now)
 					)
 					item.conversationIdentifier = convId
-					donateMessageIntentIfNeeded(conversationId: convId, toNodeNum: nodeNum, name: name)
+					donateMessageIntentIfNeeded(conversationId: convId, toNodeNum: nodeNum, name: user.longName ?? user.shortName ?? "Unknown")
 				}
 				item.userInfo = nodeNum
 
@@ -496,6 +532,8 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 
 	/// Donates a contact intent for a DM conversation the first time it is seen this session.
 	/// Subsequent renders are no-ops, avoiding repeated IPC calls to the intents daemon.
+	/// `name` is the node's broadcast name: Siri can read or forward a donated intent, so the
+	/// local display name stays out of it.
 	private func donateMessageIntentIfNeeded(conversationId: String, toNodeNum: Int64, name: String) {
 		guard donatedComposeIds.insert(conversationId).inserted else { return }
 
@@ -759,68 +797,19 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 
 	// MARK: - Live Activity
 
-#if canImport(ActivityKit) && !targetEnvironment(macCatalyst)
+	/// In the car, a mesh status Live Activity shows on the CarPlay Dashboard
+	/// (iOS 26). It starts only when none is running, so one the user started,
+	/// in either mode, is left alone.
 	private func startLiveActivityIfNeeded() {
-		guard ActivityAuthorizationInfo().areActivitiesEnabled else {
-			Logger.services.info("🚗 [CarPlay] Live Activities not enabled")
-			return
-		}
-
-		// Don't start another if one is already running
-		guard Activity<MeshActivityAttributes>.activities.isEmpty else {
-			Logger.services.info("🚗 [CarPlay] Live Activity already active")
-			return
-		}
-
-		guard let connectedNum = AccessoryManager.shared.radioNum(for: .carPlay) else { return }
-		let connectedNode = getNodeInfo(id: connectedNum, context: context)
-		let nodeName = connectedNode?.user?.longName ?? "Meshtastic"
-		let nodeShortName = connectedNode?.user?.shortName ?? "?"
-
-		// Fetch latest local stats telemetry
-		let localStats = connectedNode?.telemetries.filter { $0.metricsType == 4 }
-		let mostRecent = localStats?.last
-
-		let timerSeconds = 900 // 15 minute local stats interval
-		let future = Date(timeIntervalSinceNow: Double(timerSeconds))
-		let initialState = MeshActivityAttributes.ContentState(
-			uptimeSeconds: UInt32(bitPattern: mostRecent?.uptimeSeconds ?? 0),
-			channelUtilization: mostRecent?.channelUtilization ?? 0.0,
-			airtime: mostRecent?.airUtilTx ?? 0.0,
-			sentPackets: UInt32(bitPattern: mostRecent?.numPacketsTx ?? 0),
-			receivedPackets: UInt32(bitPattern: mostRecent?.numPacketsRx ?? 0),
-			badReceivedPackets: UInt32(bitPattern: mostRecent?.numPacketsRxBad ?? 0),
-			dupeReceivedPackets: UInt32(bitPattern: mostRecent?.numRxDupe ?? 0),
-			packetsSentRelay: UInt32(bitPattern: mostRecent?.numTxRelay ?? 0),
-			packetsCanceledRelay: UInt32(bitPattern: mostRecent?.numTxRelayCanceled ?? 0),
-			nodesOnline: UInt32(bitPattern: mostRecent?.numOnlineNodes ?? 0),
-			totalNodes: UInt32(bitPattern: mostRecent?.numTotalNodes ?? 0),
-			timerRange: Date.now...future
-		)
-
-		let attributes = MeshActivityAttributes(nodeNum: Int(connectedNum), name: nodeName, shortName: nodeShortName)
-		let content = ActivityContent(state: initialState, staleDate: Calendar.current.date(byAdding: .minute, value: 15, to: Date())!)
-
-		do {
-			let activity = try Activity<MeshActivityAttributes>.request(attributes: attributes, content: content, pushType: nil)
-			Logger.services.info("🚗 [CarPlay] Started Live Activity: \(activity.id)")
-		} catch {
-			Logger.services.error("🚗 [CarPlay] Failed to start Live Activity: \(error.localizedDescription, privacy: .public)")
-		}
+		let liveActivities = MeshLiveActivityManager.shared
+		guard liveActivities.currentMode == nil else { return }
+		liveActivities.start(mode: .meshStatus, startedByCarPlay: true)
 	}
 
+	/// Ends only the activity CarPlay started.
 	private func endLiveActivity() {
-		Task {
-			for activity in Activity<MeshActivityAttributes>.activities {
-				await activity.end(nil, dismissalPolicy: .immediate)
-				Logger.services.info("🚗 [CarPlay] Ended Live Activity: \(activity.id)")
-			}
-		}
+		MeshLiveActivityManager.shared.endIfStartedByCarPlay()
 	}
-#else
-	private func startLiveActivityIfNeeded() {}
-	private func endLiveActivity() {}
-#endif
 }
 #endif
 #endif

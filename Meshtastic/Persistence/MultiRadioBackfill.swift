@@ -378,9 +378,9 @@ enum MultiRadioBackfill {
 		var telemetryDescriptor = FetchDescriptor<TelemetryEntity>(predicate: #Predicate { $0.receivedBy == "" })
 		telemetryDescriptor.fetchLimit = limit
 		let telemetry = try context.fetch(telemetryDescriptor)
-		let telemetryRadios = try receptionRadios(for: telemetry.map { ($0.nodeTelemetry?.num ?? 0, $0.packetId) }, in: context)
+		let telemetryRadios = try receptionRadios(for: telemetry.map { ($0.ownerNodeNum ?? 0, $0.packetId) }, in: context)
 		for reading in telemetry {
-			let key = MessageEntity.key(fromNum: reading.nodeTelemetry?.num ?? 0, messageId: reading.packetId)
+			let key = MessageEntity.key(fromNum: reading.ownerNodeNum ?? 0, messageId: reading.packetId)
 			reading.receivedBy = value(radios: reading.packetId == 0 ? [] : telemetryRadios[key] ?? [], ownRadio: ownRadio)
 		}
 		filled += telemetry.count

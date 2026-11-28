@@ -34,12 +34,12 @@ struct SaveConfigButton: View {
 				.controlSize(.large)
 				.buttonStyle(.borderedProminent)
 				.tint(.accentFill)
-				.confirmationDialog(
+				.hostedConfirmation(
 					"Are you sure?",
 					isPresented: $isPresentingSaveConfirm,
 					titleVisibility: .visible
 				) {
-					let nodeName = node?.user?.longName ?? "Unknown".localized
+					let nodeName = node?.user?.localLongName ?? "Unknown".localized
 					let buttonText = String.localizedStringWithFormat("Save Config for %@".localized, nodeName)
 					Button(buttonText) {
 						onConfirmation()
@@ -62,12 +62,12 @@ struct SaveConfigButton: View {
 				.buttonStyle(.borderedProminent)
 				.tint(.accentFill)
 				.buttonBorderShape(.capsule)
-				.confirmationDialog(
+				.hostedConfirmation(
 					"Are you sure?",
 					isPresented: $isPresentingSaveConfirm,
 					titleVisibility: .visible
 				) {
-					let nodeName = node?.user?.longName ?? "Unknown".localized
+					let nodeName = node?.user?.localLongName ?? "Unknown".localized
 					let buttonText = String.localizedStringWithFormat("Save Config for %@".localized, nodeName)
 					Button(buttonText) {
 						onConfirmation()

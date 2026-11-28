@@ -15,12 +15,14 @@ import MapKit
 /// Rendering the hardware section from this summary avoids retaining SwiftData user data in its
 /// view hierarchy while still allowing the parent query to observe later user updates.
 struct NodeInfoItemSummary: Equatable {
+	let nodeNum: Int64
 	let hwModel: String?
 	let hwModelId: Int64
 
 	@MainActor init?(user: UserEntity) {
 		guard user.modelContext != nil, !user.isDeleted else { return nil }
 
+		nodeNum = user.num
 		hwModel = user.hwModel
 		hwModelId = Int64(user.hwModelId)
 	}
@@ -30,7 +32,11 @@ struct NodeInfoItem: View {
 
 	@Query private var users: [UserEntity]
 
-	init(nodeNum: Int64) {
+	/// Show the radio's live screen on its 3D model: the connected radio, while connected, when it reports a display.
+	let liveScreen: Bool
+
+	init(nodeNum: Int64, liveScreen: Bool = false) {
+		self.liveScreen = liveScreen
 		_users = Query(filter: #Predicate<UserEntity> { $0.num == nodeNum })
 	}
 
@@ -40,7 +46,7 @@ struct NodeInfoItem: View {
 		// query drops deleted users and re-renders when live hardware metadata changes.
 		if let user = users.first,
 			let summary = NodeInfoItemSummary(user: user) {
-			NodeInfoHardwareSection(summary: summary)
+			NodeInfoHardwareSection(summary: summary, liveScreen: liveScreen)
 				.id(summary.hwModelId)
 		} else {
 			EmptyView()
@@ -52,11 +58,15 @@ struct NodeInfoItem: View {
 /// relationship, so the detail can continue rendering safely after the node is detached.
 private struct NodeInfoHardwareSection: View {
 	let summary: NodeInfoItemSummary
+	let liveScreen: Bool
 	@Query private var hardware: [DeviceHardwareEntity]
 	@EnvironmentObject private var meshtasticAPI: MeshtasticAPI
+	/// The 3D model for this hardware, worked out off the layout pass like the device image.
+	@State private var deviceModelFile: String?
 
-	init(summary: NodeInfoItemSummary) {
+	init(summary: NodeInfoItemSummary, liveScreen: Bool) {
 		self.summary = summary
+		self.liveScreen = liveScreen
 		let hardwareModel = summary.hwModelId
 		_hardware = Query(
 			filter: #Predicate<DeviceHardwareEntity> { $0.hwModel == hardwareModel },
@@ -123,20 +133,31 @@ private struct NodeInfoHardwareSection: View {
 	}
 
 	private var sectionTitle: String {
-		if summary.hwModel == "UNSET" { return "Hardware" }
-		if isPortduino { return "Community Hardware" }
-		guard let displayTier else { return "Hardware" }
+		if summary.hwModel == "UNSET" { return String(localized: "Hardware") }
+		if isPortduino { return String(localized: "Community Hardware") }
+		guard let displayTier else { return String(localized: "Hardware") }
 		switch displayTier {
 		case .supported:
-			return "Supported Hardware"
+			return String(localized: "Supported Hardware")
 		case .maker:
 			return String(localized: "Maker Hardware")
 		case .niche:
-			return "Niche Hardware"
+			return String(localized: "Niche Hardware")
 		case .legacy:
-			return "Legacy Hardware"
+			return String(localized: "Legacy Hardware")
 		case .discontinued:
-			return "Discontinued Hardware"
+			return String(localized: "Discontinued Hardware")
+		}
+	}
+
+	/// The device image, or its 3D model where there is one and RealityView is available.
+	@ViewBuilder
+	private var heroImage: some View {
+		let image = DeviceHardwareImage(hwId: Int32(summary.hwModelId))
+		if let deviceModelFile, #available(iOS 18.0, macCatalyst 18.0, *) {
+			DeviceModelView(modelName: deviceModelFile, deviceName: modelName, nodeNum: summary.nodeNum, liveScreen: liveScreen) { image }
+		} else {
+			image
 		}
 	}
 
@@ -182,7 +203,7 @@ private struct NodeInfoHardwareSection: View {
 				// MARK: - Flagship Device (Hero Layout)
 				VStack(spacing: 12) {
 					ZStack(alignment: .bottomTrailing) {
-						DeviceHardwareImage(hwId: Int32(summary.hwModelId))
+						heroImage
 							.frame(maxWidth: .infinity)
 							.frame(height: 200)
 							.cornerRadius(12)
@@ -257,6 +278,9 @@ private struct NodeInfoHardwareSection: View {
 				.foregroundStyle(tierColor ?? .secondary)
 		}
 		.accessibilityElement(children: .combine)
+		.task(id: hardware.map(\.platformioTarget)) {
+			deviceModelFile = DeviceModelCatalog.modelName(for: summary.hwModelId, in: hardware)
+		}
 
 		// Device links section (shown only when device has a platformioTarget)
 		if let target = hardwarePresentation?.platformioTarget {

@@ -22,6 +22,9 @@ struct ContentView: View {
 	@ObservedObject private var shownRadio = ShownRadio.shared
 	@State var isShowingDeviceOnboardingFlow: Bool = false
 	@State private var isShowingEventFirmwareInfo: Bool = false
+	/// The radio setup flow, up while this holds a node. Real @State for the same reason as
+	/// the gates below: a computed presentation binding does not converge on iOS 17.
+	@State private var radioSetupRequest: RadioSetupRequest?
 
 	/// True when the connected device's lockdown state requires the user to act
 	/// (provision a passphrase, unlock, or wait out a backoff). The sheet is
@@ -59,6 +62,14 @@ struct ContentView: View {
 	@State private var otherRadio = OtherRadioPresentation()
 	@Environment(\.scenePhase) private var scenePhase
 	@Environment(\.selectWindowRadio) private var selectWindowRadio
+	/// A telemetry request a routing error answered. Shown here so it reaches the person after
+	/// they leave the node, since the error can take minutes to come back.
+	@State private var telemetryRequestFailure: TelemetryRequestLog.Failure?
+	@State private var isShowingTelemetryRequestFailure = false
+	/// The connect link being asked about. Held in the router until onboarding is done, then
+	/// copied here so the alert has real @State to bind to.
+	@State private var connectLink: ConnectLink?
+	@State private var isShowingConnectLink = false
 
 	init(appState: AppState, router: Router) {
 		self.appState = appState
@@ -157,6 +168,9 @@ struct ContentView: View {
 			.onChange(of: scenePhase) { _, phase in
 				if phase == .active { appState.windows.activated(windowRadio) }
 			}
+			// Every toggle in the app uses the accent color, not the system green. A toggle
+			// style rather than .tint, which would also turn destructive buttons blue.
+			.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 			.sheet(
 				isPresented: $isShowingDeviceOnboardingFlow,
 				onDismiss: {
@@ -167,12 +181,26 @@ struct ContentView: View {
 					DeviceOnboarding()
 				}
 			)
+			.hostedSheet(item: $radioSetupRequest) { request in
+				RadioSetupFlow(nodeNum: request.nodeNum)
+					.environmentObject(accessoryManager)
+			}
+			.environment(\.openRadioSetup) { nodeNum in
+				openRadioSetup(nodeNum: nodeNum)
+			}
+			// The covers get their environment objects by hand. On Mac Catalyst the cover's
+			// content can be built without them, and the first @EnvironmentObject read trapped
+			// in the firmware gate's header on every launch with an old-firmware radio (#2846).
 			.fullScreenCover(isPresented: $isShowingLockdownGate, onDismiss: gateClosed) {
 				LockdownSheet()
 					.trackScreen(.lockdown)
+					.environmentObject(accessoryManager)
+					.environmentObject(lockdown)
 			}
 			.fullScreenCover(isPresented: $isShowingFirmwareGate, onDismiss: gateClosed) {
 				FirmwareUpdateGate()
+					.environmentObject(accessoryManager)
+					.environmentObject(MeshtasticAPI.shared)
 			}
 			// A locked radio the window isn't showing enters its passphrase here, without the window
 			// switching to it (feature 021, T188).
@@ -209,6 +237,7 @@ struct ContentView: View {
 				if UserDefaults.firstLaunch && UIApplication.shared.isProtectedDataAvailable && !RadioWindows.areEnabled {
 					isShowingDeviceOnboardingFlow = true
 				}
+				presentConnectLinkIfReady()
 				// Present the gate if the device is already in a blocking state when
 				// this view appears.
 				updateGates()
@@ -235,6 +264,39 @@ struct ContentView: View {
 			.onChange(of: UserDefaults.showDeviceOnboarding) {_, newValue in
 				isShowingDeviceOnboardingFlow = newValue
 			}
+			// The radio setup flow waits on the LoRa config, the subscription and every gate,
+			// so each of them gets a chance to open it.
+			.onChange(of: accessoryManager.loRaRegionCode(for: windowRadio)) { _, _ in presentRadioSetupIfNeeded() }
+			.onChange(of: accessoryManager.nodeNum(for: windowRadio)) { _, _ in presentRadioSetupIfNeeded() }
+			.onChange(of: accessoryManager.state) { _, _ in presentRadioSetupIfNeeded() }
+			.onChange(of: isShowingDeviceOnboardingFlow) { _, _ in presentRadioSetupIfNeeded() }
+			.onChange(of: isShowingLockdownGate) { _, _ in presentRadioSetupIfNeeded() }
+			.onChange(of: isShowingFirmwareGate) { _, _ in presentRadioSetupIfNeeded() }
+			.onChange(of: appState.isDatabaseResetting) { _, _ in presentRadioSetupIfNeeded() }
+			.onReceive(TelemetryRequestTracker.shared.$failure) { failure in
+				guard let failure else { return }
+				telemetryRequestFailure = failure
+				isShowingTelemetryRequestFailure = true
+			}
+			.hostedAlert("Telemetry Request Failed", isPresented: $isShowingTelemetryRequestFailure) {
+				Button("OK", role: .cancel) {
+					TelemetryRequestTracker.shared.failure = nil
+				}
+			} message: {
+				if let failure = telemetryRequestFailure {
+					Text("The request for \(failure.kind.name) from \(failure.nodeName) failed: \(failure.reason)")
+				}
+			}
+			.onChange(of: router.connectLinkRequest?.id) { _, _ in presentConnectLinkIfReady() }
+			.onChange(of: isShowingDeviceOnboardingFlow) { _, _ in presentConnectLinkIfReady() }
+			// A link that came in while another was being asked about.
+			.onChange(of: isShowingConnectLink) { _, showing in if !showing { presentConnectLinkIfReady() } }
+			.hostedAlert("Connect to this device?", isPresented: $isShowingConnectLink, presenting: connectLink) { link in
+				Button("Connect") { confirmConnectLink(link) }
+				Button("Cancel", role: .cancel) { connectLink = nil }
+			} message: { link in
+				Text(Self.connectLinkMessage(link))
+			}
 			.task {
 #if DEBUG
 				MarketingCapture.simulateEventFirmwareIfNeeded(accessoryManager)
@@ -244,31 +306,6 @@ struct ContentView: View {
 				await SwitchStress.runIfNeeded(accessoryManager: accessoryManager, appState: appState, router: router)
 #endif
 			}
-	}
-
-	// MARK: - Tab Reselection
-
-	/// A custom binding that intercepts tab selection so that tapping the
-	/// already-active tab pops its navigation stack back to root.
-	///
-	/// **iOS 18+ only.** Its setter writes back into the `Router` its getter reads,
-	/// which the modern `Tab(value:)` API handles but iOS 17's legacy `TabView`
-	/// does not: during first layout iOS 17 re-drives the selection, the write
-	/// republishes, the body invalidates, and SwiftUI re-enters the attribute graph
-	/// until it trips `_assertionFailure` — a launch crash seen only on iOS 17
-	/// (Datadog issue bb11da86, 100% iOS 17, all at ApplicationLaunch). Same family
-	/// as the lockdown-gate binding fixed above. iOS 17 binds `Router.selectedTab`
-	/// directly instead and forgoes tap-to-pop.
-	private var tabSelection: Binding<NavigationState.Tab> {
-		Binding(
-			get: { router.selectedTab },
-			set: { newTab in
-				if newTab == router.selectedTab {
-					router.popToRoot(tab: newTab)
-				}
-				router.selectedTab = newTab
-			}
-		)
 	}
 
 	// MARK: - Tab Content
@@ -286,9 +323,9 @@ struct ContentView: View {
 	@ViewBuilder
 	private var gatedContent: some View {
 		if appState.isDatabaseResetting {
-			DatabaseResettingPlaceholder()
+			DatabaseResettingPlaceholder(isUpgradingStore: appState.isUpgradingStore)
 		} else {
-			ActiveContent(appState: appState, router: router, isOnboarding: isShowingDeviceOnboardingFlow) {
+			ActiveContent(appState: appState, router: router, isOnboarding: isShowingDeviceOnboardingFlow || radioSetupRequest != nil) {
 				tabContent
 			}
 		}
@@ -303,9 +340,9 @@ struct ContentView: View {
 		@EnvironmentObject var accessoryManager: AccessoryManager
 		/// The radio this window works with (feature 021, D-19).
 		@Environment(\.windowRadio) private var windowRadio
-		/// True while the first-launch device-onboarding sheet is up. The event sheet
-		/// must not auto-present over it — two sheets presented from different levels
-		/// of the tree fight, and the event sheet ends up covering onboarding.
+		/// True while the first-launch device-onboarding sheet or the radio setup flow is
+		/// up. The event sheet must not auto-present over them — two sheets presented from
+		/// different levels of the tree fight, and the event sheet ends up on top.
 		let isOnboarding: Bool
 		@Query private var eventFirmwareEditions: [EventFirmwareEntity]
 		@State private var isShowingEventFirmwareInfo: Bool = false
@@ -445,6 +482,9 @@ struct ContentView: View {
 					.trackScreen(NavigationState.Tab.connect.screenName)
 				}
 			}
+			#if targetEnvironment(macCatalyst)
+			.background(TabToolbarReset())
+			#endif
 		} else {
 			// iOS 17 gets the legacy TabView, which differs from iOS 18's `Tab` in two
 			// ways that matter here. Its selection is bound straight to the stored
@@ -521,7 +561,101 @@ struct ContentView: View {
 		case .connect: Connect(router: router).trackScreen(tab.value.screenName)
 		}
 	}
+}
 
+// MARK: - Connect links and radio setup
+
+extension ContentView {
+	// MARK: - Connect links
+
+	/// Asks about a connect link once the first-launch flow, which also asks for Bluetooth, is
+	/// closed. A link that came in during it waits in the router until then.
+	private func presentConnectLinkIfReady() {
+		guard !isShowingDeviceOnboardingFlow, !isShowingConnectLink, let link = router.connectLinkRequest else { return }
+		router.connectLinkRequest = nil
+		connectLink = link
+		isShowingConnectLink = true
+	}
+
+	static func connectLinkMessage(_ link: ConnectLink) -> String {
+		switch link.address {
+		case .bluetooth(let mac):
+			if let pin = link.pin {
+				return String(localized: "Bluetooth radio \(mac)\nPIN \(pin)\n\nThe PIN is copied when you connect. Choose the radio on Connect, then paste the PIN when iOS asks to pair.", comment: "Connect link prompt for a Bluetooth radio with a pairing PIN; the first value is its Bluetooth address")
+			}
+			return String(localized: "Bluetooth radio \(mac)\n\nChoose the radio on Connect.", comment: "Connect link prompt for a Bluetooth radio without a PIN; the value is its Bluetooth address")
+		case .tcp:
+			return String(localized: "Network radio \(link.displayAddress)", comment: "Connect link prompt for a radio reached over the network; the value is host:port")
+		}
+	}
+
+	/// Bluetooth: iOS doesn't let the app pick a radio by its hardware address, so the PIN is copied
+	/// and Connect opens for the person to choose it. TCP: Connect connects to it.
+	private func confirmConnectLink(_ link: ConnectLink) {
+		connectLink = nil
+		router.selectedTab = .connect
+		switch link.address {
+		case .bluetooth:
+			if let pin = link.pin { ConnectLink.copyPIN(pin) }
+		case .tcp:
+			router.pendingTCPConnection = link.displayAddress
+		}
+	}
+
+	// MARK: - Radio setup
+
+	/// Opens the radio setup flow on its own, once per radio, when the connected radio has no
+	/// LoRa region and nothing else is in the way. The radio is marked as offered before the
+	/// flow opens, so one the user closes, or the app loses, never comes back by itself; the
+	/// Set Up Radio rows on Connect and Settings open it any time.
+	private func presentRadioSetupIfNeeded() {
+		// The window's radio (feature 021): each window offers its own radio's setup.
+		guard radioSetupRequest == nil, let nodeNum = accessoryManager.nodeNum(for: windowRadio) else { return }
+		let trigger = RadioSetupTrigger(
+			nodeNum: nodeNum,
+			regionCode: accessoryManager.loRaRegionCode(for: windowRadio),
+			offered: UserDefaults.radioSetupOfferedNodeNumSet,
+			isSubscribed: accessoryManager.linkState(ofRadio: nodeNum).subscribed,
+			isFirstLaunchFlowShowing: isShowingDeviceOnboardingFlow,
+			isLockdownBlocking: isShowingLockdownGate,
+			isFirmwareGateActive: isShowingFirmwareGate,
+			isDatabaseResetting: appState.isDatabaseResetting)
+		guard trigger.shouldPresent else { return }
+		UserDefaults.markRadioSetupOffered(nodeNum: nodeNum)
+		radioSetupRequest = RadioSetupRequest(nodeNum: nodeNum)
+	}
+
+	/// Opens the flow from a row on Connect or Settings. The gates win: a locked-down or
+	/// outdated radio cannot be set up until they clear.
+	private func openRadioSetup(nodeNum: Int64) {
+		guard !isShowingLockdownGate, !isShowingFirmwareGate, !isShowingDeviceOnboardingFlow else { return }
+		radioSetupRequest = RadioSetupRequest(nodeNum: nodeNum)
+	}
+
+	// MARK: - Tab Reselection
+
+	/// A custom binding that intercepts tab selection so that tapping the
+	/// already-active tab pops its navigation stack back to root.
+	///
+	/// **iOS 18+ only.** Its setter writes back into the `Router` its getter reads,
+	/// which the modern `Tab(value:)` API handles but iOS 17's legacy `TabView`
+	/// does not: during first layout iOS 17 re-drives the selection, the write
+	/// republishes, the body invalidates, and SwiftUI re-enters the attribute graph
+	/// until it trips `_assertionFailure` — a launch crash seen only on iOS 17
+	/// (Datadog issue bb11da86, 100% iOS 17, all at ApplicationLaunch). Same family
+	/// as the lockdown-gate binding fixed above. iOS 17 binds `Router.selectedTab`
+	/// directly instead and forgoes tap-to-pop.
+	private var tabSelection: Binding<NavigationState.Tab> {
+		Binding(
+			get: { router.selectedTab },
+			set: { newTab in
+				if newTab == router.selectedTab {
+					router.popToRoot(tab: newTab)
+				}
+				router.selectedTab = newTab
+			}
+		)
+	}
 }
 
 // MARK: - Radio off (D-22)
@@ -556,16 +690,28 @@ private struct RadioOffPlaceholder: View {
 /// traps in the stale bridge, the "silent" half of Datadog 324bff02) and by ContentView's
 /// inner gate (defense in depth).
 struct DatabaseResettingPlaceholder: View {
+	var isUpgradingStore = false
+
 	var body: some View {
 		VStack(spacing: 16) {
 			ProgressView()
 				.controlSize(.large)
-			Text("Switching Radios")
-				.font(.title3)
-			Text("Backing up and restoring the node database…")
-				.font(.callout)
-				.foregroundColor(.gray)
+			if isUpgradingStore {
+				Text("Updating Your Data")
+					.font(.title3)
+				Text("Bringing in messages and nodes from an earlier version…")
+					.font(.callout)
+					.foregroundColor(.gray)
+			} else {
+				Text("Switching Radios")
+					.font(.title3)
+				Text("Backing up and restoring the node database…")
+					.font(.callout)
+					.foregroundColor(.gray)
+			}
 		}
+		.multilineTextAlignment(.center)
+		.padding(.horizontal)
 		.frame(maxWidth: .infinity, maxHeight: .infinity)
 	}
 }
@@ -614,3 +760,29 @@ private struct ServiceRadioChoiceGateIfOneWindow: ViewModifier {
 		}
 	}
 }
+#if targetEnvironment(macCatalyst)
+/// On the Mac the tabs live in the window's toolbar, which the first tab view puts there. A node
+/// switch rebuilds the tab view, and the new one keeps the toolbar it finds instead of installing
+/// its own, so the tabs stop responding (#2776). Removing the toolbar along with the old tab view
+/// lets the new one install a working one. Only on removal: a full-screen cover such as the lockdown
+/// gate also takes the tab view out of the window, and it comes back expecting its toolbar.
+private struct TabToolbarReset: UIViewRepresentable {
+	func makeUIView(context: Context) -> ResetView { ResetView() }
+
+	func updateUIView(_ uiView: ResetView, context: Context) {}
+
+	static func dismantleUIView(_ uiView: ResetView, coordinator: ()) {
+		uiView.scene?.titlebar?.toolbar = nil
+	}
+
+	final class ResetView: UIView {
+		/// The scene whose toolbar the tab view put up, kept while a cover has it out of the window.
+		weak var scene: UIWindowScene?
+
+		override func didMoveToWindow() {
+			super.didMoveToWindow()
+			if let windowScene = window?.windowScene { scene = windowScene }
+		}
+	}
+}
+#endif

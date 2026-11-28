@@ -9,29 +9,19 @@ import Foundation
 import MeshtasticProtobufs
 
 extension ChannelEntity {
-	@MainActor
-	var allPrivateMessages: [MessageEntity] {
-		let context = PersistenceController.shared.context
-		let channelIndex = self.index
-		// NOTE: toUser == nil is intentionally absent from the predicate — comparing an optional
-		// relationship to nil in a #Predicate crashes SwiftData on iOS 26. Filter in Swift instead.
-		var descriptor = FetchDescriptor<MessageEntity>(
-			predicate: ShownRows.messages(#Predicate<MessageEntity> { msg in
-				msg.channel == channelIndex && msg.isEmoji == false
-			}),
-			sortBy: [SortDescriptor(\.messageTimestamp, order: .forward)]
-		)
-		let messages = (try? context.fetch(descriptor)) ?? []
-		return messages.filter { $0.toUser == nil }
-	}
-
 	/// The query for this channel's timeline. Feature 021: with more than one radio, the
 	/// channel's messages are grouped by its key, following the slot's history on its radio
 	/// (T378); with one, it's the slot query it always was. The key is read as saved: this
 	/// object can be the main context's copy from before a preset change saved elsewhere. With
 	/// one radio the query doesn't use the key, so it isn't read (review V24-3).
+	///
+	/// An archived conversation (#2942, a negative key) is on no radio: its messages are the
+	/// ones stored under its key.
 	@MainActor
 	func messageQuery(context: ModelContext) -> ChannelMessageQuery {
+		guard self.index >= 0 else {
+			return ChannelMessageQuery(channelIndex: self.index, channelKey: nil, radioNum: 0, multiRadio: false)
+		}
 		let radioNum = self.myInfoChannel?.myNodeNum ?? 0
 		let multiRadio = ChannelMessageQuery.isMultiRadio(in: context)
 		let saved = !multiRadio || radioNum == 0 ? nil : MultiRadioBackfill.storedChannelKeys(for: radioNum, container: context.container)[self.index]

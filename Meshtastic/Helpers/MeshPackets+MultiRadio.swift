@@ -383,7 +383,11 @@ extension MeshPackets {
 			}
 			observation.snr = nodeInfo.snr
 			observation.channel = Int32(truncatingIfNeeded: nodeInfo.channel)
-			observation.hopsAway = Int32(truncatingIfNeeded: nodeInfo.hopsAway)
+			// Left out when the radio doesn't know how far away the node is; read anyway it
+			// gives 0, which means direct (#2619).
+			if nodeInfo.hasHopsAway {
+				observation.hopsAway = Int32(truncatingIfNeeded: nodeInfo.hopsAway)
+			}
 			observation.viaMqtt = nodeInfo.viaMqtt
 			observation.favorite = nodeInfo.isFavorite
 			observation.ignored = nodeInfo.isIgnored

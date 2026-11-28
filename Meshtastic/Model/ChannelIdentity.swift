@@ -9,7 +9,9 @@ import CryptoKit
 import Foundation
 import MeshtasticProtobufs
 
-/// Which channel a radio's channel slot really is, independent of the slot's index.
+/// Feature 021: the key that says which channel a radio's channel slot really is, independent of
+/// the slot's index, for grouping a channel's messages across radios. `ChannelIdentity` itself
+/// (name and key, `ChannelConversations.swift`) is what a single radio's conversations follow.
 ///
 /// Two radios have "the same channel" when they would hear each other's traffic on it: the same
 /// mesh (region, modulation and frequency, D-18), and the same name and encryption key, both as the
@@ -24,12 +26,9 @@ import MeshtasticProtobufs
 /// - an empty PSK on a secondary channel means the primary channel's key; on the primary it means
 ///   no encryption;
 /// - other short keys are zero-padded to 16 bytes, and keys between 17 and 31 bytes to 32.
-enum ChannelIdentity {
-	/// The firmware's `defaultpsk`, shared by every radio on a default channel.
-	static let defaultKey: [UInt8] = [
-		0xD4, 0xF1, 0xBB, 0x3A, 0x20, 0x29, 0x07, 0x59,
-		0xF0, 0xBC, 0xFF, 0xAB, 0xCF, 0x4E, 0x69, 0x01
-	]
+extension ChannelIdentity {
+	/// The firmware's `defaultpsk`, shared by every radio on a default channel (`defaultPSK`).
+	static let defaultKey: [UInt8] = Array(defaultPSK)
 
 	/// Prefix that versions the key format, so a future change can be told apart in stored data.
 	/// `c2` keys are `c2:<mesh>:<key digest>:<name>`; `c1` keys had no mesh (T379).

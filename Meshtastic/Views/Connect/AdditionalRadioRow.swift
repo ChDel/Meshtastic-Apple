@@ -45,9 +45,8 @@ struct AdditionalRadioRow: View {
 	/// than in `body`, for the same reason as the first radio's battery on the Connect tab.
 	private func refreshStatus() {
 		guard let radioNum = device.num else { return }
-		let deviceMetrics: Int32 = 0
 		var latest = FetchDescriptor<TelemetryEntity>(
-			predicate: #Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == radioNum && $0.metricsType == deviceMetrics },
+			predicate: TelemetryEntity.predicate(forNode: radioNum, metricsType: 0),
 			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
 		)
 		latest.fetchLimit = 1

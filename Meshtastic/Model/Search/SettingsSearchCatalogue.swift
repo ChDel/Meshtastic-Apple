@@ -305,6 +305,13 @@ enum SettingsSearchCatalogue {
 			screenTitle: String(localized: "Local Mesh Discovery", comment: "Settings screen"),
 			sectionTitle: String(localized: "Discovery Map", comment: "Settings section"),
 			listSection: .general,
+			label: String(localized: "New Scan", comment: "Settings control"),
+			requiresConnection: false),
+		.init(
+			destination: .localMeshDiscovery,
+			screenTitle: String(localized: "Local Mesh Discovery", comment: "Settings screen"),
+			sectionTitle: String(localized: "Discovery Map", comment: "Settings section"),
+			listSection: .general,
 			label: String(localized: "Dwell Duration", comment: "Settings control"),
 			requiresConnection: false),
 		.init(
@@ -421,6 +428,12 @@ enum SettingsSearchCatalogue {
 			listSection: .configure,
 			label: String(localized: "Mesh to CoT Converter", comment: "Settings control"),
 			subtitle: String(localized: "Bridge Meshtastic positions, nodes, waypoints, and messages to TAK/CoT format", comment: "Settings control"),
+			requiresConnection: true),
+		.init(
+			destination: .tak,
+			screenTitle: String(localized: "TAK Server", comment: "Settings screen"),
+			listSection: .configure,
+			label: String(localized: "Regenerate Certificates", comment: "Settings control"),
 			requiresConnection: true),
 		.init(
 			destination: .tak,

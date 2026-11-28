@@ -30,6 +30,19 @@ struct OfflineMapsList: View {
 				.disabled(manager.isBusy)
 			}
 
+			Section {
+				Button {
+					showingImporter = true
+				} label: {
+					Label("Import MBTiles or PMTiles File", systemImage: "square.and.arrow.down")
+				}
+				.disabled(manager.isBusy)
+			} header: {
+				Text("Import")
+			} footer: {
+				Text("Add a map file you already have. It's copied into the app and added to this list.")
+			}
+
 			if manager.regions.isEmpty {
 				Section("Downloaded Maps") {
 					Text("No offline maps yet. Download an area to use the map without a connection.")
@@ -45,7 +58,7 @@ struct OfflineMapsList: View {
 							OfflineMapRow(region: region)
 						}
 						.swipeActions(edge: .leading, allowsFullSwipe: false) {
-							if region.terrain == nil {
+							if region.terrain == nil, !region.isAppManaged {
 								Button {
 									manager.downloadTerrain(for: region)
 								} label: {
@@ -77,6 +90,7 @@ struct OfflineMapsList: View {
 				} label: {
 					Label("Import offline map", systemImage: "square.and.arrow.down")
 				}
+				.hostedWindowOnly()
 			}
 		}
 		.onAppear {
@@ -100,7 +114,7 @@ struct OfflineMapsList: View {
 				importError = error.localizedDescription
 			}
 		}
-		.alert("Couldn’t Import Offline Map", isPresented: Binding(
+		.hostedAlert("Couldn’t Import Offline Map", isPresented: Binding(
 			get: { importError != nil },
 			set: { if !$0 { importError = nil } }
 		)) {
@@ -131,6 +145,11 @@ struct OfflineMapRow: View {
 						.foregroundStyle(.secondary)
 				} else if let terrainSize = region.formattedTerrainSize {
 					Text("Terrain: \(terrainSize)")
+						.font(.caption)
+						.foregroundStyle(.secondary)
+				}
+				if region.isAppManaged {
+					Text("The Spatial Map's offline map of the mesh: streets and terrain. It grows with the mesh while the app is open. Delete it any time; the Spatial Map downloads it again the next time it opens (turn off Download Terrain Automatically there to stop that).", comment: "Offline map row caption for the offline map (streets and terrain) the visionOS spatial map manages")
 						.font(.caption)
 						.foregroundStyle(.secondary)
 				}

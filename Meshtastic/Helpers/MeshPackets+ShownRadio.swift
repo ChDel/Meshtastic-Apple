@@ -170,9 +170,10 @@ extension MeshPackets {
 				descriptor.fetchLimit = 1
 				try tag(descriptor, radio: radioNum, \.receivedBy) { $0.packetId == packetId && $0.nodePosition?.num == fromNum }
 			case .telemetryApp:
-				var descriptor = FetchDescriptor<TelemetryEntity>(predicate: #Predicate { $0.nodeTelemetry?.num == fromNum && $0.packetId == packetId })
+				// The reading was just stored, so it's tied to its node by number.
+				var descriptor = FetchDescriptor<TelemetryEntity>(predicate: #Predicate { $0.nodeNum == fromNum && $0.packetId == packetId })
 				descriptor.fetchLimit = 1
-				try tag(descriptor, radio: radioNum, \.receivedBy) { $0.packetId == packetId && $0.nodeTelemetry?.num == fromNum }
+				try tag(descriptor, radio: radioNum, \.receivedBy) { $0.packetId == packetId && $0.nodeNum == fromNum }
 			case .paxcounterApp:
 				var descriptor = FetchDescriptor<PaxCounterEntity>(predicate: #Predicate { $0.paxNode?.num == fromNum && $0.packetId == packetId })
 				descriptor.fetchLimit = 1

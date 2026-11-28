@@ -103,6 +103,8 @@ struct UnheardNodesBanner: View {
 	/// Of `unheardNodes`, the ones the radio reported unheard. Only these decide whether to offer:
 	/// most apps keep more nodes than the radio, so counting the rest would offer all the time.
 	@State private var reportedUnheardCount = 0
+	/// Mirrors the stored Keep, which the view can't observe, so tapping Keep hides the banner at once.
+	@State private var isDismissed = false
 	@State private var isConfirming = false
 	@State private var isRemoving = false
 	@State private var removalResult: String?
@@ -124,7 +126,7 @@ struct UnheardNodesBanner: View {
 				content(connectedNodeNum: connectedNodeNum)
 			}
 		}
-		.alert(
+		.hostedAlert(
 			Text("Unheard Nodes", comment: "Title of the result shown after removing nodes not heard on the current LoRa settings"),
 			isPresented: Binding(get: { removalResult != nil }, set: { if !$0 { removalResult = nil } })
 		) {
@@ -149,11 +151,12 @@ struct UnheardNodesBanner: View {
 		accessoryManager.reportsHeardOnCurrentLora(forRadio: connectedNodeNum)
 			&& !accessoryManager.radiosAwaitingNodeDatabaseAfterLoRaChange.contains(connectedNodeNum)
 			&& UnheardOnCurrentLoraOffer.isMostOfList(unheard: reportedUnheardCount, reported: radioNodeCount)
-			&& UnheardOnCurrentLoraOffer.shouldOffer(count: unheardNodes.count, forNode: connectedNodeNum)
+			&& !isDismissed
 	}
 
 	private func dismiss(connectedNodeNum: Int64) {
-		UnheardOnCurrentLoraOffer.dismiss(count: unheardNodes.count, forNode: connectedNodeNum)
+		UnheardOnCurrentLoraOffer.dismiss(forNode: connectedNodeNum)
+		isDismissed = true
 	}
 
 	private func content(connectedNodeNum: Int64) -> some View {
@@ -184,28 +187,39 @@ struct UnheardNodesBanner: View {
 				} else {
 					HStack(spacing: 12) {
 						Button(role: .destructive) {
-							// Count again so the confirmation matches what will be removed; the shown
-							// count can be older than the radio's latest answers.
-							refresh()
-							if !unheardNodes.isEmpty, shouldOffer(connectedNodeNum: connectedNodeNum) {
-								isConfirming = true
-							}
+							// No fresh count here: reading every node before the dialog made the tap
+							// lag, and the removal re-checks each node anyway.
+							isConfirming = true
 						} label: {
-							Text("Remove Them")
-								.frame(minWidth: 48, minHeight: 48)
+							Text("Delete")
+								#if os(visionOS)
+								.foregroundStyle(.white)
+								#endif
 						}
 						.buttonStyle(.borderedProminent)
-						.tint(.accentFill)
+						#if os(visionOS)
+						// visionOS draws the destructive role as red text on a pale fill, which washes
+						// out on the cinema's screen, so both buttons get a solid fill there.
+						.tint(.red)
+						#endif
 
 						Button {
 							dismiss(connectedNodeNum: connectedNodeNum)
-							refresh()
 						} label: {
 							Text("Keep")
-								.frame(minWidth: 48, minHeight: 48)
+								#if os(visionOS)
+								.foregroundStyle(.white)
+								#endif
 						}
+						#if os(visionOS)
+						.buttonStyle(.borderedProminent)
+						.tint(.accentFill)
+						#else
 						.buttonStyle(.bordered)
+						#endif
 					}
+					.buttonBorderShape(.capsule)
+					.controlSize(.regular)
 				}
 			}
 			Spacer(minLength: 0)
@@ -214,7 +228,7 @@ struct UnheardNodesBanner: View {
 		.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 		.padding(.horizontal)
 		.padding(.bottom, 4)
-		.confirmationDialog(
+		.hostedConfirmation(
 			Text(UnheardNodesStrings.removeConfirmation(count: unheardNodes.count)),
 			isPresented: $isConfirming,
 			titleVisibility: .visible
@@ -222,7 +236,7 @@ struct UnheardNodesBanner: View {
 			Button(role: .destructive) {
 				Task { await removeUnheardNodes(connectedNodeNum: connectedNodeNum) }
 			} label: {
-				Text("Remove", comment: "Confirms removing nodes not heard on the current LoRa settings")
+				Text("Delete")
 			}
 			Button(role: .cancel) { } label: {
 				Text("Cancel")
@@ -267,11 +281,14 @@ struct UnheardNodesBanner: View {
 		radioNodeCount = candidates.filter { answers[$0.num].map { !$0.viaMqtt && $0.heard != nil } ?? false }.count
 		reportedUnheardCount = candidates.filter { answers[$0.num]?.isUnheard ?? false }.count
 		unheardNodes = candidates.filter { isRemovable($0, radioNum: connectedNodeNum, answer: answers[$0.num]) }
-		// Only once this session's node database is saved: before that, nodes the radio no longer
-		// has aren't counted yet, and a low early count would bring the offer back after every launch.
-		if accessoryManager.nodeDatabaseSavedAt[connectedNodeNum] != nil {
-			UnheardOnCurrentLoraOffer.lowerDismissal(toCount: unheardNodes.count, forNode: connectedNodeNum)
+		UnheardOnCurrentLoraOffer.migrateCountDismissal(currentCount: unheardNodes.count, forNode: connectedNodeNum)
+		// Only once this session's node database is saved: before that the answers are last
+		// session's, and clearing on them would bring the offer back after every launch.
+		if accessoryManager.nodeDatabaseSavedAt[connectedNodeNum] != nil,
+		   !UnheardOnCurrentLoraOffer.isMostOfList(unheard: reportedUnheardCount, reported: radioNodeCount) {
+			UnheardOnCurrentLoraOffer.clearDismissal(forNode: connectedNodeNum)
 		}
+		isDismissed = UnheardOnCurrentLoraOffer.isDismissed(forNode: connectedNodeNum)
 	}
 
 	private func removeUnheardNodes(connectedNodeNum: Int64) async {
@@ -317,6 +334,10 @@ struct UnheardNodesBanner: View {
 				failed += 1
 				Logger.data.error("Could not remove unheard node \(nodeNum.toHex(), privacy: .public): \(error.localizedDescription, privacy: .public)")
 			}
+		}
+		if removed > 0 {
+			// A Node Tracker widget may be set to one of them.
+			WidgetDataBroker.shared.refresh(.config)
 		}
 		Logger.data.info("Removed \(removed, privacy: .public) nodes not heard on the current LoRa settings, \(failed, privacy: .public) failed, \(recovered, privacy: .public) heard again before removal")
 

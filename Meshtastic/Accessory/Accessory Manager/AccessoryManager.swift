@@ -28,11 +28,17 @@ enum AccessoryError: Error, LocalizedError {
 	/// reflash, or its Bluetooth settings being cleared. Nothing the app does fixes it; the
 	/// stale pairing has to be removed in Settings first.
 	case bondLost
+	/// The radio asked for a Bluetooth PIN on a platform that can't enter one. visionOS allows
+	/// the pairing and then drops the link where iOS would show the PIN sheet, so a radio set to
+	/// a Random or Fixed PIN can't pair until its mode is changed from another device.
+	case pinEntryUnsupported
 	
 	/// Said the same way whichever code the failure arrives under. iOS reports a stale
 	/// pairing as CBError 14, as CBError.encryptionTimedOut, or as a CBATTError about
 	/// authentication or encryption, and the advice is the same for all of them.
 	static let bondLostAdvice = "The radio has deleted its stored pairing information, but your device has not. To resolve this, you must forget the radio under Settings > Bluetooth to clear the old, now invalid, pairing information.".localized
+
+	static let pinEntryUnsupportedAdvice = "Pairing stopped. Apple Vision Pro can't enter a Bluetooth PIN, so a radio set to a Random or Fixed PIN can't pair with it. Set the radio's Bluetooth pairing mode to No PIN (Just Works) from another device, then connect again.".localized
 
 	var errorDescription: String? {
 		switch self {
@@ -69,13 +75,15 @@ enum AccessoryError: Error, LocalizedError {
 			}
 		case .bondLost:
 			return Self.bondLostAdvice
+		case .pinEntryUnsupported:
+			return Self.pinEntryUnsupportedAdvice
 		case .coreBluetoothATTError(let attError):
 			// Map specific CBATTError values to a more user-friendly message
 			switch attError.code {
 			case .insufficientAuthentication: // 5
-				return "Bluetooth \(attError.localizedDescription) Please try connecting again and check the BLE PIN carefully.".localized
+				return String(localized: "Bluetooth \(attError.localizedDescription) Please try connecting again and check the BLE PIN carefully.")
 			case .insufficientEncryption: // 15
-				return "Bluetooth \(attError.localizedDescription) Please try connecting again and check the BLE PIN carefully.".localized
+				return String(localized: "Bluetooth \(attError.localizedDescription) Please try connecting again and check the BLE PIN carefully.")
 			default:
 				// Fallback for other CBError codes
 				return "A Bluetooth Attribute Protocol error occurred: \(attError.localizedDescription)"
@@ -228,6 +236,8 @@ class AccessoryManager: ObservableObject {
 	@Published var activeDeviceNum: Int64?
 	@Published var allowDisconnect = false
 	@Published var lastConnectionError: Error?
+	/// Why the last radio switch stopped before clearing the store, for the Connect screen's alert.
+	@Published var radioSwitchFailure: String?
 	/// True while the connected radio's firmware is below `minimumVersion`. ContentView
 	/// presents the firmware update gate over the whole app while this is set.
 	@Published var firmwareUpdateRequired = false
@@ -279,6 +289,11 @@ class AccessoryManager: ObservableObject {
 			activeConnection?.loRaRegionPresets = newValue
 		}
 	}
+	/// The first radio's LoRa region as last reported or saved, by raw `RegionCode` value (kept on
+	/// its `RadioSession`, feature 021). Nil until the radio sends its LoRa config, and after it
+	/// disconnects. The radio setup trigger reads it; a window reads its own radio's
+	/// (`loRaRegionCode(for:)`).
+	var connectedLoRaRegionCode: Int? { activeConnection?.loRaRegionCode }
 
 	/// The live connection, if any. A `RadioSession` rather than a bare (device, connection) pair
 	/// so every event and handler can carry which connection it belongs to (feature 021).
@@ -448,6 +463,11 @@ class AccessoryManager: ObservableObject {
 	/// `recordInboundPacket()` per inbound mesh packet in `processFromRadio`; the monitor self-starts
 	/// its decay timer on the first packet and is cleared via `reset()` on disconnect.
 	let meshTrafficMonitor = MeshTrafficMonitor.shared
+	/// The connected radio's screen, while the app is mirroring it.
+	let displayMirror = DisplayMirrorSession()
+
+	/// Every live packet the radio hears, for views that animate traffic. See `MeshPacketEvent`.
+	let packetEvents = PassthroughSubject<MeshPacketEvent, Never>()
 
 	/// Mirrors `meshTrafficMonitor.isHighTraffic` onto this ObservableObject so views already
 	/// observing AccessoryManager (e.g. the map) react to it without having to observe the nested
@@ -908,6 +928,10 @@ class AccessoryManager: ObservableObject {
 			await MeshPackets.shared.discardChannelRefreshStage(for: closingNodeNum)
 		}
 
+		// The radio forgets the stream on disconnect; drop the last screen so it isn't shown as live.
+		// The mirror is the first radio's screen.
+		displayMirror.reset()
+
 		// Stop sampling and clear the traffic gate so a stale "high traffic" flag can't linger and
 		// keep the map flyover paused after the mesh goes quiet on disconnect.
 		meshTrafficMonitor.reset()
@@ -1061,6 +1085,10 @@ class AccessoryManager: ObservableObject {
 			self.isConnecting = false
 		}
 		self.state = newState
+		// Widgets must never show a dead link as live; every state change
+		// refreshes the shared snapshot (debounced in the broker).
+		WidgetDataBroker.shared.refresh(.connection)
+		MeshLiveActivityManager.shared.connectionStateChanged(newState)
 	}
 
 	func send(_ data: ToRadio, debugDescription: String? = nil) async throws {
@@ -1070,6 +1098,8 @@ class AccessoryManager: ObservableObject {
 			  await active.connection.isConnected else {
 			throw AccessoryError.connectionFailed("Not connected to any device")
 		}
+		// Before the send, so a fast reply from the connected radio finds its request.
+		AdminRequestTracker.recordIfAdminRequest(data.packet)
 		try await active.connection.send(data)
 		if let debugDescription {
 			Logger.transport.info("📻 \(debugDescription, privacy: .public)")
@@ -1157,11 +1187,17 @@ class AccessoryManager: ObservableObject {
 
 				lastConnectionError = error
 				
-				if let connectionStepper = self.connectionStepper {
-					// If we're in the midst of a connection process, tell the stepper that something happened
-					// This cancels retry connection attempts if we've been asked not to reconnect
-					await connectionStepper.cancelCurrentlyExecutingStep(withError: error, cancelFullProcess: !shouldAutomaticallyConnectToPreferredPeripheralAfterError)
+				// If we're in the midst of a connection process, tell the stepper that something happened
+				// This cancels retry connection attempts if we've been asked not to reconnect.
+				// A stepper that has already finished its steps won't act on the error, so fall
+				// through and close the connection here instead.
+				if let connectionStepper = self.connectionStepper,
+				   await connectionStepper.cancelCurrentlyExecutingStep(withError: error, cancelFullProcess: !shouldAutomaticallyConnectToPreferredPeripheralAfterError) {
+					// The stepper fails the current attempt and retries or gives up.
 				} else {
+					if self.connectionStepper != nil {
+						Logger.transport.error("🚨 [Accessory] Connect process had already finished its steps; closing the connection here")
+					}
 					// Normal processing.  Expose the error and disconnect
 					try? await self.closeConnection()
 					
@@ -1263,9 +1299,14 @@ class AccessoryManager: ObservableObject {
 			let handledByAnotherRadio = reception == .heardByAnotherRadio && packet.to == Constants.maximumNodeNum
 			// Feed the traffic-rate estimator one tick per inbound mesh packet — this is the busy path
 			// whose re-renders make the map flyover stutter, so it's exactly what we want to measure.
-			// A copy another radio already delivered causes no re-render, so it isn't counted (T166).
+			// A copy another radio already delivered causes no re-render, so it isn't counted (T166),
+			// and it isn't a second live packet event.
 			if !handledByAnotherRadio {
 				meshTrafficMonitor.recordInboundPacket()
+				// Not during a node database download: nothing in it is live traffic.
+				if !session.nodeDatabaseDumpInProgress, let event = MeshPacketEvent(packet: packet) {
+					packetEvents.send(event)
+				}
 			}
 			if handledByAnotherRadio {
 				Logger.mesh.debug("🕸️ Packet \(packet.id.toHex(), privacy: .public) from \(packet.from.toHex(), privacy: .public) already handled through another radio")
@@ -1357,6 +1398,8 @@ class AccessoryManager: ObservableObject {
 						Logger.mesh.error("🕸️ No active connection. Unable to determine connectedNodeNum for routingPacket.")
 						return
 					}
+					RemoteShellSession.deliverRouting(packet)
+					TelemetryRequestTracker.shared.deliverRouting(packet)
 					await MeshPackets.shared.routingPacket(packet: packet, connectedNodeNum: deviceNum)
 				case .adminApp:
 					await MeshPackets.shared.adminAppPacket(packet: packet, connectedNodeNum: session.nodeNum)
@@ -1397,6 +1440,7 @@ class AccessoryManager: ObservableObject {
 						Logger.mesh.error("🕸️ No active connection. Unable to determine connectedNodeNum for telemetryApp.")
 						return
 					}
+					TelemetryRequestTracker.shared.deliverReply(packet)
 					await MeshPackets.shared.telemetryPacket(packet: packet, connectedNode: deviceNum)
 				case .textMessageCompressedApp:
 					Logger.mesh.info("[Text Message Compressed] packet received from \(packet.from.toHex(), privacy: .public)")
@@ -1418,11 +1462,11 @@ class AccessoryManager: ObservableObject {
 					handleTraceRouteApp(packet, session: session)
 				case .neighborinfoApp:
 					if let neighborInfo = try? NeighborInfo(serializedBytes: decodedInfo.packet.decoded.payload) {
+						Logger.mesh.info("[Neighbor Info] packet received from \(packet.from.toHex(), privacy: .public) — \(neighborInfo.neighbors.count, privacy: .public) neighbors")
 						if let engine = discoveryScanEngine, engine.isScanning, engine.receivesPackets(from: session.nodeNum) {
 							engine.handleNeighborInfo(neighborInfo, packet: decodedInfo.packet)
-						} else {
-							Logger.mesh.info("[Neighbor Info] packet received from \(packet.from.toHex(), privacy: .public) — \(neighborInfo.neighbors.count, privacy: .public) neighbors")
 						}
+						await MeshPackets.shared.neighborInfoPacket(neighborInfo, packet: decodedInfo.packet)
 					}
 				case .paxcounterApp:
 					await MeshPackets.shared.paxCounterPacket(packet: decodedInfo.packet, radioNum: session.nodeNum)
@@ -1465,7 +1509,7 @@ class AccessoryManager: ObservableObject {
 				case .loraOtaApp:
 					Logger.mesh.info("[LoRa OTA] packet received from \(packet.from.toHex(), privacy: .public)")
 				case .remoteShellApp:
-					Logger.mesh.info("[Remote Shell] packet received from \(packet.from.toHex(), privacy: .public)")
+					RemoteShellSession.deliver(packet)
 				case .pagingApp:
 					Logger.mesh.info("[Paging] packet received from \(packet.from.toHex(), privacy: .public)")
 				case .unknownApp:
@@ -1557,9 +1601,15 @@ class AccessoryManager: ObservableObject {
 				await MeshPackets.shared.endConfigDownload(refresh.owner.sessionID)
 				if let completedNodeNum = refresh.nodeNum {
 					await MeshPackets.shared.commitChannelRefreshStage(for: completedNodeNum, owner: refresh.owner)
+					// The first point where both the whole channel set and the LoRa config are in.
+					await reconcileChannelConversations(radioNum: completedNodeNum)
 					// The Messages snapshot is the CarPlay & Siri radio's (T106, T321).
 					if session === self.session(for: .carPlay) {
 						MeshShareSnapshotBuilder.refresh(nodeNum: completedNodeNum, context: context)
+					}
+					// The widgets describe the first radio.
+					if session === activeConnection {
+						WidgetDataBroker.shared.refresh(.config)
 					}
 				}
 				await finishAutomaticConfigRefresh(owner: refresh.owner, session: session, error: nil)
@@ -1609,6 +1659,7 @@ class AccessoryManager: ObservableObject {
 								nodeNum: completedNodeNum,
 								context: context
 							)
+							WidgetDataBroker.shared.refresh(.config)
 						}
 
 						// Push updated node data to the companion Watch app
@@ -1634,6 +1685,17 @@ class AccessoryManager: ObservableObject {
 					applyModuleSettings(session)
 					await startMqtt(session)
 				}
+			}
+
+		// The mirror is the first radio's screen: its commands go to the first radio.
+		case .displayFrame(let chunk):
+			if session === activeConnection {
+				displayMirror.handle(chunk)
+			}
+
+		case .displayPalette(let chunk):
+			if session === activeConnection {
+				displayMirror.handle(chunk)
 			}
 
 		case .lockdownStatus(let status):
@@ -1970,6 +2032,8 @@ extension AccessoryManager {
 		entity.hasOfferChannel = hasCustomChannel
 		entity.offerChannelName = channelName
 		entity.offerChannelPSK = hasCustomChannel ? beacon.offerChannel.psk : Data()
+		// Same as the scan path: zero means the beacon didn't pin a slot.
+		entity.offerFrequencySlot = beacon.hasOfferFrequencySlot ? Int(beacon.offerFrequencySlot) : 0
 		entity.snr = packet.rxSnr
 		entity.rssi = Int(packet.rxRssi)
 		entity.timestamp = Date()

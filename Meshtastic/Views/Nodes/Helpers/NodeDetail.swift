@@ -57,6 +57,7 @@ struct NodeDetail: View {
 	@EnvironmentObject var router: Router
 	@State private var showingShutdownConfirm: Bool = false
 	@State private var showingRebootConfirm: Bool = false
+	@State private var showingRemoteShell = false
 	@State private var dateFormatRelative: Bool = true
 	@Bindable	var node: NodeInfoEntity
 	private let nodeNum: Int64
@@ -68,8 +69,13 @@ struct NodeDetail: View {
 	@State private var latestAirQualityMetrics: TelemetryEntity?
 	@State private var airQualityNowCastAQI: Int?
 	@State private var latestPowerMetrics: TelemetryEntity?
+	@State private var latestHostMetrics: TelemetryEntity?
 	@State private var logAvailability = NodeDetailLogAvailability()
 	@State private var showingShareContactQR = false
+	@State private var deviceModelFullScreen: DeviceModelFullScreenRequest?
+	@State private var deviceModelInSpace: DeviceModelFullScreenRequest?
+	/// Pushed by a tap on the node's Telemetry widget.
+	@State private var showingEnvironmentLog = false
 
 	init(node: NodeInfoEntity, nodeNum: Int64, showMapLink: Bool = true) {
 		self.node = node
@@ -151,10 +157,10 @@ struct NodeDetail: View {
 					.frame(height: 0) // Ensure it has no height
 					.id("topOfList")
 					nodeDetailList
-						.sheet(isPresented: $showingCompassSheet) {
-							CompassView(waypointLocation: latestPosition?.nodeCoordinate ?? nil, waypointLongName: currentUser?.displayLongName, waypointShortName: currentUser?.shortName, color: Color(UIColor(hex: UInt32(nodeNum))))
+						.hostedSheet(isPresented: $showingCompassSheet) {
+							CompassView(waypointLocation: latestPosition?.nodeCoordinate ?? nil, waypointLongName: currentUser?.displayLongName, waypointShortName: currentUser?.shortName, color: Color(UIColor(hex: UInt32(nodeNum))), showsCloseButton: true)
 						}
-						.sheet(isPresented: $showingShareContactQR) {
+						.hostedSheet(isPresented: $showingShareContactQR) {
 							ShareContactQRDialog(
 								manuallyVerified: nodeNum == accessoryManager.nodeNum(for: windowRadio),
 								node: shareContactNode
@@ -190,6 +196,14 @@ struct NodeDetail: View {
 						.contentMargins(.top, 0, for: .scrollContent)
 					.navigationTitle(String((currentUser?.displayLongName ?? "Unknown".localized).addingVariationSelectors))
 					.navigationBarTitleDisplayMode(.inline)
+					.navigationDestination(isPresented: $showingEnvironmentLog) {
+						EnvironmentMetricsLog(node: node)
+					}
+					.onChange(of: router.environmentLogNodeNum, initial: true) { _, num in
+						guard num == nodeNum else { return }
+						router.environmentLogNodeNum = nil
+						showingEnvironmentLog = true
+					}
 					.id(displayNameRefresh)
 			}
 		} else {
@@ -203,18 +217,58 @@ struct NodeDetail: View {
 	@ViewBuilder
 	private var nodeDetailList: some View {
 		List {
-			NodeInfoItem(nodeNum: nodeNum)
+			NodeInfoItem(nodeNum: nodeNum, liveScreen: liveScreen)
 				.id(nodeNum)
 			nodeSection
 			NodeHeardBySection(nodeNum: nodeNum, lastHeard: node.lastHeard)
 			environmentSection
 			airQualitySection
 			powerSection
+			hostSection
 			logsSection
 			actionsSection
 			administrationSection
 		}
 		.listStyle(.insetGrouped)
+		// The 3D model opens full screen from here rather than from its row: a sheet on a list row is
+		// rebuilt whenever the list rebuilds the row, which it does every few seconds.
+		.environment(\.presentDeviceModelFullScreen) { request in
+			if request.inSpace {
+				deviceModelInSpace = request
+			} else {
+				deviceModelFullScreen = request
+			}
+		}
+		// A sheet in a window; on the cinema's screen, where sheets never show, a pushed page.
+		.hostedSheet(item: $deviceModelFullScreen) { request in
+			if #available(iOS 18.0, macCatalyst 18.0, *) {
+				DeviceModelFullScreen(request: request, liveScreen: liveScreen)
+			}
+		}
+		// Here rather than on the Remote Shell row, so a reconnect that hides the row doesn't
+		// close the shell.
+		.hostedFullScreenCover(isPresented: $showingRemoteShell) {
+			RemoteShellView(
+				nodeNum: nodeNum,
+				nodeName: currentUser?.displayLongName ?? nodeNum.toHex(),
+				// The window's radio, as its other requests use (feature 021).
+				viaRadio: accessoryManager.sendingRadio(for: windowRadio),
+				accessoryManager: accessoryManager
+			)
+		}
+		#if os(iOS) && !targetEnvironment(macCatalyst)
+		.fullScreenCover(item: $deviceModelInSpace) { request in
+			if #available(iOS 18.0, *) {
+				DeviceModelARView(request: request, liveScreen: liveScreen)
+			}
+		}
+		#endif
+	}
+
+	/// Show the radio's live screen on its 3D model. Screen mirroring only works over the local
+	/// connection, so only for the connected radio, while connected, when it reports a display.
+	private var liveScreen: Bool {
+		nodeNum == accessoryManager.activeDeviceNum && accessoryManager.isConnected && node.metadata?.hasDisplay == true
 	}
 
 	// MARK: - Node Section
@@ -290,6 +344,24 @@ struct NodeDetail: View {
 				}
 			}
 			.accessibilityElement(children: .combine)
+			// When a local display name hides the node's real broadcast long name, show the real
+			// one too so it can still be seen without clearing the display name (#2604).
+			if let longName = currentUser?.longNameHiddenByDisplayName {
+				HStack {
+					Label {
+						Text("Long Name")
+					} icon: {
+						Image(systemName: "person.wave.2")
+							.symbolRenderingMode(.hierarchical)
+					}
+					Spacer()
+					Text(longName.addingVariationSelectors)
+						.foregroundStyle(.secondary)
+						.lineLimit(1)
+						.textSelection(.enabled)
+				}
+				.accessibilityElement(children: .combine)
+			}
 			HStack {
 				Label {
 					Text("Node Number")
@@ -552,13 +624,14 @@ struct NodeDetail: View {
 
 	@ViewBuilder
 	private var environmentSection: some View {
-		if latestPosition != nil && UserDefaults.environmentEnableWeatherKit
-			|| hasDataForLatestEnvironmentMetrics(attributes: ["iaq", "temperature", "relativeHumidity", "barometricPressure", "windSpeed", "radiation", "weight", "Distance", "soilTemperature", "soilMoisture"]) {
+		// The node's own sensor readings come first; WeatherKit fills in only for a node with a
+		// position and no readings, and only when the WeatherKit setting is on.
+		let metrics = latestEnvironmentMetrics.flatMap { hasEnvironmentReadings($0) ? $0 : nil }
+		let weatherLocation = UserDefaults.environmentEnableWeatherKit ? latestPosition?.nodeLocation : nil
+		if metrics != nil || weatherLocation != nil {
 			Section("Environment") {
 				VStack(spacing: 0) {
-					if latestEnvironmentMetrics == nil {
-						LocalWeatherConditions(location: latestPosition?.nodeLocation)
-					} else if let metrics = latestEnvironmentMetrics {
+					if let metrics {
 						VStack {
 							if metrics.iaq ?? -1 > 0 {
 								IndoorAirQuality(iaq: Int(metrics.iaq ?? 0), displayMode: .gradient)
@@ -568,17 +641,18 @@ struct NodeDetail: View {
 								if let temperature = metrics.temperature?.shortFormattedTemperature() {
 									WeatherConditionsCompactWidget(temperature: String(temperature), symbolName: "cloud.sun", description: "TEMP")
 								}
-								if let humidity = metrics.relativeHumidity {
+								// Int(exactly:) skips a NaN or out-of-range value from the radio instead of trapping.
+								if let humidity = metrics.relativeHumidity, let humidityPercent = Int(exactly: humidity.rounded()) {
 									if let temperature = metrics.temperature {
 										let dewPoint = calculateDewPoint(temp: temperature, relativeHumidity: humidity)
 											.formatted(.number.precision(.fractionLength(0))) + "°"
-										HumidityCompactWidget(humidity: Int(humidity), dewPoint: dewPoint)
+										HumidityCompactWidget(humidity: humidityPercent, dewPoint: dewPoint)
 									} else {
-										HumidityCompactWidget(humidity: Int(humidity), dewPoint: nil)
+										HumidityCompactWidget(humidity: humidityPercent, dewPoint: nil)
 									}
 								}
 								if let pressure = metrics.barometricPressure {
-									PressureCompactWidget(pressure: pressure.formatted(.number.precision(.fractionLength(2))), unit: "hPA", low: pressure <= 1009.144)
+									PressureCompactWidget(pressure: pressure.formatted(.number.grouping(.never).precision(.fractionLength(0))), unit: "hPa", low: pressure <= 1009.144)
 								}
 								if let windSpeed = metrics.windSpeed {
 									let windSpeedMeasurement = Measurement(value: Double(windSpeed), unit: UnitSpeed.metersPerSecond)
@@ -610,20 +684,13 @@ struct NodeDetail: View {
 								if let radiation = metrics.radiation {
 									RadiationCompactWidget(radiation: radiation.formatted(.number.precision(.fractionLength(1))), unit: "µR/hr")
 								}
+								// The same units as the charts and tables, so the UK sees kg and mm here too.
 								if let weight = metrics.weight {
-									let weightMeasurement = Measurement(value: Double(weight), unit: UnitMass.kilograms)
-									let usesMetric = Locale.current.measurementSystem == .metric
-									let weightUnit = usesMetric ? UnitMass.kilograms : UnitMass.pounds
-									let weightLabel = usesMetric ? "kg" : "lbs"
-									WeightCompactWidget(weight: weightMeasurement.converted(to: weightUnit).value.formatted(.number.precision(.fractionLength(1))), unit: weightLabel)
+									WeightCompactWidget(weight: MetricsLocaleUnits.mass(fromKilograms: weight).formatted(.number.precision(.fractionLength(1))), unit: MetricsLocaleUnits.massLabel)
 								}
 								if let distance = metrics.distance {
-									let distMeasurement = Measurement(value: Double(distance), unit: UnitLength.millimeters)
-									let usesMetric = Locale.current.measurementSystem == .metric
-									let distUnit = usesMetric ? UnitLength.millimeters : UnitLength.inches
-									let distLabel = usesMetric ? "mm" : "in"
-									let distDecimals = usesMetric ? 0 : 1
-									DistanceCompactWidget(distance: distMeasurement.converted(to: distUnit).value.formatted(.number.precision(.fractionLength(distDecimals))), unit: distLabel)
+									let distDecimals = MetricsLocaleUnits.length == .millimeters ? 0 : 1
+									DistanceCompactWidget(distance: MetricsLocaleUnits.length(fromMillimeters: distance).formatted(.number.precision(.fractionLength(distDecimals))), unit: MetricsLocaleUnits.lengthLabel)
 								}
 								if let soilTemperature = metrics.soilTemperature {
 									let locale = NSLocale.current as NSLocale
@@ -637,6 +704,8 @@ struct NodeDetail: View {
 							}
 							.padding(metrics.iaq ?? -1 > 0 ? .bottom : .vertical)
 						}
+					} else {
+						LocalWeatherConditions(location: weatherLocation)
 					}
 				}
 				.accessibilityElement(children: .combine)
@@ -649,7 +718,7 @@ struct NodeDetail: View {
 	@ViewBuilder
 	private var airQualitySection: some View {
 		if let metrics = latestAirQualityMetrics,
-		   metrics.pm25Standard != nil || metrics.pm10Standard != nil || metrics.pm100Standard != nil {
+		   metrics.pm25Standard != nil || metrics.pm10Standard != nil || metrics.pm100Standard != nil || metrics.co2 != nil {
 			Section("Air Quality") {
 				VStack {
 					// design#54: once ~12h of PM2.5 history exists, headline the NowCast-derived EPA AQI
@@ -669,6 +738,9 @@ struct NodeDetail: View {
 						if let pm100 = metrics.pm100Standard {
 							ParticulateMatterCompactWidget(label: "PM10", value: pm100)
 						}
+						if let co2 = metrics.co2 {
+							Co2CompactWidget(ppm: co2)
+						}
 					}
 					.padding(.bottom)
 				}
@@ -684,9 +756,20 @@ struct NodeDetail: View {
 		if let powerMetrics = latestPowerMetrics {
 			Section("Power") {
 				VStack {
-					PowerMetrics(metric: powerMetrics)
+					PowerMetrics(metric: powerMetrics, labels: node.powerChannelLabels)
 				}
 				.accessibilityElement(children: .combine)
+			}
+		}
+	}
+
+	// MARK: - Host Section
+
+	@ViewBuilder
+	private var hostSection: some View {
+		if let hostMetrics = latestHostMetrics {
+			Section("Host") {
+				HostMetricsReading(metrics: hostMetrics)
 			}
 		}
 	}
@@ -705,17 +788,20 @@ struct NodeDetail: View {
 		let hasPax = logAvailability.hasPax
 
 		Section("Logs") {
-			NavigationLink {
-				DeviceMetricsLog(node: node)
-			} label: {
-				Label {
-					Text("Device Metrics Log")
-				} icon: {
-					Image(systemName: "flipphone")
-						.symbolRenderingMode(.multicolor)
+			HStack {
+				NavigationLink {
+					DeviceMetricsLog(node: node)
+				} label: {
+					Label {
+						Text("Device Metrics Log")
+					} icon: {
+						Image(systemName: "flipphone")
+							.symbolRenderingMode(.multicolor)
+					}
 				}
+				.disabled(!hasDeviceMetrics)
+				telemetryRequest(.device)
 			}
-			.disabled(!hasDeviceMetrics)
 			if showMapLink {
 				NavigationLink {
 					NodeMapSwiftUI(node: node, showUserLocation: accessoryManager.nodeNum(for: windowRadio) == nodeNum)
@@ -752,28 +838,34 @@ struct NodeDetail: View {
 				}
 			}
 			.disabled(!hasPositions)
-			NavigationLink {
-				EnvironmentMetricsLog(node: node)
-			} label: {
-				Label {
-					Text("Environment Metrics Log")
-				} icon: {
-					Image(systemName: "cloud.sun.rain")
-						.symbolRenderingMode(.multicolor)
+			HStack {
+				NavigationLink {
+					EnvironmentMetricsLog(node: node)
+				} label: {
+					Label {
+						Text("Environment Metrics Log")
+					} icon: {
+						Image(systemName: "cloud.sun.rain")
+							.symbolRenderingMode(.multicolor)
+					}
 				}
+				.disabled(!hasEnvironmentMetrics)
+				telemetryRequest(.environment)
 			}
-			.disabled(!hasEnvironmentMetrics)
-			NavigationLink {
-				AirQualityMetricsLog(node: node)
-			} label: {
-				Label {
-					Text("Air Quality Metrics Log")
-				} icon: {
-					Image(systemName: "aqi.medium")
-						.symbolRenderingMode(.multicolor)
+			HStack {
+				NavigationLink {
+					AirQualityMetricsLog(node: node)
+				} label: {
+					Label {
+						Text("Air Quality Metrics Log")
+					} icon: {
+						Image(systemName: "aqi.medium")
+							.symbolRenderingMode(.multicolor)
+					}
 				}
+				.disabled(!hasAirQualityMetrics)
+				telemetryRequest(.airQuality)
 			}
-			.disabled(!hasAirQualityMetrics)
 			NavigationLink {
 				TraceRouteLog(node: node)
 			} label: {
@@ -785,17 +877,20 @@ struct NodeDetail: View {
 				}
 			}
 			.disabled(!hasTraceRoutes)
-			NavigationLink {
-				PowerMetricsLog(node: node)
-			} label: {
-				Label {
-					Text("Power Metrics Log")
-				} icon: {
-					Image(systemName: "bolt")
-						.symbolRenderingMode(.multicolor)
+			HStack {
+				NavigationLink {
+					PowerMetricsLog(node: node)
+				} label: {
+					Label {
+						Text("Power Metrics Log")
+					} icon: {
+						Image(systemName: "bolt")
+							.symbolRenderingMode(.multicolor)
+					}
 				}
+				.disabled(!hasPowerMetrics)
+				telemetryRequest(.power)
 			}
-			.disabled(!hasPowerMetrics)
 			NavigationLink {
 				DetectionSensorLog(node: node)
 			} label: {
@@ -807,17 +902,38 @@ struct NodeDetail: View {
 				}
 			}
 			.disabled(!hasDetectionSensorMetrics)
-			NavigationLink {
-				LocalStatsLog(node: node)
-			} label: {
-				Label {
-					Text("Local Stats Log")
-				} icon: {
-					Image(systemName: "chart.bar")
-						.symbolRenderingMode(.multicolor)
+			HStack {
+				NavigationLink {
+					LocalStatsLog(node: node)
+				} label: {
+					Label {
+						Text("Local Stats Log")
+					} icon: {
+						Image(systemName: "chart.bar")
+							.symbolRenderingMode(.multicolor)
+					}
+				}
+				.disabled(!node.hasLocalStats)
+				telemetryRequest(.localStats)
+			}
+			if node.isLinuxNative || latestHostMetrics != nil {
+				HStack {
+					NavigationLink {
+						HostMetricsLog(node: node)
+					} label: {
+						Label {
+							Text("Host Metrics Log")
+						} icon: {
+							Image(systemName: "server.rack")
+								.symbolRenderingMode(.multicolor)
+						}
+					}
+					.disabled(latestHostMetrics == nil)
+					if node.isLinuxNative {
+						telemetryRequest(.host)
+					}
 				}
 			}
-			.disabled(!node.hasLocalStats)
 			if hasPax {
 				NavigationLink {
 					PaxCounterLog(node: node)
@@ -831,6 +947,15 @@ struct NodeDetail: View {
 				}
 				.disabled(!hasPax)
 			}
+		}
+	}
+
+	/// The request for a log's telemetry, beside its row: for another node, while connected.
+	@ViewBuilder
+	private func telemetryRequest(_ kind: TelemetryRequestKind) -> some View {
+		// The window's radio's number, not connectedNode, which fetches; this runs for every log row.
+		if accessoryManager.isConnected(windowRadio), let radio = accessoryManager.nodeNum(for: windowRadio), radio != nodeNum {
+			TelemetryRequestButton(node: node, kind: kind)
 		}
 	}
 
@@ -871,7 +996,6 @@ struct NodeDetail: View {
 						node: node,
 						connectedNode: connectedNode
 					)
-					RequestLocalStatsButton(node: node)
 					ExchangeUserInfoButton(
 						node: node,
 						connectedNode: connectedNode
@@ -879,6 +1003,7 @@ struct NodeDetail: View {
 					TraceRouteButton(
 						node: node
 					)
+					TrackInLiveActivityButton(nodeNum: nodeNum)
 					if node.isStoreForwardRouter {
 						ClientHistoryButton(
 							connectedNode: connectedNode,
@@ -904,6 +1029,10 @@ struct NodeDetail: View {
 						}
 					#endif
 						NavigateToButton(node: node)
+							.hostedWindowOnly()
+						#if os(visionOS)
+						ShowInSpatialMapButton(nodeNum: nodeNum)
+						#endif
 					}
 					#if !targetEnvironment(macCatalyst)
 					if WatchSessionManager.shared.isWatchAvailable {
@@ -932,12 +1061,51 @@ struct NodeDetail: View {
 
 	// MARK: - Administration Section
 
+	/// Linux `meshtasticd` nodes on 2.8.2 or later, or whose version isn't known yet, offer a
+	/// remote shell. It runs over remote admin, so never for the connected radio.
+	private var showsRemoteShell: Bool {
+		UserDefaults.enableAdministration
+			&& nodeNum != accessoryManager.nodeNum(for: windowRadio)
+			&& node.isLinuxNative
+			&& node.firmwareSupportsRemoteShell
+	}
+
 	@ViewBuilder
 	private var administrationSection: some View {
-		if let metadata = node.metadata,
+		if node.metadata != nil || showsRemoteShell,
 		   connectedNode != nil,
 		   accessoryManager.isConnected(windowRadio) {
-			Section("Administration") {
+			let metadata = node.metadata
+			Section {
+				if showsRemoteShell {
+					Button {
+						showingRemoteShell = true
+					} label: {
+						Label {
+							VStack(alignment: .leading, spacing: 2) {
+								Text("Remote Shell")
+								Text("Opens a shell on this node, starting a remote admin session first if needed")
+									.font(.caption)
+									.foregroundStyle(.secondary)
+							}
+						} icon: {
+							Image(systemName: "apple.terminal")
+						}
+					}
+				}
+				// Screen mirroring only works over the local connection, so only for the connected
+				// radio: the first one, whose connection `DeviceScreenView` mirrors.
+				if let metadata, nodeNum == accessoryManager.activeDeviceNum, metadata.hasDisplay {
+					NavigationLink {
+						DeviceScreenView(metadata: metadata)
+					} label: {
+						Label {
+							Text("Device Screen")
+						} icon: {
+							Image(systemName: "display")
+						}
+					}
+				}
 				let administrationUserPair = self.administrationUserPair
 				if UserDefaults.enableAdministration {
 					Button {
@@ -962,12 +1130,12 @@ struct NodeDetail: View {
 					}
 					.disabled(administrationUserPair == nil)
 				}
-				if metadata.canShutdown {
+				if metadata?.canShutdown == true {
 					Button {
 						showingShutdownConfirm = true
 					} label: {
 						Label("Power Off", systemImage: "power")
-					}.confirmationDialog(
+					}.hostedConfirmation(
 						"Are you sure?",
 						isPresented: $showingShutdownConfirm
 					) {
@@ -987,32 +1155,40 @@ struct NodeDetail: View {
 					}
 					.disabled(administrationUserPair == nil)
 				}
-				Button {
-					showingRebootConfirm = true
-				} label: {
-					Label(
-						"Reboot",
-						systemImage: "arrow.triangle.2.circlepath"
-					)
-				}.confirmationDialog(
-					"Are you sure?",
-					isPresented: $showingRebootConfirm
-				) {
-					Button("Reboot node?", role: .destructive) {
-						Task {
-							guard let administrationUserPair else { return }
-							do {
-								try await accessoryManager.sendReboot(
-									fromUser: administrationUserPair.fromUser,
-									toUser: administrationUserPair.toUser
-								)
-							} catch {
-								Logger.mesh.warning("Reboot Failed")
+				if metadata != nil {
+					Button {
+						showingRebootConfirm = true
+					} label: {
+						Label(
+							"Reboot",
+							systemImage: "arrow.triangle.2.circlepath"
+						)
+					}.hostedConfirmation(
+						"Are you sure?",
+						isPresented: $showingRebootConfirm
+					) {
+						Button("Reboot node?", role: .destructive) {
+							Task {
+								guard let administrationUserPair else { return }
+								do {
+									try await accessoryManager.sendReboot(
+										fromUser: administrationUserPair.fromUser,
+										toUser: administrationUserPair.toUser
+									)
+								} catch {
+									Logger.mesh.warning("Reboot Failed")
+								}
 							}
 						}
 					}
+					.disabled(administrationUserPair == nil)
 				}
-				.disabled(administrationUserPair == nil)
+			} header: {
+				Text("Administration")
+			} footer: {
+				if showsRemoteShell, RemoteShellSession.adminSessionIsActive(node) {
+					Text("Remote admin session active")
+				}
 			}
 		}
 	}
@@ -1029,6 +1205,7 @@ struct NodeDetail: View {
 		latestAirQualityMetrics = airQualityMetrics
 		airQualityNowCastAQI = airQualityAQI
 		latestPowerMetrics = powerMetrics
+		latestHostMetrics = node.latestHostMetrics
 		latestPosition = position
 		logAvailability = NodeDetailLogAvailability(
 			hasDeviceMetrics: deviceMetrics != nil,
@@ -1042,45 +1219,12 @@ struct NodeDetail: View {
 		)
 	}
 
-	private func hasDataForLatestEnvironmentMetrics(attributes: [String]) -> Bool {
-		guard let latest = latestEnvironmentMetrics else { return false }
-		let mirror = Mirror(reflecting: latest)
-		for attribute in attributes {
-			if let child = mirror.children.first(where: { $0.label == attribute }) {
-				let childMirror = Mirror(reflecting: child.value)
-				if childMirror.displayStyle == .optional {
-					if childMirror.children.count > 0 { return true }
-				} else {
-					return true
-				}
-			}
-		}
-		return false
-	}
-}
-
-func cardinalValue(from heading: Double) -> String {
-	switch heading {
-	case 0 ..< 22.5:
-		return "North"
-	case 22.5 ..< 67.5:
-		return "North East"
-	case 67.5 ..< 112.5:
-		return "East"
-	case 112.5 ..< 157.5:
-		return "South East"
-	case 157.5 ..< 202.5:
-		return "South"
-	case 202.5 ..< 247.5:
-		return "South West"
-	case 247.5 ..< 292.5:
-		return "West"
-	case 292.5 ..< 337.5:
-		return "North West"
-	case 337.5 ... 360.0:
-		return "North"
-	default:
-		return ""
+	/// Whether `metrics` has any reading the Environment section shows.
+	private func hasEnvironmentReadings(_ metrics: TelemetryEntity) -> Bool {
+		metrics.iaq ?? -1 > 0 || metrics.temperature != nil || metrics.relativeHumidity != nil
+			|| metrics.barometricPressure != nil || metrics.windSpeed != nil || metrics.rainfall1H != nil
+			|| metrics.rainfall24H != nil || metrics.radiation != nil || metrics.weight != nil
+			|| metrics.distance != nil || metrics.soilTemperature != nil || metrics.soilMoisture != nil
 	}
 }
 

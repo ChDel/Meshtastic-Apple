@@ -47,18 +47,32 @@ struct NodeAdministrationTests {
 		).first)
 	}
 
+	/// A PKI response from `num`. Unless `solicited` is false, a matching request to `num`
+	/// is recorded first, as the app does when it sends one.
 	private func adminPacket(
 		from num: Int64,
 		message: AdminMessage,
 		to: Int64 = NodeAdministrationTests.myNum,
-		requestID: UInt32 = 4242
+		requestID: UInt32? = nil,
+		solicited: Bool = true,
+		pkiEncrypted: Bool = true
 	) throws -> MeshPacket {
+		let id = UInt32.random(in: 0x1000...UInt32.max)
+		if solicited {
+			var request = MeshPacket()
+			request.id = id
+			request.to = UInt32(num)
+			request.decoded.portnum = .adminApp
+			request.decoded.wantResponse = true
+			AdminRequestTracker.recordIfAdminRequest(request)
+		}
 		var packet = MeshPacket()
 		packet.from = UInt32(num)
 		packet.to = UInt32(to)
+		packet.pkiEncrypted = pkiEncrypted
 		packet.decoded.portnum = .adminApp
 		packet.decoded.payload = try message.serializedData()
-		packet.decoded.requestID = requestID
+		packet.decoded.requestID = requestID ?? id
 		return packet
 	}
 
@@ -102,6 +116,8 @@ struct NodeAdministrationTests {
 
 		let node = try fetchNode(num: num, in: container)
 		#expect(node.hasBeenAdministered)
+		#expect(node.sessionPasskey == Data([0x01, 0x02, 0x03]))
+		#expect(node.sessionExpiration != nil)
 	}
 
 	@Test func metadataResponseWithPasskeyMarksUnknownNode() async throws {
@@ -145,8 +161,56 @@ struct NodeAdministrationTests {
 
 		let node = try fetchNode(num: num, in: container)
 		#expect(!node.hasBeenAdministered)
-		// The local download still stamps the (empty) passkey as before.
-		#expect(node.sessionPasskey == Data())
+		// The local download carries no passkey, so it leaves the stored one alone.
+		#expect(node.sessionPasskey == nil)
+	}
+
+	@Test func responseWithEmptyPasskeyKeepsStoredSession() async throws {
+		let (mesh, container) = try freshMesh()
+		let num: Int64 = 0x77AA88
+		let expiration = Date().addingTimeInterval(200)
+		try seedSession(num: num, passkey: Data([0x12, 0x34]), expiration: expiration, in: container)
+
+		var moduleConfig = ModuleConfig()
+		moduleConfig.statusmessage = ModuleConfig.StatusMessageConfig()
+		var admin = AdminMessage()
+		admin.getModuleConfigResponse = moduleConfig
+		await mesh.adminAppPacket(packet: try adminPacket(from: num, message: admin), connectedNodeNum: Self.myNum)
+		await mesh.adminAppPacket(packet: try adminPacket(from: num, message: deviceConfigResponse(passkey: nil)), connectedNodeNum: Self.myNum)
+
+		let node = try fetchNode(num: num, in: container)
+		#expect(node.sessionPasskey == Data([0x12, 0x34]))
+		#expect(node.sessionExpiration == expiration)
+	}
+
+	private func seedSession(num: Int64, passkey: Data, expiration: Date, in container: ModelContainer) throws {
+		let context = ModelContext(container)
+		let node = NodeInfoEntity()
+		node.id = num
+		node.num = num
+		node.sessionPasskey = passkey
+		node.sessionExpiration = expiration
+		context.insert(node)
+		try context.save()
+	}
+
+	@Test func configWithoutPasskeyKeepsStoredSession() async throws {
+		// Saving a setting to a remote node stores the new config locally with no
+		// passkey. That must not clear the session the next save needs.
+		let (mesh, container) = try freshMesh()
+		let num: Int64 = 0x66FF77
+		let expiration = Date().addingTimeInterval(200)
+		try seedSession(num: num, passkey: Data([0xAB, 0xCD]), expiration: expiration, in: container)
+
+		await mesh.upsertStatusMessageModuleConfigPacket(config: ModuleConfig.StatusMessageConfig(), nodeNum: num)
+		var config = Config()
+		config.device = Config.DeviceConfig()
+		await mesh.localConfig(config: config, nodeNum: num, nodeLongName: "Test Node")
+
+		let node = try fetchNode(num: num, in: container)
+		#expect(node.sessionPasskey == Data([0xAB, 0xCD]))
+		#expect(node.sessionExpiration == expiration)
+		#expect(node.hasLiveAdminSession)
 	}
 
 	@Test func setConfigRequestWithPasskeyDoesNotMark() async throws {
@@ -182,6 +246,7 @@ struct NodeAdministrationTests {
 
 		let node = try fetchNode(num: num, in: container)
 		#expect(!node.hasBeenAdministered)
+		#expect(node.sessionPasskey == nil)
 	}
 
 	@Test func responseAddressedToAnotherNodeDoesNotMark() async throws {
@@ -197,6 +262,7 @@ struct NodeAdministrationTests {
 
 		let node = try fetchNode(num: num, in: container)
 		#expect(!node.hasBeenAdministered)
+		#expect(node.sessionPasskey == nil)
 	}
 
 	@Test func unknownConnectedNodeDoesNotMark() async throws {
@@ -209,6 +275,43 @@ struct NodeAdministrationTests {
 
 		let node = try fetchNode(num: num, in: container)
 		#expect(!node.hasBeenAdministered)
+		#expect(node.sessionPasskey == nil)
+	}
+
+	@Test func unsolicitedSecurityResponseIsNotStored() async throws {
+		// Any node can send a config "response" nobody asked for. It must not become the
+		// node's stored config, which the Security form would send back on Save.
+		let (mesh, container) = try freshMesh()
+		let num: Int64 = 0xBBEE22
+		try seedNode(num: num, in: container)
+
+		var security = Config.SecurityConfig()
+		security.adminKey = [Data(repeating: 0xA1, count: 32)]
+		security.isManaged = true
+		var config = Config()
+		config.security = security
+		var admin = AdminMessage()
+		admin.sessionPasskey = Data([0x01])
+		admin.getConfigResponse = config
+		await mesh.adminAppPacket(packet: try adminPacket(from: num, message: admin, solicited: false), connectedNodeNum: Self.myNum)
+
+		let node = try fetchNode(num: num, in: container)
+		#expect(node.securityConfig == nil)
+		#expect(node.sessionPasskey == nil)
+		#expect(!node.hasBeenAdministered)
+	}
+
+	@Test func remoteResponseWithoutPKIIsNotStored() async throws {
+		let (mesh, container) = try freshMesh()
+		let num: Int64 = 0xCCFF33
+		try seedNode(num: num, in: container)
+
+		let admin = deviceConfigResponse(passkey: Data([0x01]))
+		await mesh.adminAppPacket(packet: try adminPacket(from: num, message: admin, pkiEncrypted: false), connectedNodeNum: Self.myNum)
+
+		let node = try fetchNode(num: num, in: container)
+		#expect(node.deviceConfig == nil)
+		#expect(node.sessionPasskey == nil)
 	}
 
 	@Test func markIsNeverCleared() async throws {

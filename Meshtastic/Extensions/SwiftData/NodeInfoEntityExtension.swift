@@ -25,20 +25,36 @@ extension NodeInfoEntity {
 	// These use FetchDescriptor with fetchLimit to avoid loading entire relationship arrays.
 
 	var latestPosition: PositionEntity? {
-		// Fast path: the ingest layer keeps this populated, so reads are O(1). Screen the cached
-		// handle's liveness first — a row the ingest context deleted can linger here until this
-		// context processes the merge, and touching a persisted property on it traps in SwiftData.
-		// (The ingest side now reuses the latest row for near-duplicate fixes, so stale caches are
-		// rare; this is the reader-side backstop.) With one radio shown, the cached row must be one
-		// it received (D-21).
-		if let cached = latestPositionCache, cached.modelContext != nil, !cached.isDeleted,
-		   ShownRows.shows(cached.receivedBy) {
-			return cached
-		}
-		// Fallback for data created without the cache (migrated / restored / seeded), or when the
-		// cached row is stale: a sorted limit-1 query. Runs at most once per node until the cache
-		// warms on the next position.
 		guard let ctx = modelContext else { return nil }
+		// The ingest layer keeps the cache pointed at the latest row, but the handle it hands back
+		// can't be trusted on its own. A context only learns about deletes made through itself, so
+		// a row the ingest actor deleted and saved still reports `modelContext != nil` and
+		// `isDeleted == false` here, and the first persisted-property read on it traps (the node
+		// list's top crash). Confirm the row through the store instead: reading persistentModelID
+		// on the stale handle is safe, and a fetch loads the row's values, so what it returns can
+		// be read even if the row is deleted afterwards.
+		if let cached = latestPositionCache {
+			let cachedID = cached.persistentModelID
+			if (cachedID.storeIdentifier ?? "").isEmpty {
+				// A temporary id is this context's own unsaved insert (the ingest actor reads it
+				// between debounced saves). No other context can have deleted it, and a fetch by a
+				// temporary id is not valid on every OS, so hand it back without the store lookup.
+				if cached.modelContext != nil, !cached.isDeleted, ShownRows.shows(cached.receivedBy) {
+					return cached
+				}
+			} else {
+				var byID = FetchDescriptor<PositionEntity>(
+					predicate: #Predicate<PositionEntity> { $0.persistentModelID == cachedID }
+				)
+				byID.fetchLimit = 1
+				if let row = try? ctx.fetch(byID).first, ShownRows.shows(row.receivedBy) {
+					return row
+				}
+			}
+		}
+		// No cache (migrated / restored / seeded data), the cached row is gone, or with one radio
+		// shown it's a row that radio didn't receive (D-21): a sorted limit-1 query. The next
+		// position packet warms the cache again.
 		let nodeNum = self.num
 		var descriptor = FetchDescriptor<PositionEntity>(
 			predicate: ShownRows.positions(#Predicate<PositionEntity> { $0.nodePosition?.num == nodeNum }),
@@ -46,6 +62,69 @@ extension NodeInfoEntity {
 		)
 		descriptor.fetchLimit = 1
 		return try? ctx.fetch(descriptor).first
+	}
+
+	/// `latestPosition` for many nodes at once, keyed by each node's persistentModelID: one fetch
+	/// confirms every cached position through the store, and one more covers the nodes with no
+	/// cache, instead of a query or two per node. Same rules as `latestPosition`: a cached row is
+	/// confirmed through the store (a fetch loads its values, so another context's delete can't
+	/// trap a later read), and a context's own unsaved insert is taken as is.
+	static func latestPositions(for nodes: [NodeInfoEntity], context: ModelContext) -> [PersistentIdentifier: PositionEntity] {
+		var result: [PersistentIdentifier: PositionEntity] = [:]
+		var nodeForCachedID: [PersistentIdentifier: PersistentIdentifier] = [:]
+		var uncachedNodeNums: [Int64: PersistentIdentifier] = [:]
+		var numForNode: [PersistentIdentifier: Int64] = [:]
+		for node in nodes {
+			numForNode[node.persistentModelID] = node.num
+			guard let cached = node.latestPositionCache else {
+				uncachedNodeNums[node.num] = node.persistentModelID
+				continue
+			}
+			let cachedID = cached.persistentModelID
+			if (cachedID.storeIdentifier ?? "").isEmpty {
+				if cached.modelContext != nil, !cached.isDeleted, ShownRows.shows(cached.receivedBy) {
+					result[node.persistentModelID] = cached
+				} else {
+					uncachedNodeNums[node.num] = node.persistentModelID
+				}
+			} else {
+				nodeForCachedID[cachedID] = node.persistentModelID
+			}
+		}
+		if !nodeForCachedID.isEmpty {
+			let cachedIDs = Array(nodeForCachedID.keys)
+			let byID = FetchDescriptor<PositionEntity>(
+				predicate: #Predicate<PositionEntity> { cachedIDs.contains($0.persistentModelID) }
+			)
+			var found = Set<PersistentIdentifier>()
+			for row in (try? context.fetch(byID)) ?? [] where ShownRows.shows(row.receivedBy) {
+				guard let nodeID = nodeForCachedID[row.persistentModelID] else { continue }
+				result[nodeID] = row
+				found.insert(row.persistentModelID)
+			}
+			// A cached row that's gone, or that the shown radio didn't receive (D-21), falls back
+			// like a node with no cache.
+			for (cachedID, nodeID) in nodeForCachedID where !found.contains(cachedID) {
+				if let num = numForNode[nodeID] { uncachedNodeNums[num] = nodeID }
+			}
+		}
+		if !uncachedNodeNums.isEmpty {
+			// Each of those nodes' newest position by time, as latestPosition's own fallback picks,
+			// in one fetch scoped to them.
+			let nums = Array(uncachedNodeNums.keys)
+			var newest = FetchDescriptor<PositionEntity>(
+				predicate: ShownRows.positions(#Predicate<PositionEntity> { position in
+					position.nodePosition.flatMap { nums.contains($0.num) } ?? false
+				}),
+				sortBy: [SortDescriptor(\PositionEntity.time, order: .reverse)]
+			)
+			newest.relationshipKeyPathsForPrefetching = [\.nodePosition]
+			for row in (try? context.fetch(newest)) ?? [] {
+				guard let num = row.nodePosition?.num, let nodeID = uncachedNodeNums[num], result[nodeID] == nil else { continue }
+				result[nodeID] = row
+			}
+		}
+		return result
 	}
 
 	func positionCount(context: ModelContext? = nil) -> Int {
@@ -74,7 +153,7 @@ extension NodeInfoEntity {
 		guard let ctx = context ?? modelContext else { return 0 }
 		let nodeNum = self.num
 		let descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType })
+			predicate: ShownRows.telemetry(TelemetryEntity.predicate(forNode: nodeNum, metricsType: metricsType))
 		)
 		return (try? ctx.fetchCount(descriptor)) ?? 0
 	}
@@ -101,12 +180,25 @@ extension NodeInfoEntity {
 		return (try? ctx.fetch(descriptor)) ?? []
 	}
 
+	/// Stores a device metrics battery reading unless one as new or newer is already stored, so a
+	/// replayed packet can't put back an older level. A reading with no time of its own only
+	/// replaces a level that has no time either.
+	func updateBatteryLevel(_ level: Int32, at time: Date?) {
+		guard let time else {
+			if batteryLevelTime == nil { batteryLevel = level }
+			return
+		}
+		if let current = batteryLevelTime, time <= current { return }
+		batteryLevel = level
+		batteryLevelTime = time
+	}
+
 	var latestDeviceMetrics: TelemetryEntity? {
 		guard let ctx = modelContext else { return nil }
 		let nodeNum = self.num
 		let metricsType: Int32 = 0
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType }),
+			predicate: ShownRows.telemetry(TelemetryEntity.predicate(forNode: nodeNum, metricsType: metricsType)),
 			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
 		)
 		descriptor.fetchLimit = 1
@@ -118,7 +210,7 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 1
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType }),
+			predicate: ShownRows.telemetry(TelemetryEntity.predicate(forNode: nodeNum, metricsType: metricsType)),
 			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
 		)
 		descriptor.fetchLimit = 1
@@ -130,7 +222,7 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 3
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType }),
+			predicate: ShownRows.telemetry(TelemetryEntity.predicate(forNode: nodeNum, metricsType: metricsType)),
 			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
 		)
 		descriptor.fetchLimit = 1
@@ -154,7 +246,7 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 3
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType })
+			predicate: ShownRows.telemetry(TelemetryEntity.predicate(forNode: nodeNum, metricsType: metricsType))
 		)
 		descriptor.fetchLimit = 1
 		return ((try? ctx.fetch(descriptor)) ?? []).isEmpty == false
@@ -165,7 +257,20 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 2
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType }),
+			predicate: ShownRows.telemetry(TelemetryEntity.predicate(forNode: nodeNum, metricsType: metricsType)),
+			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
+		)
+		descriptor.fetchLimit = 1
+		return try? ctx.fetch(descriptor).first
+	}
+
+	/// The newest host metrics from a Linux meshtasticd node.
+	var latestHostMetrics: TelemetryEntity? {
+		guard let ctx = modelContext else { return nil }
+		let nodeNum = self.num
+		let metricsType: Int32 = 5
+		var descriptor = FetchDescriptor<TelemetryEntity>(
+			predicate: ShownRows.telemetry(TelemetryEntity.predicate(forNode: nodeNum, metricsType: metricsType)),
 			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
 		)
 		descriptor.fetchLimit = 1
@@ -187,7 +292,7 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 0
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType })
+			predicate: ShownRows.telemetry(TelemetryEntity.predicate(forNode: nodeNum, metricsType: metricsType))
 		)
 		descriptor.fetchLimit = 1
 		return ((try? ctx.fetch(descriptor)) ?? []).isEmpty == false
@@ -198,7 +303,7 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 1
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType })
+			predicate: ShownRows.telemetry(TelemetryEntity.predicate(forNode: nodeNum, metricsType: metricsType))
 		)
 		descriptor.fetchLimit = 1
 		return ((try? ctx.fetch(descriptor)) ?? []).isEmpty == false
@@ -238,7 +343,7 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 2
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType })
+			predicate: ShownRows.telemetry(TelemetryEntity.predicate(forNode: nodeNum, metricsType: metricsType))
 		)
 		descriptor.fetchLimit = 1
 		return ((try? ctx.fetch(descriptor)) ?? []).isEmpty == false
@@ -249,7 +354,7 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 4
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType }),
+			predicate: ShownRows.telemetry(TelemetryEntity.predicate(forNode: nodeNum, metricsType: metricsType)),
 			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
 		)
 		descriptor.fetchLimit = 1
@@ -276,7 +381,7 @@ extension NodeInfoEntity {
 		let nodeNum = self.num
 		let metricsType: Int32 = 4
 		let descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType })
+			predicate: ShownRows.telemetry(TelemetryEntity.predicate(forNode: nodeNum, metricsType: metricsType))
 		)
 		return (try? ctx.fetchCount(descriptor)) ?? 0 > 0
 	}
@@ -311,7 +416,7 @@ extension NodeInfoEntity {
 		guard let ctx = modelContext else { return [] }
 		let nodeNum = self.num
 		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType }),
+			predicate: ShownRows.telemetry(TelemetryEntity.predicate(forNode: nodeNum, metricsType: metricsType)),
 			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
 		)
 		descriptor.fetchLimit = 500
@@ -347,13 +452,9 @@ extension NodeInfoEntity {
 		return false
 	}
 
+	/// Remote admin is PKI only; the legacy admin channel is not supported.
 	var canRemoteAdmin: Bool {
-		if UserDefaults.enableAdministration {
-			return true
-		} else {
-			let adminChannel = myInfo?.channels.filter { $0.name?.lowercased() == "admin" }
-			return adminChannel?.count ?? 0 > 0
-		}
+		UserDefaults.enableAdministration
 	}
 }
 
@@ -387,7 +488,8 @@ func findOrCreateUser(num: Int64, context: ModelContext) -> UserEntity {
 	if let existing = (try? context.fetch(descriptor))?.first {
 		return existing
 	}
-	// `fetch` only sees saved rows; an un-saved insert for this `num` won't appear above.
+	// A fetch also returns this context's unsaved inserts (`includePendingChanges` defaults to
+	// true; checked on this toolchain), so the pending scan below is a backstop, not the usual path.
 	if let pending = context.insertedModelsArray.lazy
 		.compactMap({ $0 as? UserEntity })
 		.first(where: { $0.num == num }) {
@@ -410,21 +512,21 @@ func findOrCreateUser(num: Int64, context: ModelContext) -> UserEntity {
 
 /// Returns the `NodeInfoEntity` for `num`, creating and inserting a stub only when none exists yet.
 ///
-/// `NodeInfoEntity.num` is `@Attribute(.unique)`. SwiftData resolves unique collisions against the
-/// **saved** store only — it does NOT dedup against un-saved inserts pending in the same context.
-/// So a plain `fetch`-then-`insert` can leave two pending rows with the same `num` (e.g. a POSITION
-/// packet creates a stub before the matching NodeInfo packet arrives, or two packets for a new node
-/// arrive back-to-back before a save), which then traps at insert/save time with a SwiftData
-/// assertion (`_assertionFailure`, "…remapped to a temporary identifier… fatal logic error in
-/// DefaultStore"). Routing every node creation through this helper — which checks pending inserts in
-/// addition to the store — guarantees exactly one node per `num`.
+/// `NodeInfoEntity.num` is `@Attribute(.unique)`, but the constraint is only enforced at save: two
+/// pending inserts with the same `num` (a POSITION packet creating a stub before the matching
+/// NodeInfo packet arrives, or two packets for a new node back-to-back before a save) trap there
+/// with a SwiftData assertion (`_assertionFailure`, "…remapped to a temporary identifier… fatal
+/// logic error in DefaultStore"). Routing every node creation through this helper guarantees
+/// exactly one node per `num`: the fetch finds pending inserts on the checked toolchain, and the
+/// `insertedModelsArray` scan is the backstop.
 func findOrCreateNode(num: Int64, context: ModelContext) -> NodeInfoEntity {
 	var descriptor = FetchDescriptor<NodeInfoEntity>(predicate: #Predicate<NodeInfoEntity> { $0.num == num })
 	descriptor.fetchLimit = 1
 	if let existing = (try? context.fetch(descriptor))?.first {
 		return existing
 	}
-	// `fetch` only sees saved rows; an un-saved insert for this `num` won't appear above.
+	// A fetch also returns this context's unsaved inserts (`includePendingChanges` defaults to
+	// true; checked on this toolchain), so the pending scan below is a backstop, not the usual path.
 	if let pending = context.insertedModelsArray.lazy
 		.compactMap({ $0 as? NodeInfoEntity })
 		.first(where: { $0.num == num }) {

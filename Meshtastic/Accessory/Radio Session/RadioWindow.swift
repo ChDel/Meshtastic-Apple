@@ -357,6 +357,12 @@ extension AccessoryManager {
 	}
 
 	/// `window`'s radio's MQTT client proxy. For `.firstRadio`, `mqttProxyConnected` and `mqttTopics`.
+	/// `window`'s radio's LoRa region as last reported or saved, by raw value; nil while it's
+	/// disconnected or before its LoRa config arrives.
+	func loRaRegionCode(for window: RadioWindow) -> Int? {
+		session(for: window)?.loRaRegionCode
+	}
+
 	func mqttProxyConnected(for window: RadioWindow) -> Bool {
 		session(for: window)?.mqtt?.isConnected ?? false
 	}

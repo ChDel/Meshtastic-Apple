@@ -37,6 +37,7 @@ struct MapDataFiles: View {
 					.foregroundColor(.white)
 					.cornerRadius(10)
 				}
+				.hostedWindowOnly()
 				.disabled(isProcessing)
 				.padding(.horizontal)
 
@@ -78,17 +79,17 @@ struct MapDataFiles: View {
 			allowedContentTypes: [
 				UTType.json,
 				UTType(filenameExtension: "geojson") ?? UTType.json
-			],
+			] + KMLFileTypes.contentTypes,
 			allowsMultipleSelection: false
 		) { result in
 			handleFileSelection(result)
 		}
-		.alert("Upload Error", isPresented: $showError) {
+		.hostedAlert("Upload Error", isPresented: $showError) {
 			Button("Ok") { }
 		} message: {
 			Text(errorMessage)
 		}
-		.alert("Upload Success", isPresented: $showSuccess) {
+		.hostedAlert("Upload Success", isPresented: $showSuccess) {
 			Button("Ok") { }
 		} message: {
 			Text(successMessage)
@@ -134,7 +135,7 @@ struct MapDataFiles: View {
 				}
 			}
 		} catch {
-			errorMessage = "Failed to access file: \(error.localizedDescription)".localized
+			errorMessage = String(localized: "Failed to access file: \(error.localizedDescription)")
 			showError = true
 		}
 	}
@@ -154,7 +155,7 @@ struct MapDataFiles: View {
 				try await mapDataManager.deleteFile(file)
 			} catch {
 				await MainActor.run {
-					errorMessage = "Failed to delete file: \(error.localizedDescription)".localized
+					errorMessage = String(localized: "Failed to delete file: \(error.localizedDescription)")
 					showError = true
 				}
 			}

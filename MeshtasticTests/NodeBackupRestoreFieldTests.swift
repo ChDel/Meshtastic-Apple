@@ -117,7 +117,7 @@ struct NodeBackupRestoreFieldTests {
 		telemetry.pm10Environmental = 4
 		telemetry.pm25Environmental = 5
 		telemetry.pm100Environmental = 6
-		telemetry.nodeTelemetry = node
+		telemetry.nodeNum = node.num
 		backup.insert(telemetry)
 		try backup.save()
 
@@ -132,7 +132,48 @@ struct NodeBackupRestoreFieldTests {
 		#expect(dst.pm10Environmental == 4)
 		#expect(dst.pm25Environmental == 5)
 		#expect(dst.pm100Environmental == 6)
-		#expect(dst.nodeTelemetry?.num == 99)
+		#expect(dst.nodeNum == 99)
+	}
+
+	@Test("Telemetry restore keeps host metrics")
+	func hostTelemetrySurvivesRestore() throws {
+		let backup = try makeContext()
+		let live = try makeContext()
+
+		let node = NodeInfoEntity()
+		node.num = 99
+		backup.insert(node)
+
+		let telemetry = TelemetryEntity()
+		telemetry.metricsType = 5
+		telemetry.uptimeSeconds = 3600
+		telemetry.hostFreeMemoryBytes = 1_000_000
+		telemetry.hostDiskFree1Bytes = 2_000_000
+		telemetry.hostDiskFree2Bytes = 3_000_000
+		telemetry.hostDiskFree3Bytes = 4_000_000
+		telemetry.hostLoad1 = 12
+		telemetry.hostLoad5 = 34
+		telemetry.hostLoad15 = 56
+		telemetry.hostUserString = "gateway"
+		telemetry.nodeNum = node.num
+		backup.insert(telemetry)
+		try backup.save()
+
+		let nodes = try NodeBackupManager.importNodes(from: backup, into: live)
+		try NodeBackupManager.importTelemetry(from: backup, into: live, nodesByNum: nodes)
+		try live.save()
+
+		let dst = try #require(try live.fetch(FetchDescriptor<TelemetryEntity>()).first)
+		#expect(dst.metricsType == 5)
+		#expect(dst.uptimeSeconds == 3600)
+		#expect(dst.hostFreeMemoryBytes == 1_000_000)
+		#expect(dst.hostDiskFree1Bytes == 2_000_000)
+		#expect(dst.hostDiskFree2Bytes == 3_000_000)
+		#expect(dst.hostDiskFree3Bytes == 4_000_000)
+		#expect(dst.hostLoad1 == 12)
+		#expect(dst.hostLoad5 == 34)
+		#expect(dst.hostLoad15 == 56)
+		#expect(dst.hostUserString == "gateway")
 	}
 
 	// MARK: - MessageEntity
@@ -155,5 +196,33 @@ struct NodeBackupRestoreFieldTests {
 		let dst = try #require(try live.fetch(FetchDescriptor<MessageEntity>()).first)
 		#expect(dst.messageId == 123_456)
 		#expect(dst.xeddsaSigned)
+	}
+
+	// MARK: - TraceRouteEntity
+
+	@Test("Trace route restore keeps the send time and rate-limited flag")
+	func traceRouteFieldsSurviveRestore() throws {
+		let backup = try makeContext()
+		let live = try makeContext()
+
+		let sentAt = Date(timeIntervalSince1970: 1_800_000_000)
+		let route = TraceRouteEntity()
+		route.id = 4242
+		route.sent = true
+		route.response = true
+		route.sentAt = sentAt
+		route.time = sentAt.addingTimeInterval(9)
+		route.rateLimited = true
+		backup.insert(route)
+		try backup.save()
+
+		try NodeBackupManager.importTraceRoutes(from: backup, into: live, nodesByNum: [:])
+		try live.save()
+
+		let dst = try #require(try live.fetch(FetchDescriptor<TraceRouteEntity>()).first)
+		#expect(dst.id == 4242)
+		#expect(dst.sentAt == sentAt)
+		#expect(dst.roundTrip == 9)
+		#expect(dst.rateLimited)
 	}
 }

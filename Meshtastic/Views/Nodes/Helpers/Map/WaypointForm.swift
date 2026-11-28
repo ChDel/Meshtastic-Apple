@@ -46,7 +46,7 @@ struct WaypointForm: View {
 	@State private var lastUpdatedByNode: NodeInfoEntity?
 
 	var body: some View {
-		NavigationStack {
+		SheetNavigationStack {
 		Group {
 		if editMode {
 			Form {
@@ -138,7 +138,7 @@ struct WaypointForm: View {
 					Toggle(isOn: $expires) {
 						Label("Expires", systemImage: "clock.badge.xmark")
 					}
-					.toggleStyle(.switch)
+					.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 					if expires {
 						DatePicker("Expire", selection: $expire, in: Date.now...)
 							.datePickerStyle(.compact)
@@ -197,16 +197,16 @@ struct WaypointForm: View {
 						Toggle(isOn: $notifyOnEnter) {
 							Label("Notify on Enter", systemImage: "bell")
 						}
-						.toggleStyle(.switch)
+						.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 						Toggle(isOn: $notifyOnExit) {
 							Label("Notify on Exit", systemImage: "bell.slash")
 						}
-						.toggleStyle(.switch)
+						.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 						if notifyOnEnter || notifyOnExit {
 							Toggle(isOn: $notifyFavoritesOnly) {
 								Label("Favorites Only", systemImage: "star")
 							}
-							.toggleStyle(.switch)
+							.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 						}
 					}
 				}
@@ -329,7 +329,7 @@ struct WaypointForm: View {
 								Text("Created by")
 									.font(.caption)
 									.foregroundStyle(.secondary)
-								Text(created.user?.longName ?? "Unknown")
+								Text(created.user?.localLongName ?? "Unknown")
 									.font(.body)
 							}
 						}
@@ -345,7 +345,7 @@ struct WaypointForm: View {
 								Text("Last updated by")
 									.font(.caption)
 									.foregroundStyle(.secondary)
-								Text(updated.user?.longName ?? "Unknown")
+								Text(updated.user?.localLongName ?? "Unknown")
 									.font(.body)
 							}
 						}
@@ -396,6 +396,7 @@ struct WaypointForm: View {
 					} label: {
 						Label("Open in Maps", systemImage: "mappin.and.ellipse")
 					}
+					.hostedWindowOnly()
 				} header: {
 					Text("Location")
 				}
@@ -463,6 +464,7 @@ struct WaypointForm: View {
 			}
 			.navigationTitle(waypoint.name ?? "Waypoint")
 			.navigationBarTitleDisplayMode(.inline)
+			.sheetCloseButton()
 			.toolbar {
 				if !waypoint.locked {
 					ToolbarItem(placement: .topBarTrailing) {
@@ -497,7 +499,7 @@ struct WaypointForm: View {
 		} // Group
 		} // NavigationStack
 		.background(Color(.systemGroupedBackground))
-		.fullScreenCover(isPresented: $showingBoundsSelector) {
+		.hostedFullScreenCover(isPresented: $showingBoundsSelector) {
 			GeofenceBoundsSelectorView(
 				center: CLLocationCoordinate2D(
 					latitude: latitude != 0 ? latitude : (LocationsHandler.currentLocation?.latitude ?? 0),
@@ -508,7 +510,7 @@ struct WaypointForm: View {
 				geofenceBounds = newBounds
 			}
 		}
-		.alert("Waypoint Failed to Send", isPresented: $waypointFailedAlert) {
+		.hostedAlert("Waypoint Failed to Send", isPresented: $waypointFailedAlert) {
 					Button("OK", role: .cancel) {
 						context.delete(waypoint)
 						do {
@@ -582,23 +584,6 @@ struct WaypointForm: View {
 		.presentationBackgroundInteraction(.enabled(upThrough: .fraction(0.85)))
 		#if !targetEnvironment(macCatalyst)
 		.presentationDragIndicator(.visible)
-		#endif
-
-		#if targetEnvironment(macCatalyst)
-		.overlay(alignment: .topLeading) {
-			Button {
-				dismiss()
-			} label: {
-				Image(systemName: "xmark.circle.fill")
-					.font(.system(size: 34))
-					.symbolRenderingMode(.palette)
-					.foregroundStyle(.white, Color(.systemGray3))
-			}
-			.accessibilityLabel(String(localized: "Close", comment: "VoiceOver: dismiss this sheet"))
-			.buttonStyle(.plain)
-			.padding(.top, 12)
-			.padding(.leading, 14)
-		}
 		#endif
 	}
 	

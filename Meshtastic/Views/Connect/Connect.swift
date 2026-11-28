@@ -13,9 +13,6 @@ import CoreBluetooth
 import MeshtasticProtobufs
 import OSLog
 import TipKit
-#if canImport(ActivityKit)
-import ActivityKit
-#endif
 
 struct Connect: View {
 	
@@ -26,24 +23,26 @@ struct Connect: View {
 	@Environment(\.openURL) private var openURL
 	@State var router: Router
 	@State var node: NodeInfoEntity?
-	/// Cached battery level for the connected node. Refreshed on an interval (see `.task`)
-	/// rather than fetched in `body`, which re-ran a TelemetryEntity query on every render.
-	@State private var connectedBatteryLevel: Int32?
 	@State private var firmwareUpdateNotice: FirmwareUpdateNotice?
-	@State var isUnsetRegion = false
 	@State var showSecurityVersionNag = false
-#if !targetEnvironment(macCatalyst)
-	@State var liveActivityStarted = false
+	@ObservedObject private var liveActivities = MeshLiveActivityManager.shared
+#if os(iOS) && !targetEnvironment(macCatalyst)
+	@ObservedObject private var widgetInventory = WidgetInventory.shared
 #endif
 	@ObservedObject var manualConnections = ManualConnectionList.shared
 	@ObservedObject private var nymeaProvisioning = NymeaProvisioningManager.shared
 	@Environment(\.scenePhase) private var scenePhase
 	@Environment(\.eventFirmwarePresentation) private var eventPresentation
 	@Environment(\.openEventFirmwareInfo) private var openEventFirmwareInfo
+	@Environment(\.openRadioSetup) private var openRadioSetup
 	@State private var pendingNymeaDevice: NymeaDiscoveredDevice?
 	@State private var isSwitchingRadio = false
+	@State private var showingSwitchFailure = false
+	/// Why a connect link's radio couldn't connect (#2969).
+	@State private var connectLinkError: String?
 	@State private var showingShutdownConfirm = false
 	@State private var showingShareContactQR = false
+	@State private var showingWidgetsSheet = false
 	/// The connected node as a plain protobuf value, copied when the share menu item is tapped.
 	/// The sheet outlives the row it was opened from, and reading a faulted @Model after a
 	/// reconnect traps, so nothing SwiftData-backed is held here.
@@ -178,9 +177,10 @@ struct Connect: View {
 		return ModemPresets(rawValue: Int(loRaConfig.modemPreset))?.description
 	}
 
-	private var loRaConfigDestination: some View {
-		LoRaConfig(node: safeNode, onSuccessfulSave: handleSuccessfulLoRaSave)
-			.trackScreen(SettingsNavigationState.lora.screenName)
+	/// The window's radio reported no LoRa region. Read from its session, which the radio's
+	/// config and the app's own LoRa saves keep current.
+	private var isUnsetRegion: Bool {
+		accessoryManager.loRaRegionCode(for: windowRadio) == RegionCodes.unset.rawValue
 	}
 
 	/// Returns `node` only while it is still a live SwiftData object (`modelContext != nil`),
@@ -219,7 +219,7 @@ struct Connect: View {
 									VStack(alignment: .center) {
 										CircleText(text: safeNode?.user?.shortName?.addingVariationSelectors ?? "?", color: Color(UIColor(hex: UInt32(safeNode?.num ?? 0))), circleSize: 90)
 											.padding(.trailing, 5)
-										if let batteryLevel = connectedBatteryLevel {
+										if let batteryLevel = safeNode?.batteryLevel, batteryLevel > 0 {
 											BatteryCompact(batteryLevel: batteryLevel, font: .caption, iconFont: .callout, color: .accentColor)
 												.padding(.trailing, 5)
 										}
@@ -228,7 +228,7 @@ struct Connect: View {
 									VStack(alignment: .leading) {
 										if safeNode != nil {
 											HStack {
-												Text(connectedDevice.longName?.addingVariationSelectors ?? "Unknown".localized).font(.title2)
+												Text((connectedDevice.num.flatMap(NodeDisplayNameStore.displayName(for:)) ?? connectedDevice.longName)?.addingVariationSelectors ?? "Unknown".localized).font(.title2)
 												if connectedDevice.wasRestored {
 													Circle()
 														.fill(Color.gray)
@@ -251,8 +251,13 @@ struct Connect: View {
 												.font(.callout).foregroundColor(Color.gray)
 										}
 										if let presetName {
-											Text("Preset").font(.callout)+Text(": \(presetName)")
-												.font(.callout).foregroundColor(Color.gray)
+											// The preset names are a known, short set — the longest `ModemPresets`
+											// renders is "Long Range - Moderate" — so they get one line and shrink
+											// to fit rather than wrapping the row in this narrow column.
+											(Text("Preset").font(.callout)+Text(": \(presetName)")
+												.font(.callout).foregroundColor(Color.gray))
+												.lineLimit(1)
+												.minimumScaleFactor(0.6)
 										}
 										if radioFirmwareEdition.isEvent {
 											// Event branding lives here, in the Connect device box — never in the
@@ -368,25 +373,6 @@ struct Connect: View {
 								
 								if let node = safeNode {
 									Label("\(String(node.num))", systemImage: "number")
-#if !targetEnvironment(macCatalyst)
-									if link.state == .subscribed {
-										Button {
-											if !liveActivityStarted {
-#if canImport(ActivityKit)
-												Logger.services.info("Start live activity.")
-												startNodeActivity()
-#endif
-											} else {
-#if canImport(ActivityKit)
-												Logger.services.info("Stop live activity.")
-												endActivity()
-#endif
-											}
-										} label: {
-											Label("Mesh Live Activity", systemImage: liveActivityStarted ? "stop" : "play")
-										}
-									}
-#endif
 									if ShareContactQR.canShareContact(for: node) {
 										Button {
 											// Same liveness re-check as Power Off below: the node captured
@@ -432,14 +418,23 @@ struct Connect: View {
 							// connection is not yet authorized. Non-lockdown
 							// firmware leaves the coordinator at .none, so the
 							// banner shows normally there too.
-							if isUnsetRegion && !lockdown.isBlockingSession {
-								HStack {
-									NavigationLink {
-										loRaConfigDestination
-									} label: {
-										Label("Set LoRa Region", systemImage: "globe.americas.fill")
-											.foregroundColor(.red)
-											.font(.title)
+							// A radio with no region cannot talk to anyone, so the setup row shouts
+							// until it has one, then stays as a quiet way back into the flow.
+							if !lockdown.isBlockingSession, let deviceNum = accessoryManager.nodeNum(for: windowRadio) {
+								Button {
+									openRadioSetup(deviceNum)
+								} label: {
+									if isUnsetRegion {
+										VStack(alignment: .leading, spacing: 2) {
+											Label("Set Up Radio", systemImage: "globe.americas.fill")
+												.font(.title)
+											Text("Region not set")
+												.font(.caption)
+										}
+										.foregroundColor(.red)
+									} else {
+										Label("Set Up Radio", systemImage: "checklist")
+											.font(.callout)
 									}
 								}
 							}
@@ -553,6 +548,16 @@ struct Connect: View {
 						}
 						.textCase(nil)
 					}
+
+#if os(iOS) && !targetEnvironment(macCatalyst)
+					// Widgets don't need a radio; a running Live Activity keeps the row even
+					// under lockdown, so it can always be stopped.
+					if liveActivities.currentMode != nil || !lockdown.isBlockingSession {
+						WidgetsSection(liveActivities: liveActivities, inventory: widgetInventory) {
+							showingWidgetsSheet = true
+						}
+					}
+#endif
 					
 					if !(accessoryManager.isConnected || accessoryManager.isConnecting), accessoryManager.additionalRadios.isEmpty {
 						Group {
@@ -648,6 +653,14 @@ struct Connect: View {
 					}
 				}
 			}
+			.onChange(of: accessoryManager.radioSwitchFailure) { _, failure in
+				if failure != nil { showingSwitchFailure = true }
+			}
+			.hostedAlert("Radio Not Switched", isPresented: $showingSwitchFailure) {
+				Button("OK", role: .cancel) { accessoryManager.radioSwitchFailure = nil }
+			} message: {
+				Text(accessoryManager.radioSwitchFailure ?? "")
+			}
 			.navigationTitle("Connect")
 			.toolbar {
 				ToolbarItem(placement: .topBarLeading) {
@@ -665,7 +678,7 @@ struct Connect: View {
 			// Attached to the list (not the connected-device subtree, which unmounts
 			// on disconnect) so the confirmation survives a connection state change between
 			// the long-press and the user tapping "Shutdown Node?".
-			.confirmationDialog(
+			.hostedConfirmation(
 				"Are you sure?",
 				isPresented: $showingShutdownConfirm,
 				titleVisibility: .visible
@@ -693,15 +706,22 @@ struct Connect: View {
 			// Attached here for the same reason as the dialog above: the connected-device
 			// row unmounts on disconnect, which would tear the sheet down with it.
 			.removeRadioConfirmation($radioToRemove)
-			.sheet(isPresented: $showingShareContactQR) {
+			.hostedSheet(isPresented: $showingShareContactQR) {
 				if let shareContactNode {
 					// This menu only ever shows on the connected radio, which is verified by
 					// definition.
 					ShareContactQRDialog(manuallyVerified: true, node: shareContactNode)
 				}
 			}
+			// On the list, not its row: the list redraws with every packet, and a sheet
+			// attached to a row it rebuilds loses its choices mid-edit.
+#if os(iOS) && !targetEnvironment(macCatalyst)
+			.hostedSheet(isPresented: $showingWidgetsSheet) {
+				WidgetsSheet(liveActivities: liveActivities, inventory: widgetInventory)
+			}
+#endif
 		}
-		.sheet(isPresented: $showSecurityVersionNag) {
+		.hostedSheet(isPresented: $showSecurityVersionNag) {
 			SecurityVersionNag(minimumSecureVersion: accessoryManager.securityVersion, version: radioSession?.device.firmwareVersion ?? "?.?.?")
 				.trackScreen(.firmwareSecurityWarning)
 				.presentationDetents([.large])
@@ -714,7 +734,7 @@ struct Connect: View {
 			}
 			refreshConnectedNodeState()
 		}
-		.sheet(item: $pendingNymeaDevice, onDismiss: {
+		.hostedSheet(item: $pendingNymeaDevice, onDismiss: {
 			updateNymeaDiscovery()
 		}) { device in
 			WifiProvisioningView(preselectedDevice: device)
@@ -725,18 +745,30 @@ struct Connect: View {
 			refreshConnectedNodeState()
 		}
 		.onDisappear { nymeaProvisioning.stopDiscovery() }
+		// A confirmed connect link for a TCP radio.
+		.onReceive(router.$pendingTCPConnection) { connection in
+			guard let connection else { return }
+			router.pendingTCPConnection = nil
+			Task {
+				connectLinkError = await connectManually(
+					connection,
+					transportType: .tcp,
+					isSwitchingRadio: $isSwitchingRadio,
+					accessoryManager: accessoryManager,
+					router: router,
+					windowRadio: windowRadio,
+					selectWindowRadio: selectWindowRadio
+				)
+			}
+		}
+		.hostedAlert("Couldn't Connect", isPresented: Binding(get: { connectLinkError != nil }, set: { if !$0 { connectLinkError = nil } })) {
+			Button("OK", role: .cancel) {}
+		} message: {
+			Text(connectLinkError ?? "")
+		}
 		.onChange(of: scenePhase) { _, _ in updateNymeaDiscovery() }
 		.onChange(of: accessoryManager.isConnected) { _, _ in updateNymeaDiscovery() }
 		.onChange(of: accessoryManager.isConnecting) { _, _ in updateNymeaDiscovery() }
-		.task(id: safeNode?.num) {
-			// Refresh the connected node's battery on an interval instead of fetching in
-			// `body` (which re-ran the TelemetryEntity query on every render — costly while
-			// ingestion churns the node @Query). Battery changes slowly, so 15s is plenty.
-			while !Task.isCancelled {
-				connectedBatteryLevel = latestBatteryLevel(for: node)
-				try? await Task.sleep(for: .seconds(15))
-			}
-		}
 	}
 
 	/// The cached branding for the currently connected event edition, or nil when on vanilla
@@ -752,20 +784,6 @@ struct Connect: View {
 		)?.info
 	}
 
-	/// Fetch only the latest device metrics battery level without faulting all telemetries.
-	private func latestBatteryLevel(for node: NodeInfoEntity?) -> Int32? {
-		guard let nodeNum = node?.num else { return nil }
-		let metricsType: Int32 = 0
-		var descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: #Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType },
-			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
-		)
-		descriptor.fetchLimit = 1
-		guard let result = try? context.fetch(descriptor).first else { return nil }
-		let level = result.batteryLevel ?? 0
-		return level > 0 ? level : nil
-	}
-
 	/// Starts nymea passive discovery only when the Connect view is foreground-visible
 	/// and the app has no primary transport in flight; otherwise stops it.
 	private func updateNymeaDiscovery() {
@@ -779,12 +797,6 @@ struct Connect: View {
 		} else {
 			nymeaProvisioning.stopDiscovery()
 		}
-	}
-
-	private func handleSuccessfulLoRaSave(_ savedNodeNum: Int64, _ savedRegion: RegionCodes) {
-		guard link.state == .subscribed,
-			  savedNodeNum == accessoryManager.nodeNum(for: windowRadio) else { return }
-		isUnsetRegion = savedRegion == .unset
 	}
 
 	@MainActor
@@ -803,11 +815,6 @@ struct Connect: View {
 
 		do {
 			node = try context.fetch(fetchNodeInfoRequest).first
-			if let loRaConfig = node?.loRaConfig, loRaConfig.regionCode == RegionCodes.unset.rawValue {
-				isUnsetRegion = true
-			} else {
-				isUnsetRegion = false
-			}
 		} catch {
 			node = nil
 			firmwareUpdateNotice = nil
@@ -837,58 +844,6 @@ struct Connect: View {
 			openURL(url)
 		}
 	}
-#if !targetEnvironment(macCatalyst)
-#if canImport(ActivityKit)
-	func startNodeActivity() {
-		liveActivityStarted = true
-		// 15 Minutes Local Stats Interval
-		let timerSeconds = 900
-		let nodeNum = node?.num ?? 0
-		let metricsType: Int32 = 4
-		var statsDescriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: #Predicate<TelemetryEntity> { $0.nodeTelemetry?.num == nodeNum && $0.metricsType == metricsType },
-			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
-		)
-		statsDescriptor.fetchLimit = 1
-		let mostRecent = try? context.fetch(statsDescriptor).first
-		
-		let activityAttributes = MeshActivityAttributes(nodeNum: Int(node?.num ?? 0), name: node?.user?.longName?.addingVariationSelectors ?? "unknown", shortName: node?.user?.shortName ?? "?")
-		
-		let future = Date(timeIntervalSinceNow: Double(timerSeconds))
-		let initialContentState = MeshActivityAttributes.ContentState(uptimeSeconds: UInt32(bitPattern: mostRecent?.uptimeSeconds ?? 0),
-																	  channelUtilization: mostRecent?.channelUtilization ?? 0.0,
-																	  airtime: mostRecent?.airUtilTx ?? 0.0,
-																	  sentPackets: UInt32(bitPattern: mostRecent?.numPacketsTx ?? 0),
-																	  receivedPackets: UInt32(bitPattern: mostRecent?.numPacketsRx ?? 0),
-																	  badReceivedPackets: UInt32(bitPattern: mostRecent?.numPacketsRxBad ?? 0),
-																	  dupeReceivedPackets: UInt32(bitPattern: mostRecent?.numRxDupe ?? 0),
-																	  packetsSentRelay: UInt32(bitPattern: mostRecent?.numTxRelay ?? 0),
-																	  packetsCanceledRelay: UInt32(bitPattern: mostRecent?.numTxRelayCanceled ?? 0),
-																	  nodesOnline: UInt32(bitPattern: mostRecent?.numOnlineNodes ?? 0),
-																	  totalNodes: UInt32(bitPattern: mostRecent?.numTotalNodes ?? 0),
-																	  timerRange: Date.now...future)
-		
-		let activityContent = ActivityContent(state: initialContentState, staleDate: Calendar.current.date(byAdding: .minute, value: 15, to: Date())!)
-		
-		do {
-			let myActivity = try Activity<MeshActivityAttributes>.request(attributes: activityAttributes, content: activityContent,
-																		  pushType: nil)
-			Logger.services.info("Requested MyActivity live activity. ID: \(myActivity.id)")
-		} catch {
-			Logger.services.error("Error requesting live activity: \(error.localizedDescription, privacy: .public)")
-		}
-	}
-	
-	func endActivity() {
-		liveActivityStarted = false
-		Task {
-			for activity in Activity<MeshActivityAttributes>.activities where activity.attributes.nodeNum == node?.num ?? 0 {
-				await activity.end(nil, dismissalPolicy: .immediate)
-			}
-		}
-	}
-#endif
-#endif
 	func didDismissSheet() {
 		// bleManager.disconnectPeripheral(reconnect: false)
 		Task {
@@ -1071,7 +1026,7 @@ struct ManualConnectionMenu: View {
 			}
 		} label: {
 			Label("Manual", systemImage: "plus")
-		}.alert("Manual connection string", isPresented: $showAlert, presenting: selectedTransport) { selectedTransport in
+		}.hostedFormAlert("Manual connection string", isPresented: $showAlert, presenting: selectedTransport) { selectedTransport in
 			// This continues to be quick and dirty. A better system is needed.
 			TextField("Enter hostname[:port]", text: $connectionString)
 				.keyboardType(.URL)
@@ -1174,6 +1129,38 @@ struct DeviceConnectRow: View {
 	}
 }
 
+/// Connects to a radio named by a connect link (#2969) as picking it from the list does
+/// (`connectPickedRadio`, feature 021): the first radio, through a switch when another is the
+/// preferred one, or added alongside the connected radios and shown in `windowRadio`'s window.
+/// Returns why it couldn't connect, or nil.
+@MainActor
+// swiftlint:disable:next function_parameter_count
+func connectManually(
+	_ connectionString: String,
+	transportType: TransportType,
+	isSwitchingRadio: Binding<Bool>,
+	accessoryManager: AccessoryManager,
+	router: Router,
+	windowRadio: RadioWindow,
+	selectWindowRadio: SelectWindowRadioAction
+) async -> String? {
+	guard let transport = accessoryManager.transportForType(transportType),
+		  let device = transport.device(forManualConnection: connectionString) else {
+		Logger.transport.error("🔗 Can't make a \(transportType.rawValue, privacy: .public) connection from \(connectionString, privacy: .private)")
+		return nil
+	}
+	guard !accessoryManager.isRadioConnected(device.id) else { return nil }
+	guard accessoryManager.connectedRadioCount == 0 || accessoryManager.canConnectAnotherRadio else {
+		return String.localizedStringWithFormat("You can connect up to %lld radios at once. Disconnect one to add another.".localized, AccessoryManager.maxConnectedRadios)
+	}
+	do {
+		try await accessoryManager.connectPickedRadio(device, isSwitchingRadio: isSwitchingRadio, router: router, windowRadio: windowRadio, selectWindowRadio: selectWindowRadio)
+		return nil
+	} catch {
+		return error.localizedDescription
+	}
+}
+
 @MainActor
 func performRadioSwitch(_ device: Device, isSwitchingRadio: Binding<Bool>, accessoryManager: AccessoryManager, router: Router) async {
 	isSwitchingRadio.wrappedValue = true
@@ -1225,8 +1212,11 @@ extension AccessoryManager {
 // up front and disconnect nils activeDeviceNum — the "current" node resolved to the
 // target and the backup was silently skipped on every switch, losing everything written
 // since the previous backup.
+/// Returns false when the current radio's data needed a backup and it failed. Callers clear the
+/// store next, so they stop instead: the clear would delete that radio's messages for good.
 @MainActor
-func backupCurrentDatabase(forTargetNode targetNodeNum: Int64?, currentNodeNum: Int64?, accessoryManager: AccessoryManager) async {
+@discardableResult
+func backupCurrentDatabase(forTargetNode targetNodeNum: Int64?, currentNodeNum: Int64?, accessoryManager: AccessoryManager) async -> Bool {
 	let currentNodeName = currentNodeNum.flatMap { num in
 		accessoryManager.devices.first(where: { $0.num == num })?.longName
 	}
@@ -1245,7 +1235,8 @@ func backupCurrentDatabase(forTargetNode targetNodeNum: Int64?, currentNodeNum: 
 		case .success(let entry):
 			Logger.backup.info("💾 Backup created: \(entry.fileSize) bytes for node \(currentNodeNum)")
 		case .skipped(let reason):
-			Logger.backup.warning("💾 Backup skipped: \(reason, privacy: .public)")
+			Logger.backup.error("💾 Backup failed: \(reason, privacy: .public)")
+			return false
 		case .noBackupFound:
 			break
 		}
@@ -1253,6 +1244,14 @@ func backupCurrentDatabase(forTargetNode targetNodeNum: Int64?, currentNodeNum: 
 		Logger.backup.info("💾 Skipping current backup because target backup is for the active node")
 	} else {
 		Logger.backup.warning("💾 No current node num — skipping backup")
+	}
+	return true
+}
+
+/// The current radio's data could not be backed up, so nothing was cleared.
+struct RadioSwitchBackupError: LocalizedError {
+	var errorDescription: String? {
+		String(localized: "This radio's messages and nodes could not be backed up, so nothing was deleted.")
 	}
 }
 
@@ -1265,8 +1264,10 @@ func backupCurrentAndRestoreDatabase(
 	router: Router,
 	selectedTab: NavigationState.Tab,
 	disconnectCurrentDevice: Bool = false
-) async -> NodeBackupResult {
-	await backupCurrentDatabase(forTargetNode: targetNodeNum, currentNodeNum: currentNodeNum, accessoryManager: accessoryManager)
+) async throws -> NodeBackupResult {
+	guard await backupCurrentDatabase(forTargetNode: targetNodeNum, currentNodeNum: currentNodeNum, accessoryManager: accessoryManager) else {
+		throw RadioSwitchBackupError()
+	}
 
 	// A restore replaces the whole shared store, so no other radio may keep writing to it
 	// (feature 021). The user reconnects them afterwards.

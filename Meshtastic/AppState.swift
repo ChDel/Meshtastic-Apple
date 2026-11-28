@@ -38,6 +38,16 @@ extension NSNotification.Name {
 	static let otaDeviceNotice = NSNotification.Name("OTADeviceNotice")
 }
 
+/// A route with no main window of its own: a button in the visionOS spatial map volume or
+/// immersive space. The active main window takes it. Notification taps and Control Center
+/// controls go through `AppState.windows` instead, to the window of the radio they're about.
+struct PendingRoute: Equatable {
+	let id = UUID()
+	let url: URL
+	/// The window that takes it also comes to the front, for a route asked for from another window.
+	var bringForward = false
+}
+
 class AppState: ObservableObject {
 
 	/// The open windows' routers, which deep links and notification taps go through (T308). A
@@ -45,6 +55,16 @@ class AppState: ObservableObject {
 	let windows = WindowRouters()
 	/// Which radios' windows the Mac has opened (T310).
 	let radioWindowTracker = RadioWindowTracker()
+	/// Set by a button in the visionOS spatial map volume or immersive space. Claimed by the
+	/// active main window.
+	@Published var pendingRoute: PendingRoute?
+	/// How many main windows are showing. Scene configuration names are nil on visionOS, so the
+	/// scene list can't tell a main window from the spatial map volume.
+	@Published var mainWindowCount = 0
+	/// A one-shot ask for the open main windows to come to the front, from a button on a panel in
+	/// the visionOS immersive space that stands in for a control only a window can show. Every main
+	/// window answers it.
+	@Published var mainWindowForwardRequest: UUID?
 	/// Initial tab for a debug performance seed, applied once by the first main window.
 	var launchNavigation: NavigationState?
 	@Published var unreadChannelMessages: Int
@@ -62,6 +82,10 @@ class AppState: ObservableObject {
 	/// switching nodes"). The databaseResetID bump alone runs AFTER the swap, which is
 	/// too late for subscriptions that are live during it.
 	@Published var isDatabaseResetting = false
+	/// True while StoreUpgrade brings older data into the store. Set together with
+	/// `isDatabaseResetting`, which keeps views off the store; this only changes what the
+	/// placeholder says.
+	@Published var isUpgradingStore = false
 	/// Bumped immediately after the SwiftData container is recreated (repointToFreshContainer)
 	/// so the scene body re-evaluates and `.modelContainer(...)` hands the NEW container to the
 	/// environment. @Query subscriptions then re-bind in place — no view teardown. This is the
@@ -133,5 +157,68 @@ class AppState: ObservableObject {
 	func takeLaunchNavigation() -> NavigationState? {
 		defer { launchNavigation = nil }
 		return launchNavigation
+	}
+
+	/// Hands the pending route to one window. The caller must already
+	/// be the window that should navigate; a second caller sees nil.
+	func claimPendingRoute() -> PendingRoute? {
+		guard let pendingRoute else { return nil }
+		self.pendingRoute = nil
+		return pendingRoute
+	}
+
+	/// Whether the visionOS showcase immersive space is showing. Only one may be open at a time.
+	@Published var showcaseOpen = false
+
+	/// Whether the visionOS cinema immersive space is showing.
+	@Published var cinemaOpen = false
+
+	/// How many spatial map volumes are showing: one at most, but counted rather than flagged
+	/// because the view is remade on a database reset and the new one can appear before the old
+	/// one is gone.
+	@Published var spatialMapWindowCount = 0
+
+	/// A node the spatial map volume should select once it is showing; claimed the same way.
+	@Published var spatialMapFocus: SpatialMapFocusRequest?
+
+	func claimSpatialMapFocus() -> Int64? {
+		guard let spatialMapFocus else { return nil }
+		self.spatialMapFocus = nil
+		return spatialMapFocus.nodeNum
+	}
+
+	/// Asks the spatial map volume to zoom in on the cinema's city rooftop or sky deck; claimed the
+	/// same way.
+	@Published var spatialMapRooftop: SpatialMapRooftopRequest?
+
+	/// The key the asked-for site is kept under, or nil when nothing was asked.
+	func claimSpatialMapRooftop() -> String? {
+		guard let spatialMapRooftop else { return nil }
+		self.spatialMapRooftop = nil
+		return spatialMapRooftop.siteKey
+	}
+
+	/// A trace route the spatial map volume should fly once it is showing; claimed the same way.
+	@Published var spatialMapRoute: SpatialMapRouteRequest?
+
+	func claimSpatialMapRoute() -> Int64? {
+		guard let spatialMapRoute else { return nil }
+		self.spatialMapRoute = nil
+		return spatialMapRoute.routeId
+	}
+
+	/// True from entering the cinema until it has closed and reopened the spatial map volume in
+	/// front of the viewer. The volume leaves focus and route requests unclaimed meanwhile, so the
+	/// reopened one takes them.
+	@Published var spatialMapReopening = false
+
+	/// What the cinema's front screen should show next, from a tap on one of the tent's boards;
+	/// claimed by the cinema the same way.
+	@Published var cinemaScreenRequest: CinemaScreenRequest?
+
+	func claimCinemaScreenRequest() -> CinemaScreenRequest? {
+		guard let cinemaScreenRequest else { return nil }
+		self.cinemaScreenRequest = nil
+		return cinemaScreenRequest
 	}
 }

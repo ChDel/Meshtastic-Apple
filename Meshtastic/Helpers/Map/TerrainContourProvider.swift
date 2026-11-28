@@ -35,6 +35,19 @@ struct TerrainContourLabel: Identifiable, Equatable {
 	static func == (lhs: TerrainContourLabel, rhs: TerrainContourLabel) -> Bool { lhs.id == rhs.id }
 }
 
+extension ContourLine {
+	/// The line's points as map coordinates, for the tile it was generated from.
+	func coordinates(z: Int, x: Int, y: Int) -> [CLLocationCoordinate2D] {
+		let n = Double(1 << z)
+		return points.map { point in
+			let wx = (Double(x) + point.x) / n
+			let wy = (Double(y) + point.y) / n
+			let lat = atan(sinh(.pi * (1 - 2 * wy))) * 180 / .pi
+			return CLLocationCoordinate2D(latitude: lat, longitude: wx * 360 - 180)
+		}
+	}
+}
+
 @MainActor
 final class TerrainContourProvider: ObservableObject {
 
@@ -57,7 +70,7 @@ final class TerrainContourProvider: ObservableObject {
 	/// generation stays small (≤ ~12 for a full screen).
 	private let maxGenerationTiles = 12
 
-	init(store: TerrainStore = TerrainStore()) {
+	init(store: TerrainStore = .shared) {
 		self.store = store
 	}
 
@@ -114,14 +127,6 @@ final class TerrainContourProvider: ObservableObject {
 			// the longest lines win the bounded label budget.
 			var labelCandidates: [(pointCount: Int, label: TerrainContourLabel)] = []
 			for entry in perTile {
-				let n = Double(1 << entry.tile.z)
-				func coordinate(_ point: CGPoint) -> CLLocationCoordinate2D {
-					let wx = (Double(entry.tile.x) + point.x) / n
-					let wy = (Double(entry.tile.y) + point.y) / n
-					let lon = wx * 360 - 180
-					let lat = atan(sinh(.pi * (1 - 2 * wy))) * 180 / .pi
-					return CLLocationCoordinate2D(latitude: lat, longitude: lon)
-				}
 				let coverage = coverageByTile["\(entry.tile.z)/\(entry.tile.x)/\(entry.tile.y)"]
 				func insideCoverage(_ c: CLLocationCoordinate2D) -> Bool {
 					guard let coverage else { return true }
@@ -129,7 +134,7 @@ final class TerrainContourProvider: ObservableObject {
 						c.latitude >= coverage.minLat && c.latitude <= coverage.maxLat
 				}
 				for (lineIndex, line) in entry.lines.enumerated() where line.points.count >= 2 {
-					let coordinates = line.points.map(coordinate)
+					let coordinates = line.coordinates(z: entry.tile.z, x: entry.tile.x, y: entry.tile.y)
 					// Clip to the downloaded boundary: split into in-bounds runs so
 					// contours end at the region edge instead of spilling past it.
 					var runs: [[CLLocationCoordinate2D]] = []
@@ -161,10 +166,7 @@ final class TerrainContourProvider: ObservableObject {
 					}
 				}
 			}
-			let labels = labelCandidates
-				.sorted { $0.pointCount > $1.pointCount }
-				.prefix(24)
-				.map(\.label)
+			let labels = Self.sparseLabels(labelCandidates, zoom: genZoom)
 			let built = TerrainContourGeometry(
 				minorLines: MKMultiPolyline(minor),
 				indexLines: MKMultiPolyline(index),
@@ -188,6 +190,31 @@ final class TerrainContourProvider: ObservableObject {
 				self.revision += 1
 			}
 		}
+	}
+
+	/// The labels to show, longest lines first, each at least `minTileSeparation` generation tiles
+	/// from the ones before it and at most `limit` in all, so they're spread out like a printed
+	/// map's rather than bunched where the lines crowd together. A generation tile is about half
+	/// the screen across.
+	nonisolated static func sparseLabels(
+		_ candidates: [(pointCount: Int, label: TerrainContourLabel)],
+		zoom: Int,
+		minTileSeparation: Double = 0.5,
+		limit: Int = 12
+	) -> [TerrainContourLabel] {
+		let scale = pow(2, Double(zoom))
+		func tilePoint(_ coordinate: CLLocationCoordinate2D) -> CGPoint {
+			let latitude = min(max(coordinate.latitude, -85), 85) * .pi / 180
+			return CGPoint(x: (coordinate.longitude + 180) / 360 * scale, y: (1 - log(tan(latitude) + 1 / cos(latitude)) / .pi) / 2 * scale)
+		}
+		var chosen: [(point: CGPoint, label: TerrainContourLabel)] = []
+		for candidate in candidates.sorted(by: { $0.pointCount > $1.pointCount }) {
+			guard chosen.count < limit else { break }
+			let point = tilePoint(candidate.label.coordinate)
+			guard !chosen.contains(where: { hypot($0.point.x - point.x, $0.point.y - point.y) < minTileSeparation }) else { continue }
+			chosen.append((point, candidate.label))
+		}
+		return chosen.map(\.label)
 	}
 
 	/// "1250 m" / "4000 ft" per the user's measurement system.

@@ -45,10 +45,15 @@ struct MeshMapMK: View {
 	@AppStorage("enableOfflineTiles") private var enableOfflineTiles = false
 	@AppStorage("enableMapClustering") private var enableMapClustering = true
 	@AppStorage("meshMapShowHillshade") private var showHillshade = false
+	@AppStorage("meshMapHillshadeSkyOcclusion") private var hillshadeSkyOcclusion = false
 	@AppStorage("meshMapShowContours") private var showContours = false
 	/// Contour generation + the shared TerrainStore behind hillshade and contours (spec 018).
 	@StateObject private var terrainContours = TerrainContourProvider()
 	@State private var hillshadeOverlay: HillshadeTileOverlay?
+	@AppStorage("meshMapShowWeatherRadar") private var showWeatherRadar = false
+	/// A new overlay each refresh period, so MapKit fetches the newest radar.
+	@State private var weatherRadarOverlay: WeatherRadarTileOverlay?
+	@ObservedObject private var weatherRadarAvailability = WeatherRadarAvailability.shared
 	/// Hide nodes whose latest position is reduced-precision (the ones drawn with a precision circle).
 	@AppStorage("enableMapPreciseLocationsOnly") private var preciseLocationsOnly = false
 	/// Map overlay configs
@@ -95,7 +100,19 @@ struct MeshMapMK: View {
 	@State private var selectedTraceRoute: TraceRouteEntity?
 	@State private var tracerouteOverlays: [ClusterMapOverlay] = []
 	@State private var tracerouteDecorations: [ClusterMapDecoration] = []
+	/// Hop badges and SNR labels for the drawn trace route; which ones show depends on the zoom.
+	@State private var tracerouteLayout: TraceRouteMapLayout?
+	@State private var tracerouteLayoutKey = ""
 	@State private var lastTraceRouteKey = "init"
+	/// Lines between nodes that hear each other directly, and their SNR pills.
+	@AppStorage("meshMapShowDirectLinks") private var showDirectLinks = false
+	@State private var linkOverlays: [ClusterMapOverlay] = []
+	@State private var linkLayout: NodeLinkMapLayout?
+	@State private var lastLinkKey = "init"
+	/// When the direct links were last fetched, so the 2 s position refresh fetches them less often.
+	@State private var lastLinkRefresh = Date.distantPast
+	/// Links fade over hours, so the regular refresh only needs to re-fetch them this often.
+	private static let linkRefreshInterval: TimeInterval = 15
 	/// Drives the guided 3D camera flythrough along the selected trace route.
 	@StateObject private var flyover = TraceRouteFlyover()
 	@AppStorage("enableMapWaypoints") private var showWaypoints = true
@@ -132,7 +149,7 @@ struct MeshMapMK: View {
 	@State var newWaypointCoord: CLLocationCoordinate2D?
 	@State var isMeshMap = true
 	@State private var showLegend = false
-	/// Site Planner coverage-estimate flow: the headless WebView+bridge runner and the form seed.
+	/// Site Planner coverage-estimate flow: the on-device runner and the form seed.
 	@StateObject private var coverageRunner = CoverageEstimateRunner()
 	@State private var coverageSeed: CoverageEstimateSeed?
 	@EnvironmentObject private var filters: NodeFilterParameters
@@ -187,6 +204,11 @@ struct MeshMapMK: View {
 	@MainActor
 	private func refreshPositionState(force: Bool = false) {
 		allLatestPositions = fetchLatestPositions()
+		// Before the change check: links also change with signal and age, not just positions.
+		// Filter, toggle, radio and appearance changes force it; otherwise every 15 s is enough.
+		if force || Date().timeIntervalSince(lastLinkRefresh) >= Self.linkRefreshInterval {
+			rebuildLinkContent()
+		}
 		let state = visiblePositionState
 		guard force || state.key != appliedPositionStateKey else { return }
 		appliedPositionStateKey = state.key
@@ -299,7 +321,7 @@ struct MeshMapMK: View {
 			showsTraffic: showTraffic,
 			showsPointsOfInterest: showPointsOfInterest,
 			showsUserLocation: showUserLocation && isMapVisible,
-			controlsBottomInset: 72   // lift compass + pitch toggle above the bottom button bar
+			controlsBottomInset: 32   // clear of the map's Legal and Maps marks in the bottom-leading corner
 		)
 	}
 
@@ -487,34 +509,20 @@ struct MeshMapMK: View {
 					flyover.stop()
 				}
 			}
-				.sheet(item: $selectedNode) { selection in
+				.hostedSheet(item: $selectedNode) { selection in
 					if let node = getNodeInfo(id: selection.id, context: context) {
-						NavigationStack {
+						SheetNavigationStack {
 							NodeDetail(node: node, nodeNum: selection.id, showMapLink: false)
 								.trackScreen(.nodeDetail)
+								.sheetCloseButton()
 						}
-						#if targetEnvironment(macCatalyst)
-							.overlay(alignment: .topLeading) {
-								Button {
-									selectedNode = nil
-								} label: {
-									Image(systemName: "xmark.circle.fill")
-										.font(.system(size: 34))
-									.symbolRenderingMode(.palette)
-									.foregroundStyle(.white, Color(.systemGray3))
-							}
-							.buttonStyle(.plain)
-							.padding(.top, 12)
-							.padding(.leading, 14)
-						}
-						#endif
 						.presentationDetents([.large])
 						#if !targetEnvironment(macCatalyst)
 						.presentationDragIndicator(.visible)
 						#endif
 					}
 				}
-				.sheet(item: $colocatedStack, onDismiss: {
+				.hostedSheet(item: $colocatedStack, onDismiss: {
 					// Open the chosen item only after the picker has fully dismissed, so the two
 					// sheets don't fight over presentation.
 					if let selection = pendingColocatedSelection {
@@ -522,7 +530,7 @@ struct MeshMapMK: View {
 						open(selection)
 					}
 				}) { stack in
-					NavigationStack {
+					SheetNavigationStack {
 						List(stack.items) { item in
 							Button {
 								pendingColocatedSelection = item
@@ -553,7 +561,7 @@ struct MeshMapMK: View {
 					.presentationDragIndicator(.visible)
 					#endif
 				}
-				.sheet(item: $selectedWaypoint) { selection in
+				.hostedSheet(item: $selectedWaypoint) { selection in
 					WaypointForm(waypoint: selection)
 						.environmentObject(accessoryManager)
 						.trackScreen(.waypoint)
@@ -562,7 +570,7 @@ struct MeshMapMK: View {
 						.presentationDragIndicator(.visible)
 						#endif
 				}
-				.sheet(item: $editingWaypoint) { selection in
+				.hostedSheet(item: $editingWaypoint) { selection in
 					WaypointForm(waypoint: selection, editMode: true)
 						.environmentObject(accessoryManager)
 						.trackScreen(.waypoint)
@@ -572,7 +580,7 @@ struct MeshMapMK: View {
 						#endif
 				}
 
-				.sheet(isPresented: $editingSettings) {
+				.hostedSheet(isPresented: $editingSettings) {
 					MapSettingsForm(traffic: $showTraffic, pointsOfInterest: $showPointsOfInterest, mapLayer: $selectedMapLayer, meshMap: $isMeshMap, enabledOverlayConfigs: $enabledOverlayConfigs)
 				}
 				.onChange(of: router.mapState) {
@@ -596,13 +604,13 @@ struct MeshMapMK: View {
 						return
 					}
 				}
-				.sheet(isPresented: $editingFilters) {
+				.hostedSheet(isPresented: $editingFilters) {
 					NodeListFilter(
 						filterTitle: "Map Filters",
 						filters: filters
 					)
 				}
-				.sheet(isPresented: $showLegend) {
+				.hostedSheet(isPresented: $showLegend) {
 					MapLegend(isMeshMap: true)
 						.trackScreen(.mapLegend)
 						.presentationDetents([.large])
@@ -612,7 +620,7 @@ struct MeshMapMK: View {
 						#endif
 						.presentationBackgroundInteraction(.enabled(upThrough: .medium))
 				}
-				.sheet(item: $coverageSeed) { seed in
+				.hostedSheet(item: $coverageSeed) { seed in
 					CoverageEstimateForm(seed: seed, runner: coverageRunner)
 						.trackScreen(.coverageEstimate)
 						.presentationDetents([.large])
@@ -620,9 +628,19 @@ struct MeshMapMK: View {
 						.presentationDragIndicator(.visible)
 						#endif
 				}
-				.safeAreaInset(edge: .bottom, alignment: .trailing) {
-					HStack(spacing: 12) {
-						Spacer()
+				.overlay(alignment: .bottomTrailing) {
+					MapControlBar {
+						#if os(visionOS)
+						if supportsMultipleWindows {
+							Button(action: {
+								openWindow(id: SpatialMapScene.id, value: SpatialMapSceneKey.shared)
+							}) {
+								Image("custom.map.wheel")
+							}
+							.accessibilityLabel(String(localized: "Open 3D map", comment: "VoiceOver label for the button that opens the spatial map volume"))
+							.accessibilityHint(String(localized: "Shows the mesh on a terrain model in a volume.", comment: "VoiceOver hint for the button that opens the spatial map volume"))
+						}
+						#endif
 						Button(action: {
 							presentCoverageEstimateFromMap()
 						}) {
@@ -630,7 +648,6 @@ struct MeshMapMK: View {
 						}
 						.accessibilityLabel(String(localized: "Estimate coverage", comment: "VoiceOver label for the coverage estimate button"))
 						.accessibilityHint(String(localized: "Runs a Site Planner coverage estimate and adds it to the map.", comment: "VoiceOver hint for the coverage estimate button"))
-						.glassButtonStyle()
 						Button(action: {
 							withAnimation {
 								editingFilters = !editingFilters
@@ -640,7 +657,6 @@ struct MeshMapMK: View {
 						}
 						.accessibilityLabel(editingFilters ? String(localized: "Hide node filters", comment: "VoiceOver label to hide map node filters") : String(localized: "Show node filters", comment: "VoiceOver label to show map node filters"))
 						.accessibilityHint(editingFilters ? String(localized: "Hides the node filter options.", comment: "VoiceOver hint to hide map node filters") : String(localized: "Shows the node filter options.", comment: "VoiceOver hint to show map node filters"))
-						.glassButtonStyle()
 						Button(action: {
 							withAnimation {
 								showLegend = !showLegend
@@ -650,7 +666,6 @@ struct MeshMapMK: View {
 						}
 						.accessibilityLabel(showLegend ? String(localized: "Hide map legend", comment: "VoiceOver label to hide the map legend") : String(localized: "Show map legend", comment: "VoiceOver label to show the map legend"))
 						.accessibilityHint(showLegend ? String(localized: "Hides the map legend.", comment: "VoiceOver hint to hide the map legend") : String(localized: "Shows the map legend.", comment: "VoiceOver hint to show the map legend"))
-						.glassButtonStyle()
 						Button(action: {
 							withAnimation {
 								editingSettings = !editingSettings
@@ -660,11 +675,10 @@ struct MeshMapMK: View {
 						}
 						.accessibilityLabel(editingSettings ? String(localized: "Hide map settings", comment: "VoiceOver label to hide the map settings panel") : String(localized: "Show map settings", comment: "VoiceOver label to show the map settings panel"))
 						.accessibilityHint(editingSettings ? String(localized: "Hides the map settings panel.", comment: "VoiceOver hint to hide the map settings panel") : String(localized: "Shows the map settings panel.", comment: "VoiceOver hint to show the map settings panel"))
-						.glassButtonStyle()
 					}
-					.controlSize(.regular)
-					.padding(.horizontal, 12)
-					.padding(.vertical, 8)
+					.padding(.trailing, 12)
+					// Level with the round buttons on the leading side.
+					.padding(.bottom, 32)
 				}
 	}
 
@@ -687,6 +701,7 @@ struct MeshMapMK: View {
 			}
 			.onChange(of: accessoryManager.nodeNum(for: windowRadio)) {
 				syncFallbackLocation()
+				rebuildLinkContent()
 			}
 			.onChange(of: accessoryManager.isInBackground) {
 				// Foreground/background flips isMapVisible; refresh so the overlay-bearing
@@ -751,6 +766,10 @@ struct MeshMapMK: View {
 				visiblePositionSnapshots = []
 			}
 		}
+		.onReceive(NotificationCenter.default.publisher(for: NodeDisplayNameStore.didChangeNotification)) { _ in
+			// Labels and the coincident picker's order come from display names.
+			refreshPositionState(force: true)
+		}
 		.onReceive(NotificationCenter.default.publisher(for: Foundation.Notification.Name.mapDataFileDeleted)) { notification in
 			if let deletedFileId = notification.object as? UUID {
 				enabledOverlayConfigs.remove(deletedFileId)
@@ -768,6 +787,11 @@ struct MeshMapMK: View {
 		mapWithDataHooks
 			.onChange(of: colorScheme) {
 				rebuildHillshadeOverlay()
+				rebuildTraceRouteContent()
+				rebuildLinkContent()
+			}
+			.onChange(of: showDirectLinks) {
+				rebuildLinkContent()
 			}
 			.onChange(of: offlineMapConnectivity.isNetworkAvailable) {
 				rebuildAllMapContent()
@@ -798,8 +822,27 @@ struct MeshMapMK: View {
 				reloadOfflineSource()
 				refreshTerrainSources()
 			}
+			.onChange(of: hillshadeSkyOcclusion) {
+				rebuildHillshadeOverlay()
+			}
 			.onChange(of: showHillshade) {
 				rebuildHillshadeOverlay()
+			}
+			.task(id: isMapVisible && showWeatherRadar) {
+				// Fetch the radar again each refresh period while it's on screen.
+				guard isMapVisible, showWeatherRadar else {
+					weatherRadarOverlay = nil
+					return
+				}
+				while !Task.isCancelled {
+					// Checked each time, so the radar follows the phone in and out of coverage.
+					await weatherRadarAvailability.refresh()
+					weatherRadarOverlay = weatherRadarAvailability.isOffered
+						? WeatherRadarTileOverlay(refreshPeriod: WeatherRadar.refreshPeriod())
+						: nil
+					let next = Double(WeatherRadar.refreshPeriod() + 1) * WeatherRadar.refreshInterval
+					try? await Task.sleep(for: .seconds(max(1, next - Date.now.timeIntervalSince1970)))
+				}
 			}
 			.onChange(of: showContours) {
 				updateContoursIfNeeded()
@@ -815,22 +858,25 @@ struct MeshMapMK: View {
 				ToolbarItem(placement: .topBarLeading) {
 					MeshtasticLogo()
 				}
-				ToolbarItem(placement: .topBarTrailing) {
-					HStack {
-						if supportsMultipleWindows && showOpenWindowButton && !isMapWindowOpen {
-							Button {
-								if router.selectedTab == .map {
-									router.selectedTab = .nodes
-								}
-								openWindow(id: "meshmap-window")
-								isMapWindowOpen = true
-							} label: {
-								Image(systemName: "macwindow.badge.plus")
+				// The window button and the indicator are separate items, so each gets its own
+				// glass. In one item they shared a single circle on the open iPhone Duo, too
+				// small for both.
+				if supportsMultipleWindows && showOpenWindowButton && !isMapWindowOpen {
+					ToolbarItem(placement: .topBarTrailing) {
+						Button {
+							if router.selectedTab == .map {
+								router.selectedTab = .nodes
 							}
-							.accessibilityLabel(String(localized: "Open map in new window", comment: "VoiceOver label for the open map in a new window button"))
+							openWindow(id: "meshmap-window")
+							isMapWindowOpen = true
+						} label: {
+							Image(systemName: "macwindow.badge.plus")
 						}
-						WindowConnectedDevice()
+						.accessibilityLabel(String(localized: "Open map in new window", comment: "VoiceOver label for the open map in a new window button"))
 					}
+				}
+				ToolbarItem(placement: .topBarTrailing) {
+					WindowConnectedDevice()
 				}
 			}
 			.toolbarBackground(.hidden, for: .navigationBar)
@@ -937,7 +983,7 @@ struct MeshMapMK: View {
 			loRaConfig: connectedLoRaConfig,
 			primaryChannelName: connectedPrimaryChannelName
 		)
-		coverageSeed = CoverageEstimateSeed(parameters: params, nodeCoordinate: coordinate, nodeAltitude: altitude, mapCenter: visibleRegion?.center)
+		coverageSeed = CoverageEstimateSeed(parameters: params, nodeCoordinate: coordinate, nodeAltitude: altitude, mapCenter: visibleRegion?.center, nodeNum: nodeNum)
 		if let coordinate {
 			cameraCommand = ClusterMapCameraCommand(
 				id: UUID(),
@@ -1265,6 +1311,15 @@ struct MeshMapMK: View {
 									return result
 								}
 
+								/// NOAA radar over the lower 48, while it's on, offered, and there's a network to fetch it.
+								private var weatherRadarOverlays: [ClusterMapOverlay] {
+									guard showWeatherRadar, offlineMapConnectivity.isNetworkAvailable, let weatherRadarOverlay else { return [] }
+									// On the hybrid map MapKit doesn't draw an above-roads tile overlay that goes past
+									// zoom 12, so there the radar goes over the labels.
+									let level: MKOverlayLevel = selectedMapLayer == .hybrid ? .aboveLabels : .aboveRoads
+									return [ClusterMapOverlay(id: "weather-radar-\(ObjectIdentifier(weatherRadarOverlay).hashValue)", overlay: weatherRadarOverlay, style: ClusterMapOverlayStyle(level: level))]
+								}
+
 								/// Re-point the terrain store at downloaded terrain, then refresh dependents.
 								private func refreshTerrainSources() {
 									let sources = offlineMapManager.terrainSources()
@@ -1286,7 +1341,8 @@ struct MeshMapMK: View {
 									hillshadeOverlay = HillshadeTileOverlay(
 										store: terrainContours.store,
 										darkAppearance: colorScheme == .dark,
-										cacheDirectory: offlineMapManager.terrainHillshadeCacheDirectory(dark: colorScheme == .dark)
+										cacheDirectory: offlineMapManager.terrainHillshadeCacheDirectory(dark: colorScheme == .dark, skyOcclusion: hillshadeSkyOcclusion),
+										skyOcclusion: hillshadeSkyOcclusion
 									)
 								}
 
@@ -1302,20 +1358,54 @@ struct MeshMapMK: View {
 									var result = selectedTraceRoute != nil ? [] : offlineVectorOverlays
 									result += routeOverlays
 									result += tracerouteOverlays
+									// Links are hidden while a trace route is shown so the two sets of
+									// colored lines and pills can't be mixed up.
+									if selectedTraceRoute == nil { result += linkOverlays }
 									result += mapOverlays
 									result += geoJSONOverlays
 									result += geofenceOverlays
 									result += terrainOverlays
+									result += weatherRadarOverlays
 									return result
 								}
 
 								private func combinedMapDecorations() -> [ClusterMapDecoration] {
 									guard isMapVisible else { return [] }
 									var result = routeDecorations
+									if selectedTraceRoute == nil { result += linkLabelDecorations }
 									result += tracerouteDecorations
+									result += traceRouteLabelDecorations
 									result += geoJSONDecorations
 									result += terrainLabelDecorations
+									result += offlinePlaceLabelDecorations
 									return result
+								}
+
+								/// Place and water names from the offline map, while it stands in for the Apple
+								/// map with no network to draw Apple's names (display-only).
+								private var offlinePlaceLabelDecorations: [ClusterMapDecoration] {
+									guard shouldRenderOfflineMaps, !offlineMapConnectivity.isNetworkAvailable, selectedTraceRoute == nil,
+										  let region = visibleRegion else { return [] }
+									let dark = colorScheme == .dark
+									let zoom = Double(TerrainContourProvider.zoomLevel(for: region))
+									return OfflineMapLabels.visible(offlineVectors.labels, in: region, zoom: zoom).map { label in
+										let style = SpatialOfflineLabels.style(for: label.kind)
+										let halo = Color(SpatialOfflineLabels.haloColor(dark: dark))
+										return ClusterMapDecoration(
+											id: "offline-label-\(label.key)",
+											coordinate: label.coordinate,
+											content: AnyView(
+												Text(verbatim: style.uppercase ? label.name.uppercased() : label.name)
+													.font(Font(style.font))
+													.kerning(style.kern)
+													.foregroundColor(Color(SpatialOfflineLabels.textColor(for: label.kind, dark: dark)))
+													.shadow(color: halo, radius: 1)
+													.shadow(color: halo, radius: 1)
+													.fixedSize()
+													.allowsHitTesting(false)
+											)
+										)
+									}
 								}
 
 								/// Elevation labels for the index contours (display-only).
@@ -1352,9 +1442,28 @@ struct MeshMapMK: View {
 										if !geoJSONDecorations.isEmpty { geoJSONDecorations = [] }
 										return
 									}
+									// A layer can be tens of megabytes, so it loads off the main thread and the
+									// overlays appear when it's ready. A newer change of layers outranks an older one.
+									let configs = enabledOverlayConfigs
+									Task { @MainActor in
+										let content = await GeoJSONOverlayManager.shared.loadLayerContent(configs)
+										guard lastGeoJSONKey == key else { return }
+										applyGeoJSONContent(content)
+									}
+								}
+
+								private func applyGeoJSONContent(_ content: GeoJSONLayerContent) {
 									var overlays: [ClusterMapOverlay] = []
 									var decorations: [ClusterMapDecoration] = []
-									for styled in GeoJSONOverlayManager.shared.loadStyledFeaturesForConfigs(enabledOverlayConfigs) {
+									// Imported images go on first, and under the labels, so shapes and nodes stay readable.
+									for ground in content.grounds {
+										overlays.append(ClusterMapOverlay(
+											id: "geojson-ground-\(ground.id)",
+											overlay: ground.overlay,
+											style: ClusterMapOverlayStyle(level: .aboveRoads)
+										))
+									}
+									for styled in content.features {
 										let stroke = styled.strokeStyle
 										let style = ClusterMapOverlayStyle(
 											strokeUIColor: UIColor(styled.strokeColor),
@@ -1368,16 +1477,30 @@ struct MeshMapMK: View {
 										} else {
 											// Point yields one marker; MultiPoint yields one per sub-coordinate.
 											let radius = styled.feature.markerRadius
+											// A KMZ point that names an icon draws it, at the size the file asked for.
+											let icon = styled.feature.importedIconPath.flatMap { content.icons[$0] }
+											let iconSide = 32 * CGFloat(min(max(styled.feature.importedIconScale, 0.5), 3))
 											for (index, coordinate) in styled.feature.markerCoordinates.enumerated() {
-												decorations.append(ClusterMapDecoration(
-													id: "geojson-pt-\(styled.id)-\(index)",
-													coordinate: coordinate,
-													content: AnyView(
+												let content: AnyView
+												if let icon {
+													content = AnyView(
+														Image(uiImage: icon)
+															.resizable()
+															.scaledToFit()
+															.frame(width: iconSide, height: iconSide)
+													)
+												} else {
+													content = AnyView(
 														Circle()
 															.fill(styled.fillColor)
 															.overlay(Circle().stroke(styled.strokeColor, style: stroke))
 															.frame(width: radius * 2, height: radius * 2)
 													)
+												}
+												decorations.append(ClusterMapDecoration(
+													id: "geojson-pt-\(styled.id)-\(index)",
+													coordinate: coordinate,
+													content: content
 												))
 											}
 										}
@@ -1530,111 +1653,251 @@ struct MeshMapMK: View {
 		return legs
 	}
 
-	/// Per-leg line width, dash pattern, and dash phase for a trace-route polyline, keyed to signal
-	/// tier so degraded links are legible by shape and not only by the SNR hue. `baseDash` is the
-	/// leg's normal treatment (nil for the solid forward path, a fixed rhythm for the always-dashed
-	/// return path); every tier below good gets its own dash rhythm distinct from `baseDash`, so
-	/// fair/bad/none read differently from a good leg on both the forward and return path.
-	private struct TraceRouteLineStyle {
-		let width: CGFloat
-		let dash: [NSNumber]?
-		let phase: CGFloat
-	}
-
-	private func traceRouteLineStyle(
-		snr: Float,
-		preset: ModemPresets,
-		baseWidth: CGFloat,
-		baseDash: [NSNumber]?
-	) -> TraceRouteLineStyle {
-		switch getLoRaSignalStrength(snr: snr, rssi: 0, preset: preset) {
-		case .good:
-			return TraceRouteLineStyle(width: baseWidth, dash: baseDash, phase: 0)
-		case .fair:
-			return TraceRouteLineStyle(width: baseWidth - 0.5, dash: [10, 4], phase: 0)
-		case .bad:
-			return TraceRouteLineStyle(width: max(baseWidth - 1, 1), dash: [4, 4], phase: 3)
-		case .none:
-			return TraceRouteLineStyle(width: max(baseWidth - 1.5, 1), dash: [1, 5], phase: 6)
-		}
-	}
-
-	/// Build the forward (solid) + return (dashed) polylines and origin/target markers for the
-	/// selected trace route. Each leg is colored by that hop's SNR using the same signal-meter math
-	/// as the LoRa signal indicator (green/yellow/orange/red), and its width/dash rhythm now varies
-	/// with the same tier so signal quality isn't encoded by hue alone. Limited to nodes with a snapshot.
+	/// Build the forward and return polylines and the origin/target markers for the selected trace
+	/// route, and the layout the hop badges and SNR labels come from. Forward is solid orange (short
+	/// dashes where the SNR is unknown) and return dashed blue, the colors of the Forward route and
+	/// Return route headings, each with a dark edge so it reads on any basemap. SNR is shown by the
+	/// labels on the legs, not the line color. Limited to nodes with a snapshot.
 	private func rebuildTraceRouteContent() {
-		let key = selectedTraceRoute.map { "\($0.id)|\($0.nodePositions.count)" } ?? "none"
+		let dark = colorScheme == .dark
+		let key = selectedTraceRoute.map { "\($0.id)|\($0.nodePositions.count)|\(dark)" } ?? "none"
 		guard key != lastTraceRouteKey else { return }
 		lastTraceRouteKey = key
 		guard let route = selectedTraceRoute else {
 			if !tracerouteOverlays.isEmpty { tracerouteOverlays = [] }
 			if !tracerouteDecorations.isEmpty { tracerouteDecorations = [] }
+			tracerouteLayout = nil
 			return
 		}
 		var overlays: [ClusterMapOverlay] = []
 		var decorations: [ClusterMapDecoration] = []
 		let idKey = route.persistentModelID.hashValue
 		let modemPreset = ModemPresets(rawValue: UserDefaults.modemPreset) ?? .longFast
+		// Node names for the endpoint circles; the lines and badges only need numbers and positions.
+		let legs = TraceRouteLegs(route: route, preset: modemPreset) { num in
+			guard num != 0, num != TraceRouteLegs.unknownRepeaterNum else { return nil }
+			return router.cachedNodeInfo(id: num, context: context).map { TraceRouteLegs.NodeDetails(node: $0) }
+		}
+		let positions = route.nodePositionsByNum.compactMapValues { $0.coordinate }
+		let layout = TraceRouteMapLayout(legs: legs, positions: positions)
+		let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+		let forwardColor = UIColor(TraceRouteColors.forward).resolvedColor(with: traits)
+		let backColor = UIColor(TraceRouteColors.back).resolvedColor(with: traits)
+		let casing = UIColor.black.withAlphaComponent(dark ? 0.6 : 0.45)
 
-		// Forward (solid) — one polyline per leg, colored by the SNR measured at the node it arrives at.
-		let forward = route.forwardSignalPath
-		if forward.count >= 2 {
-			for i in 1..<forward.count {
-				var seg = [forward[i - 1].coordinate, forward[i].coordinate]
-				let style = traceRouteLineStyle(snr: forward[i].snr, preset: modemPreset, baseWidth: 4, baseDash: nil)
-				overlays.append(ClusterMapOverlay(
-					id: "traceroute-fwd-\(idKey)-\(i)",
-					overlay: MKPolyline(coordinates: &seg, count: 2),
-					style: ClusterMapOverlayStyle(
-						strokeUIColor: UIColor(getSnrColor(snr: forward[i].snr, preset: modemPreset)),
-						fillUIColor: nil,
-						lineWidth: style.width,
-						lineDash: style.dash,
-						lineDashPhase: style.phase,
-						lineCap: .round,
-						directional: true
-					)
-				))
-			}
+		for segment in layout.segments {
+			var seg = [segment.from, segment.to]
+			// Forward is solid unless its SNR is unknown; return is always dashed.
+			let dash: [NSNumber]? = segment.isBack ? [6, 6] : (segment.snr == nil ? [3, 6] : nil)
+			overlays.append(ClusterMapOverlay(
+				id: "traceroute-\(segment.id)-\(idKey)-\(dark)",
+				overlay: MKPolyline(coordinates: &seg, count: 2),
+				style: ClusterMapOverlayStyle(
+					strokeUIColor: segment.isBack ? backColor : forwardColor,
+					fillUIColor: nil,
+					lineWidth: segment.isBack ? 3.5 : 4,
+					lineDash: dash,
+					lineCap: .round,
+					directional: true,
+					casingUIColor: casing,
+					// Where both directions use a leg, each moves to its own side so both show.
+					sideOffset: layout.sharesLeg(segment) ? 4 : 0
+				)
+			))
 		}
-		// Return (dashed) — same per-leg signal coloring, plus the same tier-driven shape variation.
-		let back = route.backSignalPath
-		if back.count >= 2 {
-			for i in 1..<back.count {
-				var seg = [back[i - 1].coordinate, back[i].coordinate]
-				let style = traceRouteLineStyle(snr: back[i].snr, preset: modemPreset, baseWidth: 3, baseDash: [2, 8])
-				overlays.append(ClusterMapOverlay(
-					id: "traceroute-back-\(idKey)-\(i)",
-					overlay: MKPolyline(coordinates: &seg, count: 2),
-					style: ClusterMapOverlayStyle(
-						strokeUIColor: UIColor(getSnrColor(snr: back[i].snr, preset: modemPreset)),
-						fillUIColor: nil,
-						lineWidth: style.width,
-						lineDash: style.dash,
-						lineDashPhase: style.phase,
-						lineCap: .round,
-						directional: true
-					)
-				))
-			}
+		// Destination first so the origin draws on top when the two are close.
+		if let stop = legs.forward.last, let coordinate = positions[stop.num] {
+			decorations.append(ClusterMapDecoration(
+				id: "traceroute-target-\(idKey)",
+				coordinate: coordinate,
+				content: AnyView(TraceRouteEndpointMarker(stop: stop, ring: TraceRouteShareStyle.destinationRing)),
+				zPriority: TraceRouteZ.endpoint
+			))
 		}
-		let byNum = route.nodePositionsByNum
-		if let origin = byNum[route.fromNum]?.coordinate {
-			decorations.append(ClusterMapDecoration(id: "traceroute-origin-\(idKey)", coordinate: origin,
-			                                        content: AnyView(RouteEndpointMarker(color: .green))))
-		}
-		if let target = byNum[route.toNum]?.coordinate {
-			decorations.append(ClusterMapDecoration(id: "traceroute-target-\(idKey)", coordinate: target,
-			                                        content: AnyView(RouteEndpointMarker(color: .red))))
+		if let stop = legs.forward.first, let coordinate = positions[stop.num] {
+			decorations.append(ClusterMapDecoration(
+				id: "traceroute-origin-\(idKey)",
+				coordinate: coordinate,
+				content: AnyView(TraceRouteEndpointMarker(stop: stop, ring: TraceRouteShareStyle.originRing)),
+				zPriority: TraceRouteZ.endpoint
+			))
 		}
 		tracerouteOverlays = overlays
 		tracerouteDecorations = decorations
+		tracerouteLayout = layout
+		tracerouteLayoutKey = "\(idKey)"
 	}
 
-	/// Center/zoom the camera to fit the selected trace route's nodes. Drives the MKMapView directly
-	/// (not the `visibleRegion` binding) so the framing doesn't kick off a region-binding feedback
-	/// loop that re-renders `body` repeatedly (which pegs the main thread on Mac Catalyst).
+	/// Hop number badges and SNR labels for the drawn trace route, limited to the ones that fit at
+	/// the current zoom. Labels go first so the badges sit on top of them.
+	private var traceRouteLabelDecorations: [ClusterMapDecoration] {
+		guard let layout = tracerouteLayout, let region = visibleRegion else { return [] }
+		let rect = TraceRouteMapLayout.mapRect(for: region)
+		let preset = ModemPresets(rawValue: UserDefaults.modemPreset) ?? .longFast
+		let labels = layout.visibleLabels(in: rect).map { label in
+			ClusterMapDecoration(
+				id: "traceroute-label-\(label.id)-\(tracerouteLayoutKey)",
+				coordinate: label.coordinate,
+				content: AnyView(MapSnrLabel(snr: label.snr, color: getSnrColor(snr: label.snr, preset: preset))),
+				zPriority: TraceRouteZ.label
+			)
+		}
+		let badges = layout.visibleBadges(in: rect).map { badge in
+			ClusterMapDecoration(
+				id: "traceroute-badge-\(badge.id)-\(tracerouteLayoutKey)",
+				coordinate: badge.coordinate,
+				content: AnyView(TraceRouteHopBadge(number: badge.number, isBack: badge.isBack)),
+				zPriority: TraceRouteZ.badge
+			)
+		}
+		return labels + badges
+	}
+
+	/// Rebuild the direct link lines and pill layout when the links, their colors or their fade
+	/// changed. An unchanged line keeps its overlay object so the map doesn't redraw it.
+	private func rebuildLinkContent() {
+		lastLinkRefresh = Date()
+		let dark = colorScheme == .dark
+		let preset = ModemPresets(rawValue: UserDefaults.modemPreset) ?? .longFast
+		let links = showDirectLinks && isMapVisible ? currentLinks() : []
+		var parts = ["\(dark)", "\(preset.rawValue)"]
+		let styled = links.map { link -> StyledLink in
+			// Fade in steps so a refresh only rebuilds a line when its look changes.
+			let opacity = (link.opacity * 20).rounded() / 20
+			let pillFade = String(format: "%.2f,%.2f", (link.opacityAtA * 20).rounded() / 20, (link.opacityAtB * 20).rounded() / 20)
+			let signature = [
+				link.id,
+				link.snrAtA.map { String(format: "%.1f", $0) } ?? "-",
+				link.snrAtB.map { String(format: "%.1f", $0) } ?? "-",
+				String(format: "%.6f,%.6f,%.6f,%.6f", link.coordinateA.latitude, link.coordinateA.longitude, link.coordinateB.latitude, link.coordinateB.longitude),
+				"\(opacity)",
+				pillFade
+			].joined(separator: "|")
+			parts.append(signature)
+			return StyledLink(link: link, opacity: opacity, signature: signature)
+		}
+		let key = parts.joined(separator: ";")
+		guard key != lastLinkKey else { return }
+		lastLinkKey = key
+		guard !links.isEmpty else {
+			if !linkOverlays.isEmpty { linkOverlays = [] }
+			linkLayout = nil
+			return
+		}
+		let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+		var existing: [AnyHashable: ClusterMapOverlay] = [:]
+		for overlay in linkOverlays { existing[overlay.id] = overlay }
+		linkOverlays = styled.map { item in
+			let id = "link-\(item.signature)-\(dark)-\(preset.rawValue)"
+			if let overlay = existing[id] { return overlay }
+			var coordinates = [item.link.coordinateA, item.link.coordinateB]
+			let color = item.link.worstSnr.map { UIColor(getSnrColor(snr: $0, preset: preset)) } ?? .systemGray
+			return ClusterMapOverlay(
+				id: id,
+				overlay: MKPolyline(coordinates: &coordinates, count: 2),
+				style: ClusterMapOverlayStyle(
+					strokeUIColor: color.resolvedColor(with: traits).withAlphaComponent(item.opacity),
+					fillUIColor: nil,
+					lineWidth: 2.5,
+					// Dashed when only one direction is known.
+					lineDash: item.link.isOneWay ? [2, 7] : nil,
+					lineCap: .round,
+					level: .aboveRoads
+				)
+			)
+		}
+		linkLayout = NodeLinkMapLayout(links: links)
+	}
+
+	/// Links between nodes that hear each other directly, where both ends have a position on the
+	/// map. Two sources: nodes the connected radio heard with no hops, not over MQTT, in the last
+	/// 12 hours, and saved Neighbor Info reports from the last day that didn't come over MQTT.
+	private func currentLinks() -> [NodeLink] {
+		// The radios whose direct links are drawn (feature 021): the shown radio (D-21), whose view
+		// the nodes' own fields are; with every radio's data shown, each connected radio, from what
+		// it heard itself, since a node's fields then hold the best of every radio's.
+		let shown = ShownRadio.nodeNum
+		let radios = (shown.map { [$0] } ?? accessoryManager.connectedRadioNums)
+			.filter { $0 != 0 && accessoryManager.isRadioConnected(nodeNum: $0) }
+		guard !radios.isEmpty else { return [] }
+		let now = Date()
+		let epoch = Date.distantPast
+		// The radios' own direct links, by radio.
+		let directCutoff = now.addingTimeInterval(-NodeLinks.maxAge)
+		var heard: [Int64: [NodeLinkNodeRow]] = [:]
+		var nodes: [NodeInfoEntity] = []
+		if shown != nil, let radio = radios.first {
+			nodes = (try? context.fetch(FetchDescriptor<NodeInfoEntity>(
+				predicate: #Predicate<NodeInfoEntity> { $0.hopsAway == 0 && $0.viaMqtt == false && ($0.lastHeard ?? epoch) >= directCutoff }
+			))) ?? []
+			// SNR is checked by the link builder.
+			heard[radio] = nodes.map { NodeLinkNodeRow(num: $0.num, hopsAway: $0.hopsAway, viaMqtt: $0.viaMqtt, snr: $0.snr, lastHeard: $0.lastHeard) }
+		} else {
+			for radio in radios {
+				let observed = (try? context.fetch(FetchDescriptor<NodeObservationEntity>(
+					predicate: #Predicate<NodeObservationEntity> { $0.radioNum == radio && $0.hopsAway == 0 && $0.viaMqtt == false && ($0.lastHeard ?? epoch) >= directCutoff }
+				))) ?? []
+				heard[radio] = observed.map { NodeLinkNodeRow(num: $0.nodeNum, hopsAway: $0.hopsAway, viaMqtt: $0.viaMqtt, snr: $0.snr, lastHeard: $0.lastHeard) }
+			}
+		}
+		// Neighbor Info reports.
+		let reports = NodeLinks.reportRows(context: context, now: now)
+		// Nodes named in links that aren't already loaded, for their positions.
+		let loaded = Set(nodes.map(\.num))
+		let named = Set(heard.values.flatMap { $0.map(\.num) }).union(reports.flatMap { [$0.reporter, $0.neighbor] }).union(radios)
+		let missing = Array(named.subtracting(loaded))
+		if !missing.isEmpty {
+			nodes += (try? context.fetch(FetchDescriptor<NodeInfoEntity>(predicate: #Predicate<NodeInfoEntity> { missing.contains($0.num) }))) ?? []
+		}
+		// Ignored nodes aren't on the map. With a filter or search on, only draw links between
+		// nodes the filter still shows; the connected radios always count as shown.
+		nodes = nodes.filter { !$0.ignored }
+		if filters.isFiltering || !filters.searchText.isEmpty {
+			let shownNodes = Set(filteredPositions(from: mapEligiblePositions).compactMap { $0.nodePosition?.num })
+			nodes = nodes.filter { radios.contains($0.num) || shownNodes.contains($0.num) }
+		}
+		var positions: [Int64: CLLocationCoordinate2D] = [:]
+		for node in nodes where positions[node.num] == nil {
+			if let coordinate = node.latestPosition.flatMap(linkCoordinate(for:)) {
+				positions[node.num] = coordinate
+			}
+		}
+		var observations: [NodeLinkObservation] = []
+		for radio in radios {
+			let rows = (heard[radio] ?? []).filter { positions[$0.num] != nil }
+			observations += NodeLinks.directObservations(connectedNum: radio, nodes: rows, now: now)
+		}
+		observations += NodeLinks.reportedObservations(reports, now: now)
+		return NodeLinks.links(from: observations, positions: positions, now: now)
+	}
+
+	/// Where a node's pin is drawn, so a link ends on it; nil when the map hides that position.
+	private func linkCoordinate(for position: PositionEntity) -> CLLocationCoordinate2D? {
+		if position.isPreciseLocation { return position.nodeCoordinate }
+		guard position.isReducedPrecision, !preciseLocationsOnly else { return nil }
+		return position.nodeCoordinate
+	}
+
+	/// SNR pills for the direct links that fit at the current zoom.
+	private var linkLabelDecorations: [ClusterMapDecoration] {
+		guard let layout = linkLayout, let region = visibleRegion else { return [] }
+		let rect = TraceRouteMapLayout.mapRect(for: region)
+		let preset = ModemPresets(rawValue: UserDefaults.modemPreset) ?? .longFast
+		return layout.visibleLabels(in: rect).map { label in
+			ClusterMapDecoration(
+				id: "link-label-\(label.id)",
+				coordinate: label.coordinate,
+				content: AnyView(MapSnrLabel(snr: label.snr, color: getSnrColor(snr: label.snr, preset: preset)).opacity(label.opacity)),
+				zPriority: TraceRouteZ.linkLabel
+			)
+		}
+	}
+
+	/// Center/zoom the camera to fit the selected trace route's nodes, with the one-shot camera
+	/// command (not the `visibleRegion` binding, which doesn't move the map and would kick off a
+	/// region-binding feedback loop that re-renders `body` repeatedly). The command also replaces an
+	/// initial framing still waiting to be applied, which would otherwise take the camera back off
+	/// the route when the route is asked for as the map appears.
 	private func frameTraceRoute() {
 		guard let route = selectedTraceRoute else { return }
 		let coords = route.forwardCoordinates + route.backCoordinates
@@ -1648,11 +1911,10 @@ struct MeshMapMK: View {
 			longitudeDelta: max((maxLon - minLon) * 1.4, 0.02)
 		)
 		let region = MKCoordinateRegion(center: center, span: span)
-		if let mapView = flyover.mapView {
-			mapView.setRegion(region, animated: false)
-		} else {
-			visibleRegion = region
-		}
+		// The route's framing stands in for the initial one, so the positions coming in don't re-frame.
+		didInitialFrame = true
+		visibleRegion = region
+		cameraCommand = ClusterMapCameraCommand(id: UUID(), region: region)
 	}
 
 /// Build the offline basemap as native MKOverlays (earth fill + water/park fills + arterial roads)
@@ -1709,26 +1971,39 @@ struct MeshMapMK: View {
 
 		// 2b) Rivers/streams as centerlines, under the road network.
 		let linesByRole = Dictionary(grouping: offlineVectors.roads, by: { $0.role })
-		if let rivers = linesByRole[.river] {
-			let shapes = rivers.compactMap { line -> MKPolyline? in
+		// Small streams and rail sidings show only from `farBandZoom` on: a width of 0 hides an overlay.
+		let bandZoom = OfflineVectorTileProvider.farBandZoom
+		struct LineBand {
+			let id: String
+			let lines: [OfflineMapPolyline]
+			let widthAtZoom: (@Sendable (Double) -> CGFloat)?
+		}
+		func lineBands(_ role: OfflineFeatureRole, width: CGFloat) -> [LineBand] {
+			let lines = linesByRole[role] ?? []
+			return [LineBand(id: "far", lines: lines.filter { OfflineVectorTileProvider.isFar(minZoom: $0.minZoom) }, widthAtZoom: nil),
+					LineBand(id: "near", lines: lines.filter { !OfflineVectorTileProvider.isFar(minZoom: $0.minZoom) }, widthAtZoom: { $0 < bandZoom ? 0 : width })]
+		}
+		for band in lineBands(.river, width: 1.4) {
+			let shapes = band.lines.compactMap { line -> MKPolyline? in
 				guard line.coordinates.count >= 2 else { return nil }
 				var coords = line.coordinates
 				return MKPolyline(coordinates: &coords, count: coords.count)
 			}
 			if !shapes.isEmpty {
 				result.append(ClusterMapOverlay(
-					id: "offline-rivers",
+					id: "offline-rivers-\(band.id)",
 					overlay: MKMultiPolyline(shapes),
-					style: ClusterMapOverlayStyle(strokeUIColor: OfflineMapPalette.riverStroke(dark: dark), fillUIColor: nil, lineWidth: 1.4, level: .aboveRoads)
+					style: ClusterMapOverlayStyle(strokeUIColor: OfflineMapPalette.riverStroke(dark: dark), fillUIColor: nil, lineWidth: 1.4, level: .aboveRoads,
+												  widthAtZoom: band.widthAtZoom)
 				))
 			}
 		}
 
-		// 3) Roads, batched per role into MKMultiPolylines (keeps the dense grid to a few overlays).
-		let roadsByRole = linesByRole
-		func roadMultiPolyline(_ role: OfflineFeatureRole) -> MKMultiPolyline? {
-			guard let lines = roadsByRole[role] else { return nil }
-			let shapes = lines.compactMap { line -> MKPolyline? in
+		// 3) Roads, batched per role and structure into MKMultiPolylines (keeps the dense grid to a
+		// few overlays). Each batch is one color and width, so what draws over what comes from the
+		// order of the batches: tunnels, then roads on the ground by class, then bridges.
+		func roadMultiPolyline(_ role: OfflineFeatureRole, _ structure: OfflineRoadStructure) -> MKMultiPolyline? {
+			let shapes = (linesByRole[role] ?? []).filter { $0.structure == structure }.compactMap { line -> MKPolyline? in
 				guard line.coordinates.count >= 2 else { return nil }
 				var coords = line.coordinates
 				return MKPolyline(coordinates: &coords, count: coords.count)
@@ -1736,32 +2011,58 @@ struct MeshMapMK: View {
 			return shapes.isEmpty ? nil : MKMultiPolyline(shapes)
 		}
 		let roadClasses: [OfflineFeatureRole] = [.minorRoad, .mediumRoad, .majorRoad]
-		// Casing pass (light mode only) gives the Apple white-road-with-outline look.
+		// Tunnels first, under every road: faded and dashed, with no casing.
 		for role in roadClasses {
-			guard let casing = OfflineMapPalette.roadCasing(role, dark: dark), let multi = roadMultiPolyline(role) else { continue }
+			guard let stroke = OfflineMapPalette.tunnelStroke(role, dark: dark), let multi = roadMultiPolyline(role, .tunnel) else { continue }
 			result.append(ClusterMapOverlay(
-				id: "offline-road-casing-\(role)",
+				id: "offline-road-tunnel-\(role)",
 				overlay: multi,
-				style: ClusterMapOverlayStyle(strokeUIColor: casing, fillUIColor: nil, lineWidth: OfflineMapPalette.roadCasingWidth(role), lineCap: .round, level: .aboveRoads)
+				style: ClusterMapOverlayStyle(strokeUIColor: stroke, fillUIColor: nil, lineDash: [4, 3], lineCap: .butt, level: .aboveRoads,
+											  widthAtZoom: { OfflineMapPalette.roadWidth(role, zoom: $0) })
 			))
 		}
-		// Fill pass — white centerlines (light) / lighter-than-land gray (dark).
-		for role in roadClasses {
-			guard let fill = OfflineMapPalette.roadFill(role, dark: dark), let multi = roadMultiPolyline(role) else { continue }
-			result.append(ClusterMapOverlay(
-				id: "offline-road-fill-\(role)",
-				overlay: multi,
-				style: ClusterMapOverlayStyle(strokeUIColor: fill, fillUIColor: nil, lineWidth: OfflineMapPalette.roadWidth(role), lineCap: .round, level: .aboveRoads)
-			))
+		// Then the roads on the ground, and bridges over them, each a casing pass (light mode only,
+		// the Apple white-road-with-outline look) and a fill pass. Widths follow the zoom, and smaller
+		// roads are left out when zoomed out (see `roadWidthStops`).
+		for structure in [OfflineRoadStructure.surface, .bridge] {
+			let prefix = structure == .bridge ? "offline-road-bridge" : "offline-road"
+			for role in roadClasses {
+				guard let casing = OfflineMapPalette.roadCasing(role, dark: dark), let multi = roadMultiPolyline(role, structure) else { continue }
+				result.append(ClusterMapOverlay(
+					id: "\(prefix)-casing-\(role)",
+					overlay: multi,
+					style: ClusterMapOverlayStyle(strokeUIColor: casing, fillUIColor: nil, lineCap: .round, level: .aboveRoads,
+												  widthAtZoom: { OfflineMapPalette.roadCasingWidth(role, zoom: $0) })
+				))
+			}
+			// Fill pass — white centerlines (light) / lighter-than-land gray (dark).
+			for role in roadClasses {
+				guard let fill = OfflineMapPalette.roadFill(role, dark: dark), let multi = roadMultiPolyline(role, structure) else { continue }
+				result.append(ClusterMapOverlay(
+					id: "\(prefix)-fill-\(role)",
+					overlay: multi,
+					style: ClusterMapOverlayStyle(strokeUIColor: fill, fillUIColor: nil, lineCap: .round, level: .aboveRoads,
+												  widthAtZoom: { OfflineMapPalette.roadWidth(role, zoom: $0) })
+				))
+			}
 		}
 		// Rail + admin boundaries (single dashed stroke, both modes).
 		for role in [OfflineFeatureRole.rail, .boundary] {
-			guard let color = OfflineMapPalette.line(role, dark: dark), let multi = roadMultiPolyline(role) else { continue }
-			result.append(ClusterMapOverlay(
-				id: "offline-line-\(role)",
-				overlay: multi,
-				style: ClusterMapOverlayStyle(strokeUIColor: color, fillUIColor: nil, lineWidth: 1.0, lineDash: [2, 3], lineCap: .butt, level: .aboveRoads)
-			))
+			guard let color = OfflineMapPalette.line(role, dark: dark) else { continue }
+			for band in lineBands(role, width: 1.0) {
+				let shapes = band.lines.compactMap { line -> MKPolyline? in
+					guard line.coordinates.count >= 2 else { return nil }
+					var coords = line.coordinates
+					return MKPolyline(coordinates: &coords, count: coords.count)
+				}
+				guard !shapes.isEmpty else { continue }
+				result.append(ClusterMapOverlay(
+					id: "offline-line-\(role)-\(band.id)",
+					overlay: MKMultiPolyline(shapes),
+					style: ClusterMapOverlayStyle(strokeUIColor: color, fillUIColor: nil, lineWidth: 1.0, lineDash: [2, 3], lineCap: .butt, level: .aboveRoads,
+												  widthAtZoom: band.widthAtZoom)
+				))
+			}
 		}
 
 		offlineVectorOverlays = result
@@ -1775,8 +2076,11 @@ struct MeshMapMK: View {
 
 		// Reduced-precision accuracy circles, deduped by location + precision (lowest nodeNum wins).
 		var lowestNumForKey: [ReducedPrecisionMapCircleKey: Int64] = [:]
+		// The pins each circle is drawn for, so it hides while they're all clustered.
+		var ownersForKey: [ReducedPrecisionMapCircleKey: [AnyHashable]] = [:]
 		for snap in visiblePositionSnapshots where PositionEntity.reducedPrecisionBits ~= snap.precisionBits {
 			let key = ReducedPrecisionMapCircleKey(latitudeI: snap.latitudeI, longitudeI: snap.longitudeI, precisionBits: snap.precisionBits)
+			ownersForKey[key, default: []].append(AnyHashable(MeshMapItem.node(snap).id))
 			if let existing = lowestNumForKey[key] {
 				if snap.nodeNum < existing { lowestNumForKey[key] = snap.nodeNum }
 			} else {
@@ -1791,7 +2095,8 @@ struct MeshMapMK: View {
 			result.append(ClusterMapOverlay(
 				id: "circle-\(nodeNum)",
 				overlay: MKCircle(center: center, radius: radius),
-				style: ClusterMapOverlayStyle(strokeUIColor: .white, fillUIColor: color.withAlphaComponent(0.25), lineWidth: 1)
+				style: ClusterMapOverlayStyle(strokeUIColor: .white, fillUIColor: color.withAlphaComponent(0.25), lineWidth: 1),
+				owners: ownersForKey[key] ?? []
 			))
 		}
 
@@ -1817,11 +2122,9 @@ struct MeshMapMK: View {
 
 	private func makePositionSnapshots(from positions: [PositionEntity]) -> [MeshMapPositionSnapshot] {
 		positions.compactMap { position -> MeshMapPositionSnapshot? in
-			let coordinate: CLLocationCoordinate2D = if position.isPreciseLocation {
-				position.nodeCoordinate ?? LocationsHandler.DefaultLocation
-			} else {
-				position.fuzzedNodeCoordinate ?? LocationsHandler.DefaultLocation
-			}
+			// An imprecise node sits at the center of its precision circle. Nodes stacked on the same
+			// spot open a picker when tapped, so they don't need nudging apart to be tappable.
+			let coordinate = position.nodeCoordinate ?? LocationsHandler.DefaultLocation
 			let precisionBits = position.precisionBits
 			// Was `reducedPrecisionBits ~= precisionBits || precisionBits == 32`, which silently
 			// dropped positions with precisionBits == 0 (isPreciseLocation's other "precise" sentinel)
@@ -1837,7 +2140,7 @@ struct MeshMapMK: View {
 					longitudeI: position.longitudeI,
 				precisionBits: precisionBits,
 				nodeNum: nodeNum,
-				longName: node?.user?.longName ?? "?",
+				longName: node?.user?.localLongName ?? "?",
 				shortName: node?.user?.shortName,
 				isOnline: node?.isOnline ?? false,
 				viaMqtt: node?.viaMqtt ?? true,
@@ -1981,6 +2284,63 @@ private struct MeshMapMKNodePin: View, Equatable {
 				showsPulse: true
 			)
 		}
+	}
+}
+
+/// A direct link with the fade it is drawn at and the signature its overlay is keyed by.
+private struct StyledLink {
+	let link: NodeLink
+	let opacity: Double
+	let signature: String
+}
+
+// MARK: - Trace route hop badges and SNR labels
+
+/// Stacking order for the trace route markers: all above the node pins, endpoints on top, then
+/// the hop badges, then the SNR labels.
+private enum TraceRouteZ {
+	/// Direct link pills, under the trace route markers (the two are never shown together).
+	static let linkLabel = MKAnnotationViewZPriority(rawValue: 970)
+	static let label = MKAnnotationViewZPriority(rawValue: 980)
+	static let badge = MKAnnotationViewZPriority(rawValue: 990)
+	static let endpoint = MKAnnotationViewZPriority.max
+}
+
+/// Numbered badge for a trace route relay, in the color of its direction: filled orange on the way
+/// out, sitting up and to the right of the node, and outlined blue on the way back, down and to
+/// the right. A node on both paths shows both numbers.
+private struct TraceRouteHopBadge: View {
+	let number: Int
+	let isBack: Bool
+
+	var body: some View {
+		Text(verbatim: "\(number)")
+			.font(.system(size: 11, weight: .bold, design: .rounded))
+			.monospacedDigit()
+			// Black on the orange: white on it is too faint for digits this small.
+			.foregroundStyle(isBack ? Color.primary : Color.black)
+			.frame(minWidth: 18, minHeight: 18)
+			.background(Circle().fill(isBack ? Color(UIColor.systemBackground) : TraceRouteColors.forward))
+			.overlay(
+				Circle().strokeBorder(isBack ? TraceRouteColors.back : Color.white, lineWidth: isBack ? 2 : 1.5)
+			)
+			.shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5)
+			.padding(.leading, 30)
+			.padding(isBack ? .top : .bottom, 30)
+			.accessibilityHidden(true)
+	}
+}
+
+/// A trace route's origin or destination: the node's short name in a circle of its color, with the
+/// green (origin) or white (destination) ring used on the share image and in the hop chains.
+private struct TraceRouteEndpointMarker: View {
+	let stop: TraceRouteStop
+	let ring: Color
+
+	var body: some View {
+		TraceRouteShareNodeCircle(stop: stop, size: 28, ring: ring)
+			.shadow(color: .black.opacity(0.5), radius: 3, y: 1)
+			.accessibilityHidden(true)
 	}
 }
 

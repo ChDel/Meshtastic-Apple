@@ -286,7 +286,10 @@ private struct FirmwareContentView: View {
 			// INFO_UF2.TXT before anything is offered for writing.
 			if showsMaintenanceSection {
 				Section {
-					if showsBootloaderUpgrade {
+					if let bootloaderStatus {
+						bootloaderVersionRow(bootloaderStatus)
+					}
+					if showsBootloaderUpgrade && !(bootloaderStatus?.isUpToDate ?? false) {
 						Button {
 							showBootloaderUpgrade = true
 						} label: {
@@ -301,7 +304,7 @@ private struct FirmwareContentView: View {
 				} header: {
 					Text("Maintenance")
 				} footer: {
-					Text("OTAFIX is Meshtastic's improved nRF52 bootloader with faster, more reliable Bluetooth firmware updates. Factory erase wipes the radio's flash from its bootloader drive — the recovery path when firmware cannot boot.")
+					Text("The Meshtastic nRF52 Bootloader (formerly OTAFIX) makes Bluetooth firmware updates faster and more reliable. Factory erase wipes the radio's flash from its bootloader drive, and is the recovery path when firmware cannot boot.")
 				}
 			}
 		}
@@ -312,24 +315,28 @@ private struct FirmwareContentView: View {
 				firmwareList.refresh()
 			}
 		}
-		.sheet(isPresented: $showBootloaderUpgrade) {
-			BootloaderUpgradeView()
+		.hostedSheet(isPresented: $showBootloaderUpgrade) {
+			BootloaderUpgradeView(platformioTarget: firmwareTarget)
 		}
-		.sheet(isPresented: $showFactoryErase) {
+		.hostedSheet(isPresented: $showFactoryErase) {
 			FactoryEraseView()
 		}
-		.sheet(item: $rowInstallation) { installation in
+		.hostedSheet(item: $rowInstallation) { installation in
 			// UF2MassStorageView is left unnamed here and below: reflection already names it,
 			// and a second name would split its history in Error Tracking.
 			switch installation.type {
 			case .otaZip:
 				NRFDFUSheet(firmwareToFlash: installation.url)
 					.trackScreen(.nordicDFUUpdate)
+					// An update has to keep running and can't be backed out of mid-transfer, which a page
+					// on the cinema screen can't promise; it runs in the app window.
+					.hostedWindowOnly()
 			case .uf2:
 				UF2MassStorageView(fileURL: installation.url)
 			case .bin:
 				ESP32OTAIntroSheet(binFileURL: installation.url)
 					.trackScreen(.esp32Update)
+										.hostedWindowOnly()
 			}
 		}
 	}
@@ -448,6 +455,40 @@ private struct FirmwareContentView: View {
 		OTAFIXBootloader.supportsTarget(firmwareTarget)
 	}
 
+	/// The bootloader the radio reports, against the latest release. Nil when it reports none
+	/// (older firmware), and then the section is as it was before the field existed.
+	var bootloaderStatus: BootloaderStatus? {
+		guard let packed = node.metadata?.bootloaderVersion,
+			  let value = UInt32(exactly: packed) else { return nil }
+		return BootloaderStatus(packed: value, latestTag: MaintenanceUf2ManifestStore.shared.releaseTag)
+	}
+
+	func bootloaderVersionRow(_ status: BootloaderStatus) -> some View {
+		VStack(alignment: .leading, spacing: 12) {
+			VStack(alignment: .leading, spacing: 2) {
+				Text("Current Bootloader Version").font(.caption).foregroundColor(.secondary)
+				switch status.installed {
+				case .olderThanFirstReported:
+					Text("Older than \(BootloaderVersion.firstReported.description)")
+				case .version(let version):
+					Text(verbatim: version.description)
+				}
+			}
+			.accessibilityElement(children: .combine)
+			if let latest = status.latest {
+				VStack(alignment: .leading, spacing: 2) {
+					Text("Latest Bootloader Version").font(.caption).foregroundColor(.secondary)
+					if status.isUpToDate {
+						Text("\(latest.description), up to date")
+					} else {
+						Text(verbatim: latest.description)
+					}
+				}
+				.accessibilityElement(children: .combine)
+			}
+		}
+	}
+
 	var allowedTypes: [UTType] {
 		switch hardware.architecture.flatMap( {Architecture(rawValue: $0) }) {
 		case .esp32, .esp32C3, .esp32S3, .esp32C6:
@@ -503,17 +544,21 @@ private struct FirmwareContentView: View {
 				} catch {
 					Logger.services.error("Failed to load firmware file: \(error.localizedDescription)")
 				}
-			}.sheet(item: $showInstallationSheet) { type in
+			}.hostedSheet(item: $showInstallationSheet) { type in
 				if let locallyChosenFirmwareFile = self.locallyChosenFirmwareFile {
 					switch type {
 					case .otaZip:
 						NRFDFUSheet(firmwareToFlash: locallyChosenFirmwareFile)
 							.trackScreen(.nordicDFUUpdate)
+							// An update has to keep running and can't be backed out of mid-transfer, which a page
+							// on the cinema screen can't promise; it runs in the app window.
+							.hostedWindowOnly()
 					case .uf2:
 						UF2MassStorageView(fileURL: locallyChosenFirmwareFile)
 					case .bin:
 						ESP32OTAIntroSheet(binFileURL: locallyChosenFirmwareFile)
 							.trackScreen(.esp32Update)
+														.hostedWindowOnly()
 					}
 				}
 			}

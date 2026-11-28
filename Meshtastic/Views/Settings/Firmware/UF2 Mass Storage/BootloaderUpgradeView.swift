@@ -27,6 +27,9 @@ struct BootloaderUpgradeView: View {
 	@Environment(\.dismiss) var dismiss
 	@Environment(\.modelContext) var context
 
+	/// The connected node's build target, for boards whose stock bootloader shares another board's Board-ID.
+	var platformioTarget: String?
+
 	enum Phase: Equatable {
 		case idle
 		case resolved(boardID: String, image: MaintenanceUF2)
@@ -43,9 +46,10 @@ struct BootloaderUpgradeView: View {
 	/// The security-scoped drive URL from the folder picker. Access is started
 	/// when granted and stopped when this view goes away or a new pick begins.
 	@State private var driveURL: URL?
+	@State private var lastFault: BootloaderFault?
 
 	var body: some View {
-		NavigationStack {
+		SheetNavigationStack {
 			ScrollView {
 				VStack(spacing: 20) {
 
@@ -54,7 +58,7 @@ struct BootloaderUpgradeView: View {
 							.font(.title2)
 							.foregroundStyle(.blue)
 
-						Text("OTAFIX is Meshtastic's improved nRF52 bootloader with faster, more reliable Bluetooth firmware updates. The upgrade is written from the device's own bootloader drive.")
+						Text("The Meshtastic nRF52 Bootloader (formerly OTAFIX) makes Bluetooth firmware updates faster and more reliable. The upgrade is written from the device's own bootloader drive.")
 							.font(.callout)
 					}
 					.padding()
@@ -88,6 +92,10 @@ struct BootloaderUpgradeView: View {
 							.fixedSize(horizontal: false, vertical: true)
 
 						chooseDriveButton()
+
+						if let lastFault {
+							BootloaderFaultNotice(fault: lastFault)
+						}
 					}
 
 					Divider()
@@ -181,6 +189,7 @@ struct BootloaderUpgradeView: View {
 		} label: {
 			Label("Choose Bootloader Drive", systemImage: "externaldrive")
 		}
+		.hostedWindowOnly()
 		.buttonStyle(.borderedProminent)
 		.tint(.accentFill)
 		.controlSize(.large)
@@ -249,6 +258,7 @@ struct BootloaderUpgradeView: View {
 
 	private func handleDrivePick(_ result: Result<[URL], Error>) {
 		releaseDriveAccess()
+		lastFault = nil
 		do {
 			guard let url = try result.get().first else { return }
 			guard url.startAccessingSecurityScopedResource() else {
@@ -261,12 +271,13 @@ struct BootloaderUpgradeView: View {
 				phase = .failed(String(localized: "That folder is not a UF2 bootloader drive — no INFO_UF2.TXT found. Select the drive the device mounts in DFU mode."))
 				return
 			}
+			lastFault = BootloaderFaultNotice.record(fromInfoText: infoText)
 			guard let boardID = OTAFIXBootloader.parseBoardID(fromInfoText: infoText) else {
 				phase = .failed(String(localized: "INFO_UF2.TXT has no Board-ID line, so the board cannot be identified safely."))
 				return
 			}
-			guard let image = OTAFIXBootloader.image(forBoardID: boardID) else {
-				phase = .failed(String(localized: "No OTAFIX bootloader is available for board \"\(boardID)\". Nothing was written."))
+			guard let image = OTAFIXBootloader.image(forBoardID: boardID, platformioTarget: platformioTarget) else {
+				phase = .failed(String(localized: "No Meshtastic nRF52 Bootloader is available for board \"\(boardID)\". Nothing was written."))
 				return
 			}
 			phase = .resolved(boardID: boardID, image: image)

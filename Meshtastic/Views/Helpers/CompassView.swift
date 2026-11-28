@@ -16,6 +16,8 @@ struct CompassView: View {
 	let waypointLongName: String?
 	let waypointShortName: String?
 	let color: Color
+	/// Shown as a sheet it needs a close button; pushed onto a navigation stack it has Back.
+	var showsCloseButton = false
 
 	@ObservedObject private var locationsHandler = LocationsHandler.shared
 
@@ -74,10 +76,10 @@ struct CompassView: View {
 	}
 
 	var body: some View {
-		NavigationStack {
+		SheetNavigationStack {
 			ZStack {
 				VStack(spacing: 0) {
-				
+
 					if waypointLongName != nil || waypointLocation != nil {
 						Spacer()
 						VStack(spacing: 4) {
@@ -196,10 +198,12 @@ struct CompassView: View {
 				locationsHandler.startLocationUpdates()
 			}
 			.onDisappear {
+				// Location updates are app-wide (map, distances, position sharing) and stay on
+				// once started; only the heading is the compass's own.
 				locationsHandler.stopHeadingUpdates()
-				locationsHandler.stopLocationUpdates()
 			}
 			.navigationTitle("Compass")
+			.if(showsCloseButton) { $0.sheetCloseButton() }
 		}
 	}
 

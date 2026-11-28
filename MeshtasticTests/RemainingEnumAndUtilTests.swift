@@ -279,11 +279,6 @@ struct SerialConfigEnumsExtendedTests {
 		#expect(SerialModeTypes.nmea.description.contains("NMEA"))
 		#expect(SerialModeTypes.caltopo.description.contains("CALTOPO"))
 	}
-
-	@Test func timeoutIntervals_specificDescriptions() {
-		#expect(SerialTimeoutIntervals.fiveSeconds.description.contains("Five"))
-		#expect(SerialTimeoutIntervals.oneMinute.description.contains("Minute"))
-	}
 }
 
 // MARK: - AppSettingsEnums Extended Tests
@@ -293,12 +288,6 @@ struct AppSettingsEnumsExtendedTests {
 
 	@Test func mapTileServer_allCases_haveDescriptions() {
 		for server in MapTileServer.allCases {
-			#expect(!server.description.isEmpty)
-		}
-	}
-
-	@Test func mapOverlayServer_allCases_haveDescriptions() {
-		for server in MapOverlayServer.allCases {
 			#expect(!server.description.isEmpty)
 		}
 	}
@@ -500,7 +489,7 @@ struct CoTMessageParseRoundTripTests {
 struct MetricsTypesEnumTests {
 
 	@Test func allCases_count() {
-		#expect(MetricsTypes.allCases.count == 5)
+		#expect(MetricsTypes.allCases.count == 6)
 	}
 
 	@Test func allCases_haveNames() {

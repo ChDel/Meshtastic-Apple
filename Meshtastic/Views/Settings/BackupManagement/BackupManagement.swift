@@ -136,7 +136,7 @@ struct BackupManagement: View {
 		.onAppear {
 			refreshBackups()
 		}
-		.alert("Backup Failed", isPresented: Binding(
+		.hostedAlert("Backup Failed", isPresented: Binding(
 			get: { backupErrorMessage != nil },
 			set: { if !$0 { backupErrorMessage = nil } }
 		)) {
@@ -163,7 +163,7 @@ struct BackupManagement: View {
 				}
 			}
 		}
-		.alert("Restore Backup?", isPresented: Binding(
+		.hostedAlert("Restore Backup?", isPresented: Binding(
 			get: { entryToRestore != nil },
 			set: { if !$0 { entryToRestore = nil } }
 		), presenting: entryToRestore) { entry in
@@ -174,7 +174,7 @@ struct BackupManagement: View {
 		} message: { entry in
 			Text("Restoring \(entry.nodeName ?? "Node \(entry.nodeNum)")'s backup replaces the data of all your radios: \(ListFormatter.localizedString(byJoining: radiosReplacedByRestore.map(\.name))). They disconnect first.")
 		}
-		.alert("Delete Backup?", isPresented: $showDeleteConfirmation, presenting: entryToDelete) { entry in
+		.hostedAlert("Delete Backup?", isPresented: $showDeleteConfirmation, presenting: entryToDelete) { entry in
 			Button("Delete", role: .destructive) {
 				Task { @MainActor in
 					NodeBackupManager.shared.deleteBackup(forKey: entry.key)
@@ -185,7 +185,7 @@ struct BackupManagement: View {
 		} message: { entry in
 			Text("This will permanently delete the backup for \(entry.nodeName ?? "Node \(entry.nodeNum)") and free \(ByteCountFormatter.string(fromByteCount: entry.fileSize, countStyle: .file)) of storage.")
 		}
-		.alert("Restore Failed", isPresented: Binding(
+		.hostedAlert("Restore Failed", isPresented: Binding(
 			get: { restoreErrorMessage != nil },
 			set: { if !$0 { restoreErrorMessage = nil } }
 		)) {
@@ -225,15 +225,21 @@ struct BackupManagement: View {
 			let num = accessoryManager.radioNodeNum(for: windowRadio)
 			return num > 0 ? num : nil
 		}()
-		let restoreResult = await backupCurrentAndRestoreDatabase(
-			forNode: entry.nodeNum,
-			currentNodeNum: currentNodeNum,
-			accessoryManager: accessoryManager,
-			appState: accessoryManager.appState,
-			router: router,
-			selectedTab: .settings,
-			disconnectCurrentDevice: true
-		)
+		let restoreResult: NodeBackupResult
+		do {
+			restoreResult = try await backupCurrentAndRestoreDatabase(
+				forNode: entry.nodeNum,
+				currentNodeNum: currentNodeNum,
+				accessoryManager: accessoryManager,
+				appState: accessoryManager.appState,
+				router: router,
+				selectedTab: .settings,
+				disconnectCurrentDevice: true
+			)
+		} catch {
+			restoreErrorMessage = error.localizedDescription
+			return
+		}
 
 		switch restoreResult {
 		case .success:

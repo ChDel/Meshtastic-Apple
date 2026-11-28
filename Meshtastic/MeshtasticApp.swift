@@ -22,6 +22,12 @@ struct MeshtasticAppleApp: App {
 	private let persistenceController: PersistenceController?
 	private let accessoryManager: AccessoryManager
 	@Environment(\.scenePhase) var scenePhase
+	#if os(visionOS)
+	@Environment(\.openWindow) private var openWindow
+	/// The showcase's immersion: progressive by default, with mixed and full offered.
+	@State private var showcaseImmersion: any ImmersionStyle = ProgressiveImmersionStyle.progressive(0.35...1.0, initialAmount: 0.7)
+	@State private var cinemaImmersion: any ImmersionStyle = ProgressiveImmersionStyle.progressive(0.4...1.0, initialAmount: 1.0)
+	#endif
 
 	private static let isRunningTests = NSClassFromString("XCTestCase") != nil || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 	private static let isChirpyOTADemo: Bool = {
@@ -48,6 +54,9 @@ struct MeshtasticAppleApp: App {
 #endif
 
 		let appState = AppState()
+#if os(visionOS)
+		SpatialLookout.migrateEighthTurns()
+#endif
 
 		if Self.shouldInitializeAppServices {
 			// Initialize Datadog
@@ -109,6 +118,11 @@ struct MeshtasticAppleApp: App {
 #if os(iOS)
 		self.appDelegate.windows = appState.windows
 #endif
+		// Control Center controls open a screen the way a notification tap does: in the window
+		// of the radio it's about, or the first window to open (T308).
+		MeshScreenOpener.handler = { url in
+			appState.windows.route(url: url, manager: AccessoryManager.shared)
+		}
 
 #if DEBUG
 		if let persistenceController, let performanceSeedConfiguration {
@@ -127,6 +141,16 @@ struct MeshtasticAppleApp: App {
 #endif
 
 		if Self.shouldInitializeAppServices {
+			if let persistenceController {
+				// Older data is brought into the store after launch; see StoreUpgrade.
+				StoreUpgrade.startIfNeeded(persistence: persistenceController, appState: appState)
+				// One-time copy of the node number onto telemetry saved by earlier versions. Waits
+				// for the upgrade, which it would otherwise stop for.
+				Task {
+					await StoreUpgrade.waitUntilFinished()
+					TelemetryNodeNumBackfill.startIfNeeded(persistence: persistenceController, appState: appState)
+				}
+			}
 			// Initialize map data manager
 			MapDataManager.shared.initialize()
 
@@ -212,6 +236,65 @@ struct MeshtasticAppleApp: App {
 					try? await manager.connect(to: device)
 				}
 			}
+			// Simulator terrain: `--meshtastic-download-terrain minLon,minLat,maxLon,maxLat` downloads
+			// a terrain-only region for the box, the same way the Offline Maps screen does.
+			if let flagIndex = arguments.firstIndex(of: "--meshtastic-download-terrain"),
+			   arguments.indices.contains(flagIndex + 1) {
+				let parts = arguments[flagIndex + 1].split(separator: ",").compactMap { Double($0) }
+				if parts.count == 4 {
+					let bounds = GeoBounds(minLon: parts[0], minLat: parts[1], maxLon: parts[2], maxLat: parts[3])
+					Task {
+						try? await Task.sleep(for: .seconds(2))
+						OfflineMapManager.shared.loadIfNeeded()
+						OfflineMapManager.shared.startDownload(name: "Terrain", bounds: bounds, detail: .standard, includeBasemap: false, includeTerrain: true) { region in
+							Logger.services.info("🧪 [App] Terrain download \(region != nil ? "finished" : "failed", privacy: .public) (launch argument)")
+						}
+					}
+				}
+			}
+			// Simulator basemap: `--meshtastic-download-basemap minLon,minLat,maxLon,maxLat` downloads
+			// a basemap with terrain for the box, replacing the region it overlaps.
+			if let flagIndex = arguments.firstIndex(of: "--meshtastic-download-basemap"),
+			   arguments.indices.contains(flagIndex + 1) {
+				let parts = arguments[flagIndex + 1].split(separator: ",").compactMap { Double($0) }
+				if parts.count == 4 {
+					let bounds = GeoBounds(minLon: parts[0], minLat: parts[1], maxLon: parts[2], maxLat: parts[3])
+					Task {
+						try? await Task.sleep(for: .seconds(2))
+						let manager = OfflineMapManager.shared
+						manager.loadIfNeeded()
+						let replacing = manager.overlappingRegion(with: bounds)
+						manager.startDownload(name: "Basemap", bounds: bounds, detail: .standard, replacing: replacing) { region in
+							Logger.services.info("🧪 [App] Basemap download \(region != nil ? "finished" : "failed", privacy: .public) (launch argument)")
+						}
+					}
+				}
+			}
+			// Simulator map files: `--meshtastic-import-map-file <path>` imports a GeoJSON, KML or KMZ the
+			// same way Open In does, so the layer can be looked at without going through Files.
+			if let flagIndex = arguments.firstIndex(of: "--meshtastic-import-map-file"),
+			   arguments.indices.contains(flagIndex + 1) {
+				let url = URL(fileURLWithPath: arguments[flagIndex + 1])
+				Task {
+					try? await Task.sleep(for: .seconds(2))
+					do {
+						let metadata = try await MapDataManager.shared.processUploadedFile(from: url)
+						Logger.services.info("🧪 [App] Imported map file with \(metadata.overlayCount, privacy: .public) overlays (launch argument)")
+					} catch {
+						Logger.services.error("🧪 [App] Map file import failed: \(error.localizedDescription, privacy: .public) (launch argument)")
+					}
+				}
+			}
+			#if os(visionOS)
+			// Simulator screenshots: open the spatial map volume without tapping through the map.
+			if arguments.contains("--meshtastic-open-spatial-map") {
+				let openWindow = openWindow
+				Task {
+					try? await Task.sleep(for: .seconds(3))
+					openWindow(id: SpatialMapScene.id, value: SpatialMapSceneKey.shared)
+				}
+			}
+			#endif
 #endif
 		}
 	}
@@ -263,9 +346,12 @@ struct MeshtasticAppleApp: App {
 		}
 	}
 
+	/// The main window, so another window can open one when none is showing.
+	static let mainWindowID = RadioWindows.mainWindowID
+
 	var body: some Scene {
 		// The one window; on the Mac, the Connect window, beside each radio's own (D-19).
-		WindowGroup(id: RadioWindows.mainWindowID) {
+		WindowGroup(id: Self.mainWindowID) {
 			Group {
 			if Self.isRunningTests {
 				Color.clear
@@ -281,7 +367,13 @@ struct MeshtasticAppleApp: App {
 			} else if let persistenceController {
 				// Stays mounted across a node switch so this window's router survives.
 				// The SwiftData tree unmounts inside MainScene.
+				// Given here as well as on the scene below: on some iOS 17 devices the scene's
+				// objects never reach this view, and MainScene traps reading appState at launch.
 				MainScene(persistenceController: persistenceController)
+					.environmentObject(appState)
+					.environmentObject(accessoryManager)
+					.modifier(WindowLockdownScope())
+					.environmentObject(MeshtasticAPI.shared)
 			}
 			}
 			// The window's radio's lock-down state (T301).
@@ -292,6 +384,12 @@ struct MeshtasticAppleApp: App {
 			// backgrounding the demo must not touch (or force-unwrap) SwiftData.
 			guard Self.shouldInitializeAppServices, let persistenceController else { return }
 			accessoryManager.isInBackground = (newScenePhase == .background)
+			#if os(visionOS)
+			// Grows the Spatial Map's terrain with the mesh while the app is open.
+			SpatialTerrainKeeper.shared.setAppActive(newScenePhase == .active) { [appState] in
+				appState.isDatabaseResetting ? nil : persistenceController.container
+			}
+			#endif
 			switch newScenePhase {
 			case .background:
 				Logger.services.info("🎬 [App] Scene is in the background")
@@ -314,6 +412,12 @@ struct MeshtasticAppleApp: App {
 				MeshPackets.appIsActive = true
 				accessoryManager.appDidBecomeActive()
 				appState.refreshBadgeCount(context: persistenceController.container.mainContext)
+				#if os(visionOS)
+				// The cinema closed the main window and the app went to the background with the
+				// space up: if the reopen asked for on the way there was ignored, nothing else
+				// would open a window now.
+				CinemaScene.reopenMainWindowAfterBackground(openWindow, appState: appState)
+				#endif
 			@unknown default:
 				Logger.services.error("🍎 [App] Apple must have changed something")
 			}
@@ -362,6 +466,62 @@ struct MeshtasticAppleApp: App {
 		.windowResizability(.contentMinSize)
 		#if os(visionOS)
 		.windowStyle(.plain)
+		// Launching the app opens the main window, never this one.
+		.defaultLaunchBehavior(.suppressed)
+		#endif
+
+		#if os(visionOS)
+		// The mesh on a terrain model. Same gates as the Mesh Map window, and one constant key
+		// so every entry point brings the same volume forward.
+		WindowGroup("Spatial Map", id: SpatialMapScene.id, for: SpatialMapSceneKey.self) { _ in
+			if Self.shouldInitializeAppServices, let persistenceController, !appState.isDatabaseResetting {
+				EventFirmwareTintScope {
+					SpatialMapWindow()
+						.id(appState.databaseResetID)
+				}
+				.modelContainer(persistenceController.container)
+				.environmentObject(appState)
+				.environmentObject(accessoryManager)
+				.modifier(WindowLockdownScope())
+				.environmentObject(MeshtasticAPI.shared)
+			}
+		}
+		.windowStyle(.volumetric)
+		.defaultSize(width: SpatialVolumeFit.defaultSize.x, height: SpatialVolumeFit.defaultSize.y, depth: SpatialVolumeFit.defaultSize.z, in: .meters)
+		.windowResizability(.contentSize)
+		.volumeWorldAlignment(.gravityAligned)
+		.restorationBehavior(.disabled)
+		// visionOS launches into the last window that was closed. The volume is never the app's
+		// first window: launching opens the main window, which opens the volume.
+		.defaultLaunchBehavior(.suppressed)
+		.handlesExternalEvents(matching: [])
+
+		// The mesh as radios in a showcase. Same gates and environment as the spatial map volume.
+		ImmersiveSpace(id: ShowcaseScene.id) {
+			if Self.shouldInitializeAppServices, let persistenceController, !appState.isDatabaseResetting {
+				EventFirmwareTintScope {
+					ShowcaseSpace()
+						.id(appState.databaseResetID)
+				}
+				.modelContainer(persistenceController.container)
+				.environmentObject(appState)
+				.environmentObject(accessoryManager)
+				.modifier(WindowLockdownScope())
+				.environmentObject(MeshtasticAPI.shared)
+			}
+		}
+		.immersionStyle(selection: $showcaseImmersion, in: .mixed, .progressive(0.35...1.0, initialAmount: 0.7), .full)
+		.immersiveEnvironmentBehavior(.coexist)
+
+		// A 360° environment around the app's windows. Its whiteboard shows the team roster, from
+		// the store when there is one; CinemaSpace leaves the board out during a database reset.
+		ImmersiveSpace(id: CinemaScene.id) {
+			CinemaSpace(container: Self.shouldInitializeAppServices ? persistenceController?.container : nil)
+				.environmentObject(appState)
+				.environmentObject(accessoryManager)
+				.modifier(WindowLockdownScope())
+		}
+		.immersionStyle(selection: $cinemaImmersion, in: .progressive(0.4...1.0, initialAmount: 1.0), .full)
 		#endif
 	}
 }

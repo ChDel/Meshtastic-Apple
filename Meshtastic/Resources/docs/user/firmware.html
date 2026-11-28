@@ -7,9 +7,9 @@
   <link rel="stylesheet" href="../assets/docs.css">
 </head>
 <body data-page="firmware">
-<h1>Firmware Updates</h1>
+<h1 id="firmware-updates">Firmware Updates</h1>
 <p>The app can check for and install Meshtastic firmware updates directly on your connected radio over Bluetooth.</p>
-<h2>Checking for Updates</h2>
+<h2 id="checking-for-updates">Checking for Updates</h2>
 <ol>
 <li>Connect to your radio.</li>
 <li>Go to <strong>Settings → Firmware Updates</strong>.</li>
@@ -21,7 +21,7 @@
 <p>When you connect to a node running firmware older than the latest stable release, the app can send a firmware update notification. For hardware the app can update directly, tapping the notification opens <strong>Firmware Updates</strong> so you can review and start the OTA update. For hardware that needs an external updater, the notification tells you to use <strong>Meshtastic Flasher</strong> instead.</p>
 <p>The app remembers each node, hardware target, and stable version it has already notified you about, so it will not keep sending the same reminder.</p>
 <p>Some radios report a specialized firmware target that is not a separate entry in the hardware catalog. In that case, the app uses the base hardware entry for details such as the device name and processor architecture, but it keeps the radio's exact target when choosing downloads and local files. The suggested filename on the Firmware Updates screen uses that exact target, such as <code>firmware-thinknode_m1-inkhud-&lt;version&gt;.uf2</code>.</p>
-<h2>Installing an Update</h2>
+<h2 id="installing-an-update">Installing an Update</h2>
 <ol>
 <li>Tap <strong>Update Firmware</strong> when a newer version is available.</li>
 <li>The app downloads the correct firmware binary for your hardware.</li>
@@ -29,6 +29,7 @@
 <li>The radio reboots automatically when the update completes.</li>
 </ol>
 <p>For ESP32 BLE updates, the app waits for the radio's final verification response before showing success. If the radio reports an error or does not send the final success response, the app keeps the update in a failed state instead of treating the upload as complete.</p>
+<p>If an nRF52 Bluetooth update loses the radio partway, the app starts it over and shows <strong>Reconnecting...</strong>, up to three times. Bootloader 2.6.0 and later accept the fresh start.</p>
 <table>
 <thead>
 <tr>
@@ -61,26 +62,38 @@
 </tbody>
 </table>
 <p><strong>Do not close the app or move out of Bluetooth range during a firmware update.</strong></p>
-<h2>Upgrading the Bootloader (nRF52)</h2>
-<p>Radios with an nRF52 processor can install Meshtastic's OTAFIX bootloader, which makes Bluetooth firmware updates faster and more reliable. When your connected radio supports it, a <strong>Bootloader</strong> section appears on the Firmware Updates screen.</p>
+<h2 id="upgrading-the-bootloader-nrf52">Upgrading the Bootloader (nRF52)</h2>
+<p>Radios with an nRF52 processor can install the <a href="https://github.com/meshtastic/nRF52_Bootloader">Meshtastic nRF52 Bootloader</a> , which makes Bluetooth firmware updates faster and more reliable. When your connected radio supports it, a <strong>Bootloader</strong> section appears on the Firmware Updates screen.</p>
+<p>When the radio's firmware reports its bootloader version, the section shows it next to the latest release. A bootloader older than 2.6.0 shows as <strong>Older than 2.6.0</strong>, because releases before 2.6.0 all report the same number. When the radio already has the latest release, <strong>Upgrade Bootloader</strong> isn't shown. Radios on firmware that doesn't report the version show the section as before.</p>
 <ol>
-<li>Tap <strong>Upgrade Bootloader</strong> and follow the steps: reboot the radio into DFU mode (or double-press its reset button) and connect it to this device with a USB cable. The radio appears as a USB drive.</li>
-<li>Choose the radio's drive in the file picker. The app reads the drive's <code>INFO_UF2.TXT</code> file to identify the board — the board on the drive decides which image is installed, so the wrong file can never be written to your hardware.</li>
+<li>Tap <strong>Upgrade Bootloader</strong> and follow the steps: reboot the radio into DFU mode (or double-press its reset button) and connect it to this device with a USB cable. The radio appears as a USB drive. On the T1000-E and MeshTracker X1, hold the button for about 3 seconds while the radio powers on.</li>
+<li>Choose the radio's drive in the file picker. The app reads the drive's <code>INFO_UF2.TXT</code> file to identify the board, and the board on the drive decides which image is installed. A few boards ship a bootloader that reports another board's name, such as a Wio Tracker L1 Pro 1W reporting the plain L1. For those the app also uses the connected radio's model, so pick the drive of the radio you are connected to. The image's file name, shown before you install, names the board it was built for.</li>
 <li>Tap <strong>Install Bootloader Update</strong>. The app downloads the image for your board, checks it against the checksum published for that board, and writes it to the drive. The radio installs the bootloader and reboots itself.</li>
 </ol>
-<p>If the drive is not a bootloader drive, the board is not one OTAFIX supports, or the download does not match its checksum, nothing is written.</p>
+<p>If the drive is not a bootloader drive, the board is not one the bootloader supports, or the download does not match its checksum, nothing is written.</p>
 <p>The list of supported boards and the checksums it is verified against are refreshed from meshtastic.org in the background, so a newly supported board works without waiting for an app update. The app ships with a copy, so this screen still works offline.</p>
-<h2>Factory Erase (nRF52)</h2>
+<h2 id="factory-erase-nrf52">Factory Erase (nRF52)</h2>
 <p>Factory erase wipes an nRF52 radio from its bootloader drive — the owner, channels, identity keys, settings, Bluetooth bonds, and node database are permanently removed. Because it runs from the bootloader, it works on a radio whose firmware cannot boot, and it is the right way to wipe a radio before selling or handing it off.</p>
 <ol>
 <li>Tap <strong>Factory Erase</strong> in the Maintenance section, put the radio in DFU mode (double-press its reset button if the app cannot reach it), and connect it by USB.</li>
 <li>Choose the radio's drive in the file picker. The app reads the drive's <code>INFO_UF2.TXT</code> to choose the erase file, so the wrong file can never be written.</li>
 <li>Confirm the erase. The app downloads the file, checks it against its published checksum and against what the drive reported, and writes it to the drive. The radio erases itself.</li>
 </ol>
-<p>What happens next depends on the bootloader. A recent OTAFIX bootloader erases its own settings itself and keeps the installed firmware: the radio comes back as a bootloader drive for a few seconds, and unplugging it starts the firmware as a brand-new device. On older bootloaders only the SoftDevice and bootloader remain, so install firmware next from the Firmware Updates screen. Nothing is restored automatically either way.</p>
-<h2>During the Transfer</h2>
+<p>What happens next depends on the bootloader. A recent bootloader erases its own settings and keeps the installed firmware: the radio comes back as a bootloader drive for a few seconds, and unplugging it starts the firmware as a brand-new device. On older bootloaders only the SoftDevice and bootloader remain, so install firmware next from the Firmware Updates screen. Nothing is restored automatically either way.</p>
+<h2 id="bootloader-behavior-nrf52">Bootloader Behavior (nRF52)</h2>
+<p>With the Meshtastic nRF52 Bootloader 2.6.0 and later, the radio's drive works like this.</p>
+<ul>
+<li><strong>Backup.</strong> <code>CURRENT.UF2</code> is a copy of the installed firmware. Copy it off to keep a backup, or back onto the drive to reinstall it.</li>
+<li><strong>Screen.</strong> The title reads BOOTLOADER, ERASE, WRONG FILE or NO FIRMWARE, and a progress bar shows the copy.</li>
+<li><strong>Wrong file.</strong> A firmware file that would overwrite the Bluetooth stack is refused as WRONG FILE.</li>
+<li><strong>Interrupted copy.</strong> If the cable is pulled mid-copy, the radio has no firmware. Plug it in again and copy the firmware once more.</li>
+<li><strong>Idle.</strong> A radio with firmware boots it after 6 minutes in DFU mode with no activity. A radio with no firmware keeps waiting.</li>
+<li><strong>Single-button boards.</strong> On the T1000-E and MeshTracker X1, eject the drive to leave DFU mode without copying a file.</li>
+<li><strong>Last fault.</strong> After a Bluetooth stack fault, the next time the radio shows as a drive its <code>INFO_UF2.TXT</code> has a <code>Last-Fault</code> line, once. <strong>Upgrade Bootloader</strong> and <strong>Factory Erase</strong> show it when you choose the drive, and the app log keeps it. Include it when you report a problem with the radio.</li>
+</ul>
+<h2 id="during-the-transfer">During the Transfer</h2>
 <p>While a supported OTA transfer is active, the update screen rotates short tips, and you can tap <strong>Play Chirpy Hop</strong> to play without leaving the updater. Firmware progress remains visible above the game, and the back button returns to the normal update screen at any time. Keep the Meshtastic app in the foreground until the update finishes.</p>
-<h2>Update Channels</h2>
+<h2 id="update-channels">Update Channels</h2>
 <table>
 <thead>
 <tr>
@@ -100,17 +113,18 @@
 </tbody>
 </table>
 <p>Select the update channel in <strong>Settings → App Settings → Firmware Channel</strong>.</p>
-<h2>Event Firmware</h2>
+<h2 id="event-firmware">Event Firmware</h2>
 <p>Some radios ship with special <strong>event firmware</strong> for gatherings like DEF CON, FAB, Open Sauce, Hamvention, or Burning Man. When you connect to a device running event firmware, the Meshtastic logo in the navigation bar changes to the event artwork. The Connect screen also shows the event's human-readable name in the firmware section.</p>
 <p>Tap the event artwork to open the <strong>event info sheet</strong>, which shows the event's location, dates, useful links, and event firmware version. <strong>Use Event Theme</strong> applies event highlight colors to interactive controls and event fonts inside this dedicated surface. Standard navigation backgrounds remain unchanged.</p>
 <p>If new-node notifications are enabled, the app temporarily mutes them while you're connected to event firmware (events are busy — many nodes appear at once). It restores them when you return to standard firmware. A notification preference you had already turned off stays off.</p>
 <p>Event details are fetched from Meshtastic's servers with a persistent offline fallback, so a newly announced event can appear without an app update. Hosted artwork and links are restricted to HTTPS, and invalid content falls back to bundled artwork or the standard Meshtastic logo.</p>
 <p>The metadata feed is informational. The app does not download or install firmware packages from event metadata; updates continue to use the app's verified firmware workflow.</p>
-<h2>Troubleshooting</h2>
+<h2 id="troubleshooting">Troubleshooting</h2>
 <p><strong>Update fails mid-way</strong></p>
 <ul>
 <li>Keep the radio within 1–2 meters of your phone during the update.</li>
 <li>If the radio appears bricked after a failed update, it can usually be recovered using the <a href="https://flasher.meshtastic.org/">Meshtastic Flasher</a> on a computer.</li>
+<li>With bootloader 2.6.0 and later, a dropped Bluetooth update can start over without resetting the radio. A radio with no firmware waits for a Bluetooth update on battery. Plugged into a computer, it shows as the bootloader drive and does not advertise over Bluetooth; copy the firmware <code>.uf2</code> for your board onto the drive, or use the Meshtastic Flasher.</li>
 </ul>
 <p><strong>Firmware below the supported minimum</strong>
 The radio stays connected and the app shows the firmware update screen, with everything else blocked until the radio is updated. Update from that screen, or disconnect to use a different radio.</p>

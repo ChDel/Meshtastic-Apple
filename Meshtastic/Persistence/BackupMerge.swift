@@ -52,8 +52,10 @@ enum BackupMerge {
 		let newNodeNums = nodes.inserted
 		let users = try mergeUsers(from: backup, into: live, nodes: nodes.byNum, result: &result)
 		try mergeRadios(from: backup, into: live, nodes: nodes.byNum, result: &result)
-		try tagStoredHistory(from: backup, nodes: nodes.byNum, newNodeNums: newNodeNums, radioNum: radioNum)
-		try mergeNodeHistory(from: backup, into: live, nodes: &nodes.byNum, newNodeNums: newNodeNums, result: &result)
+		// Telemetry is tied to its node by `nodeNum`; a backup's older rows only by the relationship.
+		let backupTelemetry = Dictionary(grouping: try backup.fetch(FetchDescriptor<TelemetryEntity>()), by: { $0.ownerNodeNum ?? 0 })
+		try tagStoredHistory(from: backup, into: live, nodes: nodes.byNum, newNodeNums: newNodeNums, backupTelemetry: backupTelemetry, radioNum: radioNum)
+		try mergeNodeHistory(from: backup, into: live, nodes: &nodes.byNum, newNodeNums: newNodeNums, backupTelemetry: backupTelemetry, result: &result)
 		try mergeMessages(from: backup, into: live, users: users, radioNum: radioNum, result: &result)
 		try mergeKeyedRows(from: backup, into: live, radioNum: radioNum, result: &result)
 		if live.hasChanges {
@@ -133,7 +135,15 @@ enum BackupMerge {
 
 	/// Positions and telemetry the store already has from the backup's nodes get the backup's
 	/// radio among the radios that received them (D-21).
-	private static func tagStoredHistory(from backup: ModelContext, nodes: [Int64: NodeInfoEntity], newNodeNums: Set<Int64>, radioNum: Int64) throws {
+	// swiftlint:disable:next function_parameter_count
+	private static func tagStoredHistory(
+		from backup: ModelContext,
+		into live: ModelContext,
+		nodes: [Int64: NodeInfoEntity],
+		newNodeNums: Set<Int64>,
+		backupTelemetry: [Int64: [TelemetryEntity]],
+		radioNum: Int64
+	) throws {
 		for src in try backup.fetch(FetchDescriptor<NodeInfoEntity>()) where !newNodeNums.contains(src.num) {
 			guard let node = nodes[src.num] else { continue }
 			let positions = Dictionary(node.positions.map { (positionKey($0), $0) }, uniquingKeysWith: { first, _ in first })
@@ -141,8 +151,8 @@ enum BackupMerge {
 				guard let known = positions[positionKey(position)] else { continue }
 				known.receivedBy = ReceivedBy.adding(radioNum, to: known.receivedBy)
 			}
-			let telemetry = Dictionary(node.telemetries.map { (telemetryKey($0), $0) }, uniquingKeysWith: { first, _ in first })
-			for reading in src.telemetries {
+			let telemetry = Dictionary(try liveTelemetry(of: src.num, in: live).map { (telemetryKey($0), $0) }, uniquingKeysWith: { first, _ in first })
+			for reading in backupTelemetry[src.num] ?? [] {
 				guard let known = telemetry[telemetryKey(reading)] else { continue }
 				known.receivedBy = ReceivedBy.adding(radioNum, to: known.receivedBy)
 			}
@@ -150,7 +160,15 @@ enum BackupMerge {
 	}
 
 	/// Positions and telemetry by node, and metadata and PAX counts for nodes the store didn't have.
-	private static func mergeNodeHistory(from backup: ModelContext, into live: ModelContext, nodes: inout [Int64: NodeInfoEntity], newNodeNums: Set<Int64>, result: inout Result) throws {
+	// swiftlint:disable:next function_parameter_count
+	private static func mergeNodeHistory(
+		from backup: ModelContext,
+		into live: ModelContext,
+		nodes: inout [Int64: NodeInfoEntity],
+		newNodeNums: Set<Int64>,
+		backupTelemetry: [Int64: [TelemetryEntity]],
+		result: inout Result
+	) throws {
 		for src in try backup.fetch(FetchDescriptor<NodeInfoEntity>()) {
 			guard let node = nodes[src.num] else { continue }
 			let isNew = newNodeNums.contains(src.num)
@@ -165,10 +183,11 @@ enum BackupMerge {
 				live.insert(dst)
 				result.positions += 1
 			}
-			let knownTelemetry = Set((isNew ? [] : node.telemetries).map { telemetryKey($0) })
-			for telemetry in src.telemetries where !knownTelemetry.contains(telemetryKey(telemetry)) {
+			let knownTelemetry = Set(try (isNew ? [] : liveTelemetry(of: src.num, in: live)).map { telemetryKey($0) })
+			for telemetry in backupTelemetry[src.num] ?? [] where !knownTelemetry.contains(telemetryKey(telemetry)) {
+				// Tied by number, not the relationship (which would load all the node's telemetry).
 				let dst = NodeBackupManager.copied(telemetry)
-				dst.nodeTelemetry = node
+				dst.nodeNum = node.num
 				live.insert(dst)
 				result.telemetry += 1
 			}
@@ -250,6 +269,11 @@ enum BackupMerge {
 
 	private static func positionKey(_ position: PositionEntity) -> String {
 		"\(position.time?.timeIntervalSince1970 ?? 0):\(position.latitudeI):\(position.longitudeI)"
+	}
+
+	/// The live store's telemetry for node `nodeNum`, however each row is tied to it.
+	private static func liveTelemetry(of nodeNum: Int64, in live: ModelContext) throws -> [TelemetryEntity] {
+		try live.fetch(FetchDescriptor<TelemetryEntity>(predicate: TelemetryEntity.predicate(forNode: nodeNum)))
 	}
 
 	private static func telemetryKey(_ telemetry: TelemetryEntity) -> String {

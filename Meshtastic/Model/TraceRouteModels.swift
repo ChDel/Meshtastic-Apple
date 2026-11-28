@@ -15,11 +15,19 @@ final class TraceRouteEntity {
 	var hopsTowards: Int32 = 0
 	var id: Int64 = 0
 	var response: Bool = false
+	/// The radio refused to send this request because of its trace route cooldown.
+	var rateLimited: Bool = false
 	var routeBackText: String?
 	var routeText: String?
 	var sent: Bool = false
+	/// Another node traced a route to us. Only the inbound route is known: our radio answered the
+	/// request itself, so there is no response and no return leg.
+	var tracedBy: Bool = false
 	var snr: Float = 0.0
+	/// When the response arrived (or, before one does, when the request was sent).
 	var time: Date?
+	/// When we sent the request. Nil for routes observed on the mesh and for older records.
+	var sentAt: Date?
 	/// Node num that originated the trace route request (our connected node for requests we
 	/// initiated, otherwise the requester of a trace route we observed on the mesh).
 	var fromNum: Int64 = 0
@@ -40,7 +48,7 @@ final class TraceRouteEntity {
 	var node: NodeInfoEntity?
 
 	/// True when this trace route was observed on the mesh rather than initiated by us.
-	var observed: Bool { !sent }
+	var observed: Bool { !sent && !tracedBy }
 
 	init() {}
 }

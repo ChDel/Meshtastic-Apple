@@ -22,12 +22,11 @@ struct SettingsNodeSnapshot: Identifiable, Equatable {
 	let favorite: Bool
 	let canRemoteAdmin: Bool
 	let hasSessionPasskey: Bool
-	let hasMetadata: Bool
 	let hasTAKConfig: Bool
 	let userLongName: String?
 	let userIsLicensed: Bool
-	/// Hardware model slug, for the DIY check in settings search.
-	let hwModelSlug: String?
+	/// Hardware model, for hiding GPS pin settings on boards with maker-wired GPS.
+	let hwModelId: Int32?
 	let userIsPkiEncrypted: Bool
 	let role: Int32?
 	let regionCode: Int?
@@ -69,8 +68,8 @@ struct SettingsNodeSnapshot: Identifiable, Equatable {
 		if let user = node.user,
 			user.modelContext != nil,
 			!user.isDeleted {
-			userLongName = user.longName
-			hwModelSlug = user.hwModel
+			userLongName = user.localLongName
+			hwModelId = user.hwModelId
 			userIsLicensed = user.isLicensed
 			userIsPkiEncrypted = user.pkiEncrypted
 			let userRole = user.role
@@ -83,7 +82,7 @@ struct SettingsNodeSnapshot: Identifiable, Equatable {
 			}
 		} else {
 			userLongName = nil
-			hwModelSlug = nil
+			hwModelId = nil
 			userIsLicensed = false
 			userIsPkiEncrypted = false
 			if let deviceConfig = node.deviceConfig,
@@ -106,11 +105,9 @@ struct SettingsNodeSnapshot: Identifiable, Equatable {
 		if let metadata = node.metadata,
 			metadata.modelContext != nil,
 			!metadata.isDeleted {
-			hasMetadata = true
 			excludedModules = Int(metadata.excludedModules)
 			firmwareVersion = metadata.firmwareVersion
 		} else {
-			hasMetadata = false
 			excludedModules = 0
 			firmwareVersion = nil
 		}
@@ -131,6 +128,7 @@ struct Settings: View {
 	@EnvironmentObject var accessoryManager: AccessoryManager
 	/// The radio this window works with (feature 021, D-19).
 	@Environment(\.windowRadio) private var windowRadio
+	@Environment(\.openRadioSetup) private var openRadioSetup
 	/// Node snapshots for the admin picker / config gating, refreshed on a throttled cadence (see the
 	/// `.task` in `body`) instead of a live `@Query`. A live query re-evaluated this whole view's
 	/// `body` on every node write — and TabView keeps Settings alive on other tabs, so under heavy
@@ -199,7 +197,6 @@ struct Settings: View {
 			.telemetryConfig
 		], excludedModules: excludedModules)
 			|| isTAKModuleSupported(node)
-			|| isTrafficManagementModuleSupported(node)
 			|| isMeshBeaconModuleSupported(node)
 	}
 
@@ -208,14 +205,13 @@ struct Settings: View {
 	/// version lives upstream instead of being written out here.
 	private enum ModuleField {
 		static let statusMessage = 14
-		static let trafficManagement = 15
 		static let tak = 16
 		static let meshBeacon = 17
 	}
 
 	private func isMeshBeaconModuleSupported(_ node: SettingsNodeSnapshot?) -> Bool {
-		guard node != nil else { return false }
-		return firmwareReadsModule(tag: ModuleField.meshBeacon, node: node)
+		guard let node else { return false }
+		return isModuleSupported(.meshbeaconConfig, excludedModules: node.excludedModules, tag: ModuleField.meshBeacon, node: node)
 	}
 
 	/// Whether a module's settings belong on this node's list. Two separate questions:
@@ -266,11 +262,6 @@ struct Settings: View {
 		return deviceRole == .tak || deviceRole == .takTracker
 	}
 
-	private func isTrafficManagementModuleSupported(_ node: SettingsNodeSnapshot?) -> Bool {
-		guard node != nil else { return false }
-		return firmwareReadsModule(tag: ModuleField.trafficManagement, node: node)
-	}
-
 	private var showsDevelopersSection: Bool {
 		Bundle.main.isDebug || Bundle.main.isTestFlight
 	}
@@ -279,6 +270,20 @@ struct Settings: View {
 
 	var radioConfigurationSection: some View {
 		Section("Radio Configuration") {
+			// The guided setup for the connected radio: region, preset and name. Not offered
+			// while a remote node is selected; it only ever writes to the connected radio.
+			if accessoryManager.isConnected(windowRadio), let deviceNum = accessoryManager.nodeNum(for: windowRadio),
+			   selectedNode == 0 || selectedNode == preferredNodeNum {
+				Button {
+					openRadioSetup(deviceNum)
+				} label: {
+					Label {
+						Text("Set Up Radio")
+					} icon: {
+						Image(systemName: "checklist")
+					}
+				}
+			}
 			let node = nodeSnapshot(for: preferredNodeNum)
 			if let node,
 				let regionCode = node.regionCode,
@@ -558,16 +563,6 @@ struct Settings: View {
 				}
 			}
 
-			if isTrafficManagementModuleSupported(node) {
-				NavigationLink(value: SettingsNavigationState.trafficManagement) {
-					Label {
-						Text("Traffic Management")
-					} icon: {
-						Image(systemName: "arrow.triangle.branch")
-					}
-				}
-			}
-
 			if !showsAnyModuleConfiguration(node: node, excludedModules: excludedModules) {
 				Text("This node does not support any configurable modules.")
 					.foregroundColor(.secondary)
@@ -671,9 +666,7 @@ struct Settings: View {
 	private var searchAvailability: SettingsSearchEngine.Availability {
 		SettingsSearchEngine.Availability(
 			isConnected: accessoryManager.isConnected(windowRadio),
-			// The DIY tag marks a product line rather than how a unit was built, so
-			// this is a hint and not a fact. See spec 019 FR-012a.
-			isDIYHardware: connectedHardwareIsDIY,
+			hasFixedGPS: configTargetHasFixedGPS,
 			isManaged: connectedNodeIsManaged,
 			// The same condition the Developers section itself renders on, so search
 			// never offers a screen this build does not show.
@@ -685,9 +678,12 @@ struct Settings: View {
 		nodes.first(where: { $0.num == Int64(preferredNodeNum) })?.isManaged ?? false
 	}
 
-	private var connectedHardwareIsDIY: Bool {
-		guard let node = nodes.first(where: { $0.num == Int64(preferredNodeNum) }) else { return false }
-		return DIYHardware.isDIY(slug: node.hwModelSlug)
+	/// The node the config screens edit: the one picked for remote admin, else the connected radio.
+	/// Search hides GPS pin settings by this node's hardware, as the Position screen does.
+	private var configTargetHasFixedGPS: Bool {
+		let nodeNum = selectedNode > 0 ? selectedNode : preferredNodeNum
+		guard let node = nodes.first(where: { $0.num == Int64(nodeNum) }) else { return false }
+		return FixedGPSHardware.hasFixedGPS(hwModelId: node.hwModelId)
 	}
 
 	var body: some View {
@@ -804,7 +800,7 @@ struct Settings: View {
 												radio.device.transportType.icon
 											}
 											.tag(Int(node.num))
-										} else if node.canRemoteAdmin && UserDefaults.enableAdministration && node.hasSessionPasskey { /// Nodes using the new PKI system
+										} else if node.canRemoteAdmin && node.hasSessionPasskey {
 											Label {
 												Text("Remote PKI Admin: \(node.userLongName ?? "Unknown".localized)")
 											} icon: {
@@ -812,23 +808,9 @@ struct Settings: View {
 											}
 											.font(.caption2)
 											.tag(Int(node.num))
-										} else if !UserDefaults.enableAdministration && node.hasMetadata { /// Nodes using the old admin system
-											Label {
-												Text("Remote Legacy Admin: \(node.userLongName ?? "Unknown".localized)")
-											} icon: {
-												Image(systemName: "av.remote")
-											}
-											.tag(Int(node.num))
-										} else if UserDefaults.enableAdministration && node.userIsPkiEncrypted {
+										} else if node.canRemoteAdmin && node.userIsPkiEncrypted {
 											Label {
 												Text("Request PKI Admin: \(node.userLongName?.addingVariationSelectors ?? "Unknown".localized)")
-											} icon: {
-												Image(systemName: "rectangle.and.hand.point.up.left")
-											}
-											.tag(Int(node.num))
-										} else if !UserDefaults.enableAdministration {
-											Label {
-												Text("Request Legacy Admin: \(node.userLongName?.addingVariationSelectors ?? "Unknown".localized)")
 											} icon: {
 												Image(systemName: "rectangle.and.hand.point.up.left")
 											}
@@ -935,8 +917,6 @@ struct Settings: View {
 						StoreForwardConfig(node: configNode)
 					case .telemetry:
 						TelemetryConfig(node: configNode)
-					case .trafficManagement:
-						TrafficManagementConfig(node: configNode)
 					case .debugLogs:
 						AppLog()
 					case .traceRoutes:

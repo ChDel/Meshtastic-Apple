@@ -11,6 +11,14 @@ extension View {
 	func onFirstAppear(_ action: @escaping () -> Void) -> some View {
 		modifier(FirstAppear(action: action))
 	}
+
+	/// A close button in the toolbar's cancel position, on every platform. A sheet can't be swiped
+	/// away on Mac or Vision Pro, so each one needs a way out it can show. Apply it to the root view
+	/// inside the sheet's `NavigationStack`; `action` replaces the plain dismiss when closing has
+	/// to do something first.
+	func sheetCloseButton(action: (() -> Void)? = nil) -> some View {
+		modifier(SheetCloseButton(action: action))
+	}
 	
 	@ViewBuilder func olderThanOS26( _ contentBuilder: (@escaping (Self) -> some View) ) -> some View {
 		if #available(iOS 26.0, macOS 26.0, *) {
@@ -64,7 +72,9 @@ extension View {
 	@ViewBuilder
 	private func glassButtonStyleOS26() -> some View {
 		#if os(visionOS)
-		self.buttonStyle(.bordered)
+		// Glass behind a label in the text color, like the map's control bar. A bordered button
+		// here fills with its tint, so the map's buttons came out as solid pills.
+		self.buttonStyle(VisionGlassButtonStyle())
 		#else
 		self.buttonStyle(.glass)
 		#endif
@@ -103,3 +113,47 @@ private struct FirstAppear: ViewModifier {
 		}
 	}
 }
+
+private struct SheetCloseButton: ViewModifier {
+	@Environment(\.dismiss) private var dismiss
+	@Environment(\.presentationHost) private var host
+	let action: (() -> Void)?
+
+	func body(content: Content) -> some View {
+		// In a panel the "sheet" is a push and already has a back button.
+		switch host {
+		case .window: closeButton(content)
+		case .panel: content
+		}
+	}
+
+	private func closeButton(_ content: Content) -> some View {
+		content.toolbar {
+			ToolbarItem(placement: .cancellationAction) {
+				Button {
+					if let action { action() } else { dismiss() }
+				} label: {
+					Image(systemName: "xmark")
+				}
+				.accessibilityLabel(String(localized: "Close", comment: "VoiceOver: dismiss this sheet"))
+			}
+		}
+	}
+}
+
+#if os(visionOS)
+/// A round glass button for an icon, or a glass capsule around an icon and title.
+private struct VisionGlassButtonStyle: ButtonStyle {
+	func makeBody(configuration: Configuration) -> some View {
+		configuration.label
+			.font(.system(size: 20, weight: .medium))
+			.foregroundStyle(.primary)
+			.padding(12)
+			.frame(minWidth: 48, minHeight: 48)
+			.glassBackgroundEffect(in: Capsule())
+			.contentShape(Capsule())
+			.hoverEffect()
+			.opacity(configuration.isPressed ? 0.5 : 1)
+	}
+}
+#endif

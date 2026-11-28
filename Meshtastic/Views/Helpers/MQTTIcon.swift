@@ -25,9 +25,9 @@ struct MQTTIcon: View {
 				.imageScale(.large)
 				.foregroundColor(connected ? .green : .secondary)
 				.symbolRenderingMode(.hierarchical)
-		}.popover(isPresented: self.$isPopoverOpen, content: {
+		}.hostedPopover(isPresented: self.$isPopoverOpen, content: {
 			VStack(spacing: 0.5) {
-				Text("Topic: \(topic)".localized)
+				Text("Topic: \(topic)")
 					.padding(20)
 			}
 			.presentationCompactAdaptation(.popover)

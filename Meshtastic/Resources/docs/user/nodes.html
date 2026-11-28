@@ -7,9 +7,9 @@
   <link rel="stylesheet" href="../assets/docs.css">
 </head>
 <body data-page="nodes">
-<h1>Nodes List</h1>
+<h1 id="nodes-list">Nodes List</h1>
 <p>The Nodes tab shows every device your radio has heard on the mesh. Tap any node for details.</p>
-<h2>Node Status</h2>
+<h2 id="node-status">Node Status</h2>
 <table>
 <thead>
 <tr>
@@ -36,7 +36,7 @@
 </tr>
 </tbody>
 </table>
-<h2>Encryption</h2>
+<h2 id="encryption">Encryption</h2>
 <table>
 <thead>
 <tr>
@@ -63,7 +63,7 @@
 public key for the destination refuses to send rather than falling back to the channel key, so a node
 showing the open lock cannot be messaged until its node info arrives. Node detail shows <strong>No Public
 Key</strong> in place of the public key row for those nodes, and they are left out of the contact list.</p>
-<h2>Device Roles</h2>
+<h2 id="device-roles">Device Roles</h2>
 <p>Each node is configured with a role that determines how it behaves on the mesh. Roles are shown in the node detail view.</p>
 <table>
 <thead>
@@ -132,7 +132,7 @@ Key</strong> in place of the public key row for those nodes, and they are left o
 </tbody>
 </table>
 <p><a href="https://meshtastic.org/blog/choosing-the-right-device-role/">Choosing the Right Device Role →</a></p>
-<h2>Complete Node Row Examples</h2>
+<h2 id="complete-node-row-examples">Complete Node Row Examples</h2>
 <p>The full node row shows the circle avatar, battery level, encryption status, last-heard time, device role, signal strength, and log indicators all at once.</p>
 <p>The signal meter shown here (and on a node's detail screen) rates link quality from SNR relative to your radio preset — using your radio's recently reported noise floor when available — and the strength bar and the SNR text color always reflect the same rating. See <a href="signal-meter.html">Signal Meter</a> for how it works.</p>
 <picture>
@@ -147,7 +147,7 @@ Key</strong> in place of the public key row for those nodes, and they are left o
   <source media="(prefers-color-scheme: dark)" srcset="../assets/screenshots/standard_mqtt_dark.png" />
   <img src="../assets/screenshots/standard_mqtt.png" alt="MQTT-bridged node" />
 </picture>
-<h2>Compact Node Row Examples</h2>
+<h2 id="compact-node-row-examples">Compact Node Row Examples</h2>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/screenshots/compact_directConnected_allInfo_dark.png" />
   <img src="../assets/screenshots/compact_directConnected_allInfo.png" alt="Directly connected node with all telemetry info" />
@@ -168,29 +168,30 @@ Key</strong> in place of the public key row for those nodes, and they are left o
   <source media="(prefers-color-scheme: dark)" srcset="../assets/screenshots/compact_mqtt_dark.png" />
   <img src="../assets/screenshots/compact_mqtt.png" alt="MQTT-bridged node" />
 </picture>
-<h2>Nodes Not Heard on Your Current LoRa Settings</h2>
+<h2 id="nodes-not-heard-on-your-current-lora-settings">Nodes Not Heard on Your Current LoRa Settings</h2>
 <p>Changing the radio's preset, region or frequency slot moves it to a different channel, and nodes it heard before may no longer be reachable. On firmware 2.8.1 and later, the radio reports for each node whether it has heard that node over LoRa on the settings it is using now, including after changes made from the device's menu or the CLI.</p>
 <p>A node the radio has not heard shows <strong>Not heard on current LoRa</strong> under its last-heard time. That is separate from online and offline: a node can be online and still not heard on these settings. Nodes known only over MQTT are never marked, because they don't reach your radio over LoRa. Switching back to the earlier settings brings back the earlier answers on their own.</p>
-<p>When most of the list is in that state, the Nodes tab shows a notice such as <strong>87 nodes not heard on your current LoRa settings</strong>. Choose <strong>Remove Them</strong> to open a confirmation that includes the number of nodes, such as <strong>Remove 1 node?</strong> or <strong>Remove 10 nodes?</strong>. Confirming removes those nodes from this app and the connected radio, and keeps favorites and the connected node. A node returns if it is heard again. Choose <strong>Keep</strong> to dismiss the notice until more nodes join that count. Nothing is removed unless you choose to.</p>
+<p>When most of the list is in that state, the Nodes tab shows a notice such as <strong>87 nodes not heard on your current LoRa settings</strong>. Choose <strong>Delete</strong> to open a confirmation that includes the number of nodes, such as <strong>Remove 1 node?</strong> or <strong>Remove 10 nodes?</strong>. Choosing <strong>Delete</strong> there removes those nodes from this app and the connected radio, and keeps favorites and the connected node. A node returns if it is heard again. Choose <strong>Keep</strong> to dismiss the notice until most of the list is heard again; it comes back the next time a change leaves most of the list unheard. Nothing is removed unless you choose to.</p>
 <p>Older firmware doesn't report this, so the marker and the notice don't appear.</p>
 <p>Each radio answers for its own settings, and each window shows its own radio's answers. If two of your radios heard a node on LongFast and one of them moves to LongTurbo, only that radio's window marks the node. When the app holds nodes from several of your radios, the notice only counts nodes the radio in that window has heard, and never your other radios themselves. <strong>Remove Them</strong> keeps a node another of your radios still has: the radio in that window drops it, and the node stays in the app for the others, as when you remove a radio. Once the last radio that had it removes it too, it leaves the app.</p>
-<h2>Context Menu Actions</h2>
+<h2 id="context-menu-actions">Context Menu Actions</h2>
 <p>Long-press any node in the list to access quick actions:</p>
 <ul>
-<li><strong>Add to favorites / Remove from favorites</strong> — star important nodes so they appear at the top of the list</li>
+<li><strong>Message</strong> — open a direct message conversation with this node</li>
 <li><strong>Display name</strong> — give a node a local nickname (see Display Names below)</li>
 <li><strong>Status Message</strong> — set the status your radio broadcasts to the mesh (connected node only, firmware 2.8+)</li>
+<li><strong>Add to favorites / Remove from favorites</strong> — star important nodes so they appear at the top of the list</li>
 <li><strong>Mute notifications / Unmute</strong> — silence alerts from this node</li>
-<li><strong>Message</strong> — open a direct message conversation with this node</li>
-<li><strong>Trace Route</strong> — discover the path messages take to reach this node</li>
+<li><strong>Trace Route</strong> — discover the path messages take to reach this node (see <a href="traceroute.html">Trace Routes</a>)</li>
 <li><strong>Ignore / Remove from ignored</strong> — hide this node from normal views</li>
 <li><strong>Remove</strong> — remove the node from your local database</li>
 </ul>
 <p>With more than one radio connected, favoriting or ignoring a node applies to every connected radio, so each radio keeps it the same way.</p>
-<h2>Display Names</h2>
-<p>You can give any node a local nickname that's shown throughout the app instead of its device long name — in the node list, node details, and messages. Set it from the node's long-press menu (&quot;Display name&quot;) or from the <strong>Name</strong> row in Node Detail. The avatar circle always shows the node's actual short code, unaffected by the nickname.</p>
-<p>Display names are stored only on this device and are never sent over the mesh, shared, or exported — they don't change the node's real identity, so QR codes and contact sharing still use the device's actual name.</p>
-<h2>Filtering &amp; Search</h2>
+<p>Open a node and choose <strong>Track in Live Activity</strong> to keep it on your Lock Screen and in the Dynamic Island: its battery, signal, when it was last heard and how far away it is. See <a href="bluetooth.html#live-activity">Live Activity</a>.</p>
+<h2 id="display-names">Display Names</h2>
+<p>You can give any node a local nickname that's shown throughout the app instead of its device long name — in the node list, node details, messages, mentions, notifications, CarPlay, the map, trace routes, the configuration screens, widgets, the Watch, and the Vision Pro spatial map and Cinema. A Live Activity that's already running keeps the names it started with. Searching for nodes or contacts finds them by either name, and lists sorted by name use the one they show. Set it from the node's long-press menu (&quot;Display name&quot;) or from the <strong>Name</strong> row in Node Detail. The avatar circle always shows the node's actual short code, unaffected by the nickname. While a display name is set, Node Detail also shows the node's real long name in a <strong>Long Name</strong> row under <strong>Name</strong>.</p>
+<p>Display names are stored only on this device and are never sent over the mesh, shared, or exported — they don't change the node's real identity, so QR codes, contact sharing, exports and the trace route share image still use the device's actual name.</p>
+<h2 id="filtering--search">Filtering &amp; Search</h2>
 <p>Tap the filter icon above the list to narrow which nodes are shown. Filters apply across the Nodes list, the contacts picker in Messages, and the map, so a filter set in one place takes effect everywhere.</p>
 <table>
 <thead>
@@ -244,9 +245,9 @@ Key</strong> in place of the public key row for those nodes, and they are left o
 </table>
 <p>Filters are <strong>remembered between launches</strong> — the app reopens with the same filters applied. Search text is the exception: it is intentionally cleared on relaunch so you never reopen into a stale search that hides most of your nodes. Use the <strong>reset</strong> affordance to clear every filter and the search text at once.</p>
 <p>The map has one additional filter of its own — <strong>Precise Locations Only</strong>, which hides nodes reporting an approximate (reduced-precision) location. See <a href="map.html">Map &amp; Waypoints</a> for details.</p>
-<h2>Offline Map Detail</h2>
+<h2 id="offline-map-detail">Offline Map Detail</h2>
 <p>Downloaded offline maps include the local road network. Pedestrian streets render as minor roads, so walkable streets remain visible offline. On nodes reporting the Burning Man firmware edition, the downloadable Burning Man 2026 map pack uses full zoom-level 15 detail for the Black Rock City street grid and remains available until you remove it.</p>
-<h2>Additional Icons</h2>
+<h2 id="additional-icons">Additional Icons</h2>
 <p>Tap a node and scroll to the Logs section for detailed metrics:</p>
 <table>
 <thead>
@@ -282,12 +283,15 @@ Key</strong> in place of the public key row for those nodes, and they are left o
 </tr>
 <tr>
 <td><img src="../assets/screenshots/logTraceRoutes.png" alt="Trace Routes" /></td>
-<td>Recorded trace route paths showing the hops a message took through the mesh.</td>
+<td>Recorded trace route paths showing the hops a message took through the mesh, with a chart and a hop-by-hop timeline. See <a href="traceroute.html">Trace Routes</a>.</td>
 </tr>
 </tbody>
 </table>
+<h3 id="requesting-telemetry">Requesting Telemetry</h3>
+<p>Since firmware 2.7.13 nodes don't broadcast telemetry by default, so asking is often the only way to see a node's readings. For another node, while you're connected, the Device Metrics, Environment Metrics, Air Quality Metrics, Power Metrics and Local Stats logs each have a request button (<code>arrow.clockwise</code>) beside them. Tapping it asks the node for that kind of reading and says the request was sent; each kind can be asked again after 30 seconds. The reply shows in node details and in that log, and a log with nothing in it yet opens once the reply arrives. If the mesh reports that the request failed, for example because the node has no such sensor or couldn't be reached, the app says so with the node, the kind of reading and the reason, even if you've left the node.</p>
+<p>Linux nodes running <code>meshtasticd</code> also have a <strong>Host Metrics Log</strong> (<code>server.rack</code>) with its own request button. Host metrics are the computer's uptime, free memory, load average (1, 5 and 15 minutes), free disk space and an optional note set on the node. The newest reading also shows in a <strong>Host</strong> section in node details.</p>
 <p>When a node has a known position, the Logs section also offers <strong>Estimate Coverage</strong> (<code>cellularbars</code>). It switches to the Map tab and opens the Site Planner coverage-estimate form prefilled from that node. See <a href="map.html">Coverage Estimate (Site Planner)</a> on the Map page for the full flow.</p>
-<h2>Local Stats and Noise Floor</h2>
+<h2 id="local-stats-and-noise-floor">Local Stats and Noise Floor</h2>
 <p>Local Stats show radio diagnostics reported by a node, including packets received, packets transmitted, duplicate packets, relayed packets, bad receives, canceled packets, online node count, total node count, and noise floor.</p>
 <p>When requesting Local Stats from another node, choose how to protect the request:</p>
 <ul>
@@ -295,27 +299,31 @@ Key</strong> in place of the public key row for those nodes, and they are left o
 <li><strong>Remote admin</strong> uses PKI encryption and is unavailable until the destination has advertised a public key.</li>
 </ul>
 <p>Noise floor is displayed in dBm when the node reports it. Treat it as a directional diagnostic instead of an absolute site score: readings can vary quickly, and external filters can lower or skew the displayed value because of insertion loss or in-band interference.</p>
-<h2>Node Detail View</h2>
+<h2 id="node-detail-view">Node Detail View</h2>
 <p>Tap any node to see the full detail view with hardware info, signal metrics, environment sensors, and log navigation:</p>
 <p><img src="../assets/screenshots/nodeDetail.png" alt="Node Detail" /></p>
 <p>For messageable nodes, use <strong>Actions &gt; Share Contact QR</strong> to show a Meshtastic contact link and QR code that another device can scan.</p>
-<h3>Heard By</h3>
-<p>When more than one of your radios has heard the node, a <strong>Heard By</strong> section lists each radio: how many hops away the node is from it (<strong>Direct</strong>, a hop count, or <strong>MQTT</strong>), the signal strength when it's heard directly, and how long ago that radio last heard it. <strong>Offline</strong> marks a radio that isn't connected now. The node list and map show the best of these: the fewest hops and the most recent time heard.</p>
-<h3>Write a Contact to an NFC Tag</h3>
+<h3 id="print-a-contact-as-a-name-tag">Print a Contact as a Name Tag</h3>
+<p>With a Niimbot D110 label printer, the contact share sheet also offers <strong>Print Name Tag</strong>. It prints the contact's QR code, names and node ID on a 12 mm die-cut label, laid out like a HELLO MY NODE IS name tag, so anyone can scan it to add the contact. The layout is the one meshtastic/labeltastic prints.</p>
+<p>Choose 30 or 40 mm labels to match the roll you have loaded. The first time, turn the printer on, close the Niimbot app, and pick the printer from the list; after that the sheet reconnects to it on its own. If the short name is a single emoji, it prints on the right like a pin, and the long name becomes the big line.</p>
+<h3 id="write-a-contact-to-an-nfc-tag">Write a Contact to an NFC Tag</h3>
 <p>On iPhones with NFC hardware (iOS 18 or later), the contact share sheet also offers <strong>Write to NFC Tag</strong>. Hold a writable NFC tag near the top of your iPhone and the contact link is saved to it, replacing whatever the tag held before. Anyone can then tap that tag with their phone to open the contact in Meshtastic — the tag carries exactly the same link the QR code encodes.</p>
-<h3>Importing a Shared Contact</h3>
+<h3 id="importing-a-shared-contact">Importing a Shared Contact</h3>
 <p>Opening a Meshtastic contact link — by scanning a QR code, tapping a shared link, or tapping an NFC tag — presents a confirmation sheet before anything is added. The sheet shows the node's colored initials, its long name, and an explanation that adding the contact saves their name and public key to your connected node. Choose <strong>Add Contact</strong> to import, or <strong>Cancel</strong> to dismiss.</p>
 <p>If the import fails — most often because the radio disconnected — the sheet stays open and shows the reason so you can reconnect and tap <strong>Add Contact</strong> again. It closes only once the contact has actually been sent to your node. A link that is damaged or truncated is reported as an invalid format instead of being imported.</p>
 <p>If the contact carries a different public key than your node already holds for that node number, the sheet says so and <strong>Add Contact</strong> stays disabled until you turn on <strong>Replace the stored key</strong>. Importing replaces the key your node encrypts direct messages to that contact with, so only continue if you expected it to change — they reset their node, or set it up again. A contact you have never added, or one carrying the same key you already hold, imports without the extra step.</p>
 <p>A contact that carries no public key cannot be added. <strong>Add Contact</strong> is disabled and the sheet says the contact does not include one. The key is the point of a shared contact — it is what lets your node send direct messages to that contact — and applying a keyless one would clear the key your node already held, breaking direct messages that used to work. For the same reason, a node you have no public key for cannot be shared from this app.</p>
 <p>Importing a contact requires firmware 2.6.9 or later on the connected node.</p>
-<h3>Air Quality</h3>
-<p>Nodes with a particulate-matter sensor — reporting the firmware's Air Quality telemetry — show an <strong>Air Quality</strong> section with the latest PM2.5, PM1.0, and PM10 readings in µg/m³.</p>
-<p>An <strong>Air Quality Metrics Log</strong> entry appears under the node's logs, with a seven-day chart and table of the particulate-matter readings (configurable columns), a <strong>Clear</strong> action to delete stored readings, and <strong>CSV export</strong>.</p>
-<h3>Signed Node</h3>
+<h3 id="heard-by">Heard By</h3>
+<p>When more than one of your radios has heard the node, a <strong>Heard By</strong> section lists each radio: how many hops away the node is from it (<strong>Direct</strong>, a hop count, or <strong>MQTT</strong>), the signal strength when it's heard directly, and how long ago that radio last heard it. <strong>Offline</strong> marks a radio that isn't connected now. The node list and map show the best of these: the fewest hops and the most recent time heard.</p>
+<h3 id="air-quality">Air Quality</h3>
+<p>Nodes with a particulate-matter or CO2 sensor — reporting the firmware's Air Quality telemetry — show an <strong>Air Quality</strong> section with the latest PM2.5, PM1.0, and PM10 readings in µg/m³ and CO2 in ppm. CO2 is marked Good under 1000 ppm, Stuffy under 2000, Poor under 5000, Unsafe under 30000, and Evacuate above that.</p>
+<p>An <strong>Air Quality Metrics Log</strong> entry appears under the node's logs, with a seven-day chart and table of the readings (configurable columns), a <strong>Clear</strong> action to delete stored readings, and <strong>CSV export</strong>. Particulates and CO2 are charted separately, so CO2's hundreds of ppm don't flatten the particulate lines.</p>
+<p>The environment, air quality and power logs give each unit its own chart: temperature, humidity, pressure, light and so on are never drawn against one shared scale. Pressure uses a 100 hPa window, 950–1050 hPa near sea level, that moves with the readings for a node at altitude. Only readings the node actually sends are charted. The power log lists every channel that reports, up to eight, by the names you give them under <strong>Label Channels</strong>, and node details uses the same names.</p>
+<h3 id="signed-node">Signed Node</h3>
 <p>If a node signs its broadcast packets, a green shield (🛡️) <strong>Signed node</strong> row appears in the detail view, marked <strong>Verified automatically</strong>. This means the radio has cryptographically verified an XEdDSA signature from this node (firmware 2.8 or later). Because a node's identity broadcast is itself signed, its name and identity are verified by extension.</p>
 <p>This is <em>automatic</em> trust observed from the radio — distinct from manually verifying a contact's public key out-of-band, which is a separate, user-asserted action. The row only ever affirms the good state; nodes that don't sign simply show no shield, which is not a warning.</p>
-<h3>Hardware Info</h3>
+<h3 id="hardware-info">Hardware Info</h3>
 <p>The hardware section shows information about the physical device running the node. The section title reflects the device's support status:</p>
 <table>
 <thead>
@@ -362,7 +370,29 @@ Key</strong> in place of the public key row for those nodes, and they are left o
 </tr>
 </tbody>
 </table>
-<h3>Where to Buy</h3>
+<h3 id="3d-model">3D Model</h3>
+<p>For many radios, the hardware image can turn into a 3D model of the device: tap the image, or the rotate button on it. Drag to turn the model and pinch to zoom; the photo button switches back to the picture. In the full-screen view, the info button shows the model's copyright notice: the models are Meshtastic's own, not covered by the app's GPL, and the devices, logos and marks they show belong to their makers. On iPhones and iPads that support augmented reality, and on Apple Vision Pro, the AR button places the model in the room around you at its real size. On an iPhone or iPad the model lands on the first table or floor the camera finds, turned to face you. <strong>AR</strong> and <strong>Object</strong> at the top switch between the model in the room and the model on its own, the share button sends the model's file, and the record button records the screen, then opens the recording to save or share. <strong>Banana for Scale</strong> stands a real-size banana on the table beside the model. A sideways drag turns the model on its surface. For the radio you're connected to, the model in the room also shows its live screen, with the radio's buttons under the camera view. Most models ship with the app and work offline; any that don't are downloaded the first time they're shown.</p>
+<h3 id="device-screen">Device Screen</h3>
+<p>When the radio you're connected to has a screen and its firmware can share it, the connected node's detail view shows <strong>Device Screen</strong> under <strong>Administration</strong>. Open it to see the radio's screen live in the app, drawn pixel for pixel. The radio only sends its screen while this view is open and the app is in front; it stops when you leave. <strong>Refresh</strong> asks for the current picture right away, which helps on e-ink screens that redraw slowly.</p>
+<p>Below the screen are the radio's buttons: four directions around <strong>OK</strong>, with <strong>Back</strong> underneath. Hold a direction to repeat it, or hold <strong>OK</strong> for a long press. You can also swipe on the screen to move in that direction. On radios with a touch screen, tapping the picture touches the same spot on the radio, and holding it long-presses there. With a keyboard attached, including on a Mac, <strong>Use Keyboard</strong> sends the arrow keys, Return and Esc to the radio until you turn it off; an outline around the screen shows when it's on.</p>
+<p>The radio's 3D model at the top of the same node detail shows its screen live too, on the model's own display, while the model is open, and in the room from the AR button. So does the model on the stand in the Apple Vision Pro <a href="cinema.html#radio-models">cinema</a>, with the radio's buttons on the card beside it.</p>
+<p>The screen only comes over your direct connection to the radio, never over the mesh, so it isn't available for other nodes. Firmware that can't share its screen doesn't show the row.</p>
+<p>Sharing the screen needs firmware 2.8.3 or later on a radio running BaseUI. InkHUD radios can't share theirs, and Meshtastic UI (MUI) radios only on firmware built with MUI mirroring, which no release enables, and only on boards that can also run BaseUI. An MUI radio sends its screen to one connection at a time, so a second app gets no picture until the first stops.</p>
+<h3 id="remote-shell">Remote Shell</h3>
+<p>A Linux <code>meshtasticd</code> node on firmware 2.8.2 or later shows <strong>Remote Shell</strong> under <strong>Administration</strong>. It opens a terminal that runs a shell on the node's computer, over the mesh. The row also shows while the node's firmware version isn't known yet; opening it asks for the version, and an older node says so. Remote administration must be turned on in the app's settings.</p>
+<p>The node only accepts a shell from a radio whose public key is in its admin key list, the same list remote administration uses, and the session travels as encrypted direct messages. Opening the shell starts a remote admin session first if one isn't up. If the node never answers, the app says so and names the two usual causes: the node doesn't list your radio's key as an admin key, or it's out of range. The shell works best between nodes that hear each other directly.</p>
+<p>The mesh carries a few hundred bytes a second, so the terminal is built for short commands:</p>
+<ul>
+<li>The top of the screen always shows the session state and, once open, the measured round trip. When the node closes the session or stops answering, <strong>Reconnect</strong> starts a new one.</li>
+<li>Once the node has echoed a character on the current line, what you type shows at once, underlined until the node echoes it. At a prompt that doesn't echo, such as a password prompt, nothing you type is drawn, and nothing is drawn on a line that asks for a password, passphrase or PIN.</li>
+<li>When the node hasn't acknowledged input for a few seconds, a note shows how long ago it was last heard.</li>
+<li><strong>Line Mode</strong>, in the <strong>⋯</strong> menu, sends a whole command at once with a single transmission. Up and down recall earlier commands, and the chips above the box fill in common ones such as <code>uptime</code> and <code>df -h</code>. It's the lightest way to use the shell on a busy mesh. At a password prompt the box hides what you type and keeps it out of history.</li>
+<li>On a touch screen, a row of keys above the keyboard adds esc and ctrl on the left and the arrows on the right; hold an arrow to repeat it. Between them, swipe sideways for tab, alt, <code>~</code>, <code>|</code>, <code>/</code>, <code>-</code>, home, end, pgup and pgdn. Tap ctrl or alt once to apply it to the next key, twice to lock it, and a third time to release it. The keyboard key at the end puts the keyboard away; tap the output to bring it back. With a hardware keyboard, Control and Option chords and the navigation keys go straight to the shell, and Option still types the characters your layout puts on it, such as <code>@</code> or <code>|</code>.</li>
+<li>Pinch the output to change the text size.</li>
+<li>The menu also has <strong>Paste</strong>, <strong>Copy All Output</strong>, <strong>Clear Screen</strong>, <strong>End Session</strong> and text size. <strong>End Session</strong> closes the shell but keeps the screen open, showing Closing until the close has gone to your radio, then <strong>Reconnect</strong>. You can select and copy any output, and scrolling up while output arrives keeps your place. The terminal's bell is a light tap.</li>
+</ul>
+<p>Colors, bold, dim, underline and progress lines that redraw in place all work. Colors and dim text are adjusted to stay readable on light and dark backgrounds. Full-screen programs such as <code>vi</code> or <code>top</code> need more than the mesh can carry, so the app shows a notice instead of drawing them.</p>
+<h3 id="where-to-buy">Where to Buy</h3>
 <p>For devices with known purchase links, an <strong>I want one</strong> section appears below the hardware info. It shows the official vendor link and regional marketplace options (Amazon, Rokland, AliExpress, and others) sourced from <a href="https://msh.to">msh.to</a>.</p>
 <p>Marketplace links are filtered to your device region, so only stores that ship to your area are shown. Vendor links (directly from the device manufacturer) are always shown regardless of region.</p>
 <p>Some of these are affiliate links. The app says so — product links may be affiliate links, and purchases may earn Meshtastic a commission. In the <strong>I want one</strong> section the disclosure sits in small print below the links; the full directory at <strong>Settings → Device Links</strong> shows it above them.</p>

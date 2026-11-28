@@ -411,6 +411,12 @@ extension AccessoryManager {
 			return
 		}
 
+		// A negative channel is an archived conversation, whose channel has left the radio.
+		guard toUserNum > 0 || channel >= 0 else {
+			Logger.mesh.error("🚫 Not sending to archived channel conversation \(channel, privacy: .public)")
+			throw AccessoryError.appError("This channel is no longer on the radio")
+		}
+
 			let messageUsers = FetchDescriptor<UserEntity>(predicate: #Predicate { $0.num == fromUserNum || $0.num == toUserNum })
 
 			do {
@@ -622,6 +628,11 @@ extension AccessoryManager {
 
 		let toUserNum = message.toUser?.num ?? 0
 		let messageId = message.messageId
+		// Checked before the row is touched, so a refused retry leaves it exactly as it was.
+		guard toUserNum > 0 || message.channel >= 0 else {
+			Logger.mesh.error("🚫 Cannot resend \(messageId, privacy: .public); its channel is no longer on the radio")
+			throw AccessoryError.appError("This channel is no longer on the radio")
+		}
 
 		// Kept so the row can go back to failed if the transmit never leaves: otherwise the
 		// message sits in "Sending…" with no retry action until the ack timeout turns it into
@@ -738,8 +749,8 @@ extension AccessoryManager {
 	}
 
 	/// Builds one channel write. Role comes from the slot: index 0 is the primary, the rest are
-	/// secondaries.
-	private func makeChannel(_ settings: ChannelSettings, at index: Int32) -> Channel {
+	/// secondaries. `primaryPSK` is the key a secondary with an empty key will use.
+	private func makeChannel(_ settings: ChannelSettings, at index: Int32, primaryPSK: Data?) -> Channel {
 		var chan = Channel()
 		chan.role = (index == 0) ? .primary : .secondary
 		chan.settings = settings
@@ -751,7 +762,15 @@ extension AccessoryManager {
 			chan.settings.moduleSettings.positionPrecision = 0
 			chan.settings.moduleSettings.isMuted = false
 		}
+		// A channel anyone can decrypt never carries a precise position, whatever the link asked for.
+		chan.capPositionPrecisionForPublicKey(primaryPSK: primaryPSK)
 		return chan
+	}
+
+	/// The stored key of a radio's primary channel, or `nil` when the app holds no primary for it.
+	private func storedPrimaryPSK(in channels: [ChannelEntity]) -> Data? {
+		guard let primary = canonicalValidUniqueChannels(from: channels).first(where: { $0.index == 0 || $0.role == 1 }) else { return nil }
+		return primary.psk ?? Data()
 	}
 
 	public func saveChannelSet(base64UrlString: String, addChannels: Bool = false, okToMQTT: Bool = false, viaRadio: Int64? = nil) async throws {
@@ -790,6 +809,8 @@ extension AccessoryManager {
 			throw AccessoryError.appError("Channel names must be unique")
 		}
 		let targetChannelIndexes: [Int32]
+		// Added channels are secondaries of the radio's own primary; a replace brings its own.
+		let primaryPSK: Data?
 
 		if addChannels {
 			let fetchMyInfoRequest = FetchDescriptor<MyInfoEntity>(predicate: #Predicate { $0.myNodeNum == deviceNum })
@@ -811,6 +832,7 @@ extension AccessoryManager {
 				throw AccessoryError.appError("Not enough free channel slots")
 			}
 			targetChannelIndexes = Array(freeIndexes.prefix(channelSet.settings.count))
+			primaryPSK = storedPrimaryPSK(in: fetched.channels)
 
 			for cs in channelSet.settings {
 				if fetched.channels.contains(where: { $0.name == cs.name }) {
@@ -824,6 +846,7 @@ extension AccessoryManager {
 				channelSet.loraConfig.txPower = txPower
 			}
 			targetChannelIndexes = channelSet.settings.indices.map { Int32($0) }
+			primaryPSK = channelSet.settings.first?.psk
 		}
 
 		// A replace has to say something about every slot, not just the ones it fills. The radio
@@ -834,7 +857,7 @@ extension AccessoryManager {
 		// triggers.
 		let plannedChannels: [Channel] = {
 			var planned = zip(channelSet.settings, targetChannelIndexes).map { cs, targetIndex in
-				makeChannel(cs, at: targetIndex)
+				makeChannel(cs, at: targetIndex, primaryPSK: primaryPSK)
 			}
 			guard !addChannels else { return planned }
 			let filled = Set(targetChannelIndexes)
@@ -1030,12 +1053,36 @@ extension AccessoryManager {
 		}
 	}
 
+	/// Holds every secondary that uses the primary's key to approximate location. Call it before
+	/// writing a public key to the primary: those secondaries become public with it, and the radio
+	/// keeps whatever precision they hold. Throws on the first failed write, so the caller never
+	/// goes on to make the primary public.
+	func capSecondariesInheritingPrimaryKey(of user: UserEntity) async throws {
+		let ceiling = Int32(ChannelIdentity.maxPublicKeyPositionPrecision)
+		let rows = canonicalValidUniqueChannels(from: user.userNode?.myInfo?.channels ?? [])
+		for row in rows where row.role == Int32(Channel.Role.secondary.rawValue) && (row.psk ?? Data()).isEmpty && row.positionPrecision > ceiling {
+			var channel = Channel()
+			channel.index = row.index
+			channel.role = .secondary
+			channel.settings.name = row.name ?? ""
+			channel.settings.uplinkEnabled = row.uplinkEnabled
+			channel.settings.downlinkEnabled = row.downlinkEnabled
+			channel.settings.moduleSettings.positionPrecision = UInt32(ceiling)
+			channel.settings.moduleSettings.isMuted = row.mute
+			_ = try await saveChannel(channel: channel, fromUser: user, toUser: user)
+			row.positionPrecision = ceiling
+			try context.save()
+		}
+	}
+
 	public func saveChannel(
-		channel: Channel,
+		channel requestedChannel: Channel,
 		fromUser: UserEntity,
 		toUser: UserEntity,
 		refreshShareSnapshot: Bool = false
 	) async throws -> Int64 {
+		var channel = requestedChannel
+		channel.capPositionPrecisionForPublicKey(primaryPSK: storedPrimaryPSK(in: toUser.userNode?.myInfo?.channels ?? []))
 		var adminPacket = AdminMessage()
 		adminPacket.setChannel = channel
 		var meshPacket: MeshPacket = MeshPacket()
@@ -1060,21 +1107,168 @@ extension AccessoryManager {
 		   toUser.num == sharingRadio {
 			MeshShareSnapshotBuilder.refresh(nodeNum: sharingRadio, context: context)
 		}
+		// The widgets describe the first radio.
+		if refreshShareSnapshot,
+		   let activeDeviceNum,
+		   fromUser.num == activeDeviceNum,
+		   toUser.num == activeDeviceNum {
+			WidgetDataBroker.shared.refresh(.config)
+		}
 		return Int64(meshPacket.id)
+	}
+
+	/// The region and preset `joinBeaconMesh` will put the radio on: the beacon's, or the radio's
+	/// own region and that region's default preset when the beacon didn't advertise them.
+	///
+	/// `viaRadio` is the radio that joins (feature 021); nil is the first radio.
+	@MainActor
+	func beaconJoinRegionAndPreset(
+		region: RegionCodes?,
+		preset: ModemPresets?,
+		node: NodeInfoEntity? = nil,
+		viaRadio: Int64? = nil
+	) -> (region: Int, preset: ModemPresets) {
+		let radioNode = node ?? connectedSession(forRadio: viaRadio)?.device.num.flatMap { getNodeInfo(id: $0, context: context) }
+		let targetRegion = LoRaChannelCalculator.beaconRegion(
+			offerRegion: region?.rawValue ?? 0,
+			radioRegion: Int(radioNode?.loRaConfig?.regionCode ?? 0)
+		)
+		let targetPreset = LoRaChannelCalculator.beaconPreset(
+			offered: preset,
+			regionInfo: LoRaChannelCalculator.regionInfo(regionCode: targetRegion, in: beaconRegionPresets(viaRadio: viaRadio))
+		)
+		return (targetRegion, targetPreset)
+	}
+
+	/// The region presets radio `viaRadio` reported; nil is the first radio's.
+	@MainActor
+	private func beaconRegionPresets(viaRadio: Int64?) -> [Config.LoRaConfig.RegionCode: RegionPresetInfo] {
+		guard viaRadio != nil else { return loRaRegionPresets }
+		return connectedSession(forRadio: viaRadio)?.loRaRegionPresets ?? [:]
+	}
+
+	/// Which join action a beacon supports on the connected radio (contract C6). Reads the
+	/// connected node's LoRa config and primary channel and delegates to the pure decision in
+	/// `LoRaChannelCalculator`. `viaRadio` is the radio that would join; nil is the first radio.
+	@MainActor
+	func beaconJoinOption(for beacon: DiscoveredBeaconEntity, viaRadio: Int64? = nil) -> BeaconJoinOption {
+		let session = connectedSession(forRadio: viaRadio)
+		let node = session?.device.num.flatMap { getNodeInfo(id: $0, context: context) }
+		return LoRaChannelCalculator.beaconJoinOption(
+			hasOfferChannel: beacon.hasOfferChannel,
+			offerChannelName: beacon.offerChannelName,
+			offeredPreset: beacon.offeredPreset,
+			offerRegion: beacon.offerRegion,
+			offeredFrequencySlot: beacon.offeredFrequencySlot,
+			regionPresets: beaconRegionPresets(viaRadio: viaRadio),
+			isConnected: viaRadio == nil ? isConnected : session != nil,
+			loRaConfig: node?.loRaConfig,
+			primaryChannelName: beaconPrimaryChannelName(for: node)
+		)
+	}
+
+	/// The connected node's primary channel name for slot derivation. Mirrors the Channels
+	/// editor's firmware-accurate rule: use the named primary channel; when the primary is the
+	/// unnamed default public channel, fall back to the preset's default channel name (what the
+	/// firmware hashes), which is what makes the slot comparison correct.
+	@MainActor
+	func beaconPrimaryChannelName(for node: NodeInfoEntity?) -> String {
+		guard let node else { return "" }
+		if let primary = node.myInfo?.channels.first(where: { $0.index == 0 || $0.role == 1 }),
+		   let name = primary.name, !name.isEmpty {
+			return name
+		}
+		if node.loRaConfig?.usePreset == false {
+			return "Custom"
+		}
+		guard let preset = ModemPresets(rawValue: Int(node.loRaConfig?.modemPreset ?? 0)) else {
+			return "LongFast"
+		}
+		return preset.androidChannelName
+	}
+
+	/// What the Switch confirmation says a join changes on the connected radio. `viaRadio` is the
+	/// radio that would join; nil is the first radio.
+	@MainActor
+	func beaconSwitchPrompt(for beacon: DiscoveredBeaconEntity, viaRadio: Int64? = nil) -> String {
+		let preset = beaconJoinRegionAndPreset(region: beacon.offeredRegion, preset: beacon.offeredPreset, viaRadio: viaRadio).preset
+		let appliesWithoutReboot = viaRadio == nil
+			? appliesLoRaConfigWithoutReboot
+			: Self.appliesLoRaConfigWithoutReboot(liveVersion: connectedSession(forRadio: viaRadio)?.device.firmwareVersion)
+		return Self.beaconSwitchPrompt(
+			channelName: beacon.offerChannelName,
+			preset: preset,
+			region: beacon.offeredRegion,
+			frequencySlot: beacon.offeredFrequencySlot,
+			appliesWithoutReboot: appliesWithoutReboot)
+	}
+
+	/// Names everything the join changes: the preset is always set (the region default when the
+	/// beacon sent none), and a pinned slot replaces the derived one. Before firmware 2.8 the
+	/// LoRa change reboots the radio; from 2.8 it applies live.
+	nonisolated static func beaconSwitchPrompt(
+		channelName: String,
+		preset: ModemPresets,
+		region: RegionCodes?,
+		frequencySlot: Int?,
+		appliesWithoutReboot: Bool
+	) -> String {
+		var changes = [
+			String.localizedStringWithFormat(
+				String(localized: "your radio's primary channel to \"%@\"", comment: "Beacon switch prompt; one of the changes listed"),
+				channelName),
+			String.localizedStringWithFormat(
+				String(localized: "the %@ preset", comment: "Beacon switch prompt; one of the changes listed"),
+				preset.description)
+		]
+		if let region {
+			changes.append(String.localizedStringWithFormat(
+				String(localized: "region %@", comment: "Beacon switch prompt; one of the changes listed"),
+				region.description))
+		}
+		if let slot = frequencySlot {
+			changes.append(String.localizedStringWithFormat(
+				String(localized: "frequency slot %lld", comment: "Beacon switch prompt; one of the changes listed"),
+				Int64(slot)))
+		}
+		let applies = appliesWithoutReboot
+			? String(localized: "Your radio switches to the new mesh without a reboot.", comment: "Beacon switch prompt, firmware 2.8")
+			: String(localized: "Your radio will reboot and reconnect on the new mesh.", comment: "Beacon switch prompt, older firmware")
+		return String.localizedStringWithFormat(
+			String(localized: "This sets %@. %@ Your previous channel settings will be replaced.",
+				   comment: "Beacon switch prompt; the first argument lists the changes, the second says whether the radio reboots"),
+			ListFormatter.localizedString(byJoining: changes), applies)
 	}
 
 	/// Join a mesh advertised by a beacon: set the primary channel to the offered channel (name +
 	/// PSK), then apply the offered region/preset. The channel change lands first (no reboot); the
-	/// LoRa config change reboots the radio onto the advertised mesh. `region`/`preset` fall back to
-	/// the radio's current values when the beacon didn't advertise them. `channelNum` is forced to 0
-	/// so the firmware derives the frequency from the new channel name + preset + region.
+	/// LoRa config change reboots the radio onto the advertised mesh. `region` falls back to the
+	/// radio's current region and `preset` to that region's default when the beacon didn't advertise
+	/// them. `frequencySlot` is the slot the beacon pinned; the radio uses it as-is. Without one,
+	/// `channelNum` is 0 so the firmware derives the frequency from the new channel name + preset +
+	/// region. The radio's own slot is never kept.
 	@MainActor
-	public func joinBeaconMesh(channelName: String, channelPSK: Data, region: RegionCodes?, preset: ModemPresets?, viaRadio: Int64? = nil) async throws {
+	public func joinBeaconMesh(
+		channelName: String,
+		channelPSK: Data,
+		region: RegionCodes?,
+		preset: ModemPresets?,
+		frequencySlot: Int? = nil,
+		viaRadio: Int64? = nil
+	) async throws {
 		guard let deviceNum = connectedSession(forRadio: viaRadio)?.device.num else {
 			throw AccessoryError.ioFailed("No active device")
 		}
 		guard let node = getNodeInfo(id: Int64(deviceNum), context: context), let user = node.user else {
 			throw AccessoryError.appError("Connected node not found")
+		}
+
+		// Work out the region, preset and slot before touching the radio, so a slot the region
+		// doesn't have fails here instead of after the channel write.
+		let (targetRegion, targetPreset) = beaconJoinRegionAndPreset(region: region, preset: preset, node: node, viaRadio: viaRadio)
+		if let frequencySlot, targetRegion != 0,
+		   !LoRaChannelCalculator.isValidBeaconSlot(frequencySlot, regionCode: targetRegion, preset: targetPreset) {
+			throw AccessoryError.appError("The mesh's frequency slot \(frequencySlot) doesn't exist in this region")
 		}
 
 		// Snapshot the current primary channel so a partial failure (channel write succeeds but the
@@ -1096,6 +1290,9 @@ extension AccessoryManager {
 		// firmware defaults moduleSettings to full precision (32), leaking exact GPS coordinates —
 		// mirrors addBeaconChannel's handling for the same "join someone else's mesh" scenario.
 		channel.settings.moduleSettings.positionPrecision = 0
+		if ChannelIdentity.usesPublicKey(effectivePSK) {
+			try await capSecondariesInheritingPrimaryKey(of: user)
+		}
 		_ = try await saveChannel(channel: channel, fromUser: user, toUser: user)
 
 		// 2. Apply region/preset (reboots). Carry the full existing LoRa config so unrelated fields
@@ -1120,10 +1317,11 @@ extension AccessoryManager {
 			lora.modemPreset = ModemPresets(rawValue: Int(existing.modemPreset))?.protoEnumValue() ?? .longFast
 		}
 		if let region { lora.region = region.protoEnumValue() }
-		if let preset { lora.modemPreset = preset.protoEnumValue() }
+		lora.modemPreset = targetPreset.protoEnumValue()
 		lora.usePreset = true
-		// Derive the frequency from the new channel + preset + region rather than a stale slot.
-		lora.channelNum = 0
+		// Use the slot the beacon pinned. Otherwise derive it from the new channel + preset +
+		// region rather than keeping the radio's own slot.
+		lora.channelNum = UInt32(clamping: frequencySlot ?? 0)
 		do {
 			_ = try await saveLoRaConfig(config: lora, fromUser: user, toUser: user)
 			refreshNodeDatabaseAfterLoRaChange(forRadio: Int64(deviceNum))
@@ -1247,6 +1445,9 @@ extension AccessoryManager {
 
 		// Mirror the added channel into local state so it appears immediately (no reboot / re-sync).
 		try applyLocalChannelMutation(channel, fromNum: deviceNum)
+		// No config refresh follows to reconcile, and a replaced slot still holds the previous
+		// channel's conversation.
+		await reconcileChannelConversations(radioNum: Int64(deviceNum))
 
 		Logger.mesh.info("➕ [Beacon] Added advertised channel '\(channelName, privacy: .private)' to secondary slot \(targetIndex, privacy: .public) — no reboot")
 	}
@@ -1369,7 +1570,11 @@ extension AccessoryManager {
 				let fetchedNodes = try context.fetch(nodes)
 				let receivingNode = fetchedNodes.first(where: { $0.num == destNum })
 				traceRoute.id = Int64(meshPacket.id)
-				traceRoute.time = Date()
+				let sentAt = Date()
+				traceRoute.sentAt = sentAt
+				traceRoute.time = sentAt
+				traceRoute.fromNum = fromNodeNum
+				traceRoute.toNum = destNum
 				traceRoute.node = receivingNode
 				traceRoute.receivedBy = ReceivedBy.adding(fromNodeNum, to: "")
 				do {
@@ -1477,8 +1682,12 @@ extension AccessoryManager {
 				context.delete(user)
 			}
 			NodeObservationEntity.delete(ofNodes: [node.num], in: context)
+			TelemetryEntity.deleteAll(forNodes: [node.num], in: context)
+			NeighborLinkEntity.deleteAll(forNodes: [node.num], in: context)
 			context.delete(node)
 			try context.save()
+			// A Node Tracker widget may be set to it.
+			WidgetDataBroker.shared.refresh(.config)
 		} catch {
 			let nsError = error as NSError
 			Logger.data.error("🚫 Error deleting node: \(nsError, privacy: .public)")
@@ -1748,6 +1957,31 @@ extension AccessoryManager {
 		await MeshPackets.shared.upsertMeshBeaconModuleConfigPacket(config: config, nodeNum: toUser.num)
 
 		return Int64(meshPacket.id)
+	}
+
+	public func requestMeshBeaconModuleConfig(fromUser: UserEntity, toUser: UserEntity) async throws {
+
+		var adminPacket = AdminMessage()
+		adminPacket.getModuleConfigRequest = AdminMessage.ModuleConfigType.meshbeaconConfig
+		var meshPacket: MeshPacket = MeshPacket()
+		meshPacket.to = UInt32(toUser.num)
+		meshPacket.from	= UInt32(fromUser.num)
+		meshPacket.id = UInt32.random(in: UInt32(UInt8.max)..<UInt32.max)
+		meshPacket.priority =  MeshPacket.Priority.reliable
+		meshPacket.wantAck = true
+
+		var dataMessage = DataMessage()
+		guard let adminData: Data = try? adminPacket.serializedData() else {
+			throw AccessoryError.ioFailed("requestMeshBeaconModuleConfig: Unable to serialize admin packet")
+		}
+		dataMessage.payload = adminData
+		dataMessage.portnum = PortNum.adminApp
+		dataMessage.wantResponse = true
+
+		meshPacket.decoded = dataMessage
+
+		let messageDescription = "🛎️ Requested Mesh Beacon Module Config using an admin key for node: \(toUser.longName ?? "Unknown".localized)"
+		try await sendAdminMessageToRadio(meshPacket: meshPacket, adminDescription: messageDescription)
 	}
 
 	public func requestDetectionSensorModuleConfig(fromUser: UserEntity, toUser: UserEntity) async throws {
@@ -2688,6 +2922,13 @@ extension AccessoryManager {
 
 	public func saveSecurityConfig(config: Config.SecurityConfig, fromUser: UserEntity, toUser: UserEntity) async throws -> Int64 {
 
+		var config = config
+		// A remote node never reports its private key, so one in its stored record did not
+		// come from it. Only send a private key the user set on this screen; an empty one
+		// leaves the node's key as it is.
+		if fromUser != toUser, config.privateKey == toUser.userNode?.securityConfig?.privateKey ?? Data() {
+			config.privateKey = Data()
+		}
 		var adminPacket = AdminMessage()
 		adminPacket.setConfig.security = config
 		if fromUser != toUser {
@@ -2875,7 +3116,7 @@ extension AccessoryManager {
 
 		try await sendAdminMessageToRadio(meshPacket: meshPacket, adminDescription: messageDescription)
 
-		await MeshPackets.shared.upsertBluetoothConfigPacket(config: config, nodeNum: toUser.num, sessionPasskey: toUser.userNode?.sessionPasskey)
+		await MeshPackets.shared.upsertBluetoothConfigPacket(config: config, nodeNum: toUser.num)
 
 		return Int64(meshPacket.id)
 	}
@@ -2940,61 +3181,6 @@ extension AccessoryManager {
 		return Int64(meshPacket.id)
 	}
 
-	public func saveTrafficManagementModuleConfig(config: ModuleConfig.TrafficManagementConfig, fromUser: UserEntity, toUser: UserEntity) async throws -> Int64 {
-
-		var adminPacket = AdminMessage()
-		adminPacket.setModuleConfig.trafficManagement = config
-		if fromUser != toUser {
-			adminPacket.sessionPasskey = toUser.userNode?.sessionPasskey ?? Data()
-		}
-		var meshPacket: MeshPacket = MeshPacket()
-		meshPacket.id = UInt32.random(in: UInt32(UInt8.max)..<UInt32.max)
-		meshPacket.to = UInt32(toUser.num)
-		meshPacket.from = UInt32(fromUser.num)
-		meshPacket.priority = MeshPacket.Priority.reliable
-		meshPacket.wantAck = true
-
-		var dataMessage = DataMessage()
-		guard let adminData: Data = try? adminPacket.serializedData() else {
-			throw AccessoryError.ioFailed("saveTrafficManagementModuleConfig: Unable to serialize admin packet")
-		}
-		dataMessage.payload = adminData
-		dataMessage.portnum = PortNum.adminApp
-		meshPacket.decoded = dataMessage
-
-		let messageDescription = "🛟 Saved Traffic Management Module Config for \(toUser.longName ?? "Unknown".localized)"
-		try await sendAdminMessageToRadio(meshPacket: meshPacket, adminDescription: messageDescription)
-
-		await MeshPackets.shared.upsertTrafficManagementModuleConfigPacket(config: config, nodeNum: toUser.num)
-
-		return Int64(meshPacket.id)
-	}
-
-	public func requestTrafficManagementModuleConfig(fromUser: UserEntity, toUser: UserEntity) async throws {
-
-		var adminPacket = AdminMessage()
-		adminPacket.getModuleConfigRequest = AdminMessage.ModuleConfigType.trafficmanagementConfig
-		var meshPacket: MeshPacket = MeshPacket()
-		meshPacket.to = UInt32(toUser.num)
-		meshPacket.from = UInt32(fromUser.num)
-		meshPacket.id = UInt32.random(in: UInt32(UInt8.max)..<UInt32.max)
-		meshPacket.priority = MeshPacket.Priority.reliable
-		meshPacket.wantAck = true
-
-		var dataMessage = DataMessage()
-		guard let adminData: Data = try? adminPacket.serializedData() else {
-			throw AccessoryError.ioFailed("requestTrafficManagementModuleConfig: Unable to serialize admin packet")
-		}
-		dataMessage.payload = adminData
-		dataMessage.portnum = PortNum.adminApp
-		dataMessage.wantResponse = true
-
-		meshPacket.decoded = dataMessage
-
-		let messageDescription = "🛎️ Requested Traffic Management Module Config using an admin key for node: \(toUser.longName ?? "Unknown".localized)"
-		try await sendAdminMessageToRadio(meshPacket: meshPacket, adminDescription: messageDescription)
-	}
-
 	public func requestDisplayConfig(fromUser: UserEntity, toUser: UserEntity) async throws {
 
 		var adminPacket = AdminMessage()
@@ -3043,7 +3229,7 @@ extension AccessoryManager {
 		let messageDescription = "🛟 Saved Display Config for \(toUser.longName ?? "Unknown".localized)"
 		try await sendAdminMessageToRadio(meshPacket: meshPacket, adminDescription: messageDescription)
 
-		await MeshPackets.shared.upsertDisplayConfigPacket(config: config, nodeNum: toUser.num, sessionPasskey: toUser.userNode?.sessionPasskey)
+		await MeshPackets.shared.upsertDisplayConfigPacket(config: config, nodeNum: toUser.num)
 
 		return Int64(meshPacket.id)
 	}
@@ -3122,7 +3308,7 @@ extension AccessoryManager {
 		let messageDescription = "🛟 Saved Device Config for \(toUser.longName ?? "Unknown".localized)"
 		try await sendAdminMessageToRadio(meshPacket: meshPacket, adminDescription: messageDescription)
 
-		await MeshPackets.shared.upsertDeviceConfigPacket(config: config, nodeNum: toUser.num, sessionPasskey: toUser.userNode?.sessionPasskey)
+		await MeshPackets.shared.upsertDeviceConfigPacket(config: config, nodeNum: toUser.num)
 
 		return Int64(meshPacket.id)
 	}
@@ -3151,7 +3337,15 @@ extension AccessoryManager {
 
 		try await sendAdminMessageToRadio(meshPacket: meshPacket, adminDescription: messageDescription)
 
-		await MeshPackets.shared.upsertLoRaConfigPacket(config: config, nodeNum: toUser.num, sessionPasskey: toUser.userNode?.sessionPasskey)
+		if let target = connectedSession(forRadio: toUser.num) {
+			objectWillChange.send()
+			target.loRaRegionCode = config.region.rawValue
+		}
+		await MeshPackets.shared.upsertLoRaConfigPacket(config: config, nodeNum: toUser.num)
+		if isRadioConnected(nodeNum: toUser.num) {
+			// A preset change renames every blank named channel, which makes it a different one.
+			await reconcileChannelConversations(radioNum: toUser.num, loRaConfig: config)
+		}
 
 		return Int64(meshPacket.id)
 	}
@@ -3216,52 +3410,60 @@ extension AccessoryManager {
 		return Int64(meshPacket.id)
 	}
 
-	func sendLocalStatsRequest(
+	/// Asks a node for one kind of telemetry, and watches for a routing error that answers it,
+	/// reported with `nodeName`. Returns the request's packet id, which a reply or a routing error
+	/// carries as its request id.
+	@discardableResult
+	func sendTelemetryRequest(
+		_ kind: TelemetryRequestKind,
 		destNum: Int64,
-		wantResponse: Bool,
+		nodeName: String,
 		transport: LocalStatsRequestTransport = .sharedChannel,
 		destinationPublicKey: Data? = nil,
 		viaRadio: Int64? = nil
-	) async throws {
+	) async throws -> UInt32 {
 		guard let session = connectedSession(forRadio: viaRadio), let fromNodeNum = session.device.num else {
-			Logger.services.error("Error while sending local stats request.  No active device.")
+			Logger.services.error("Error while sending telemetry request.  No active device.")
 			throw AccessoryError.ioFailed("No active device")
 		}
-
-		var telemetryPacket = Telemetry()
-		telemetryPacket.localStats = LocalStats()
 
 		var meshPacket = MeshPacket()
 		meshPacket.id = UInt32.random(in: UInt32(UInt8.max)..<UInt32.max)
 		meshPacket.to = UInt32(destNum)
 		meshPacket.from = UInt32(fromNodeNum)
 		meshPacket.wantAck = true
-		meshPacket.decoded.wantResponse = wantResponse
 		guard LocalStatsRequestTransport.configure(
 			&meshPacket,
 			transport: transport,
 			destinationPublicKey: destinationPublicKey
 		) else {
-			throw AccessoryError.ioFailed("sendLocalStatsRequest: Remote admin requires the destination public key")
+			throw AccessoryError.ioFailed("sendTelemetryRequest: Remote admin requires the destination public key")
 		}
 
 		var dataMessage = DataMessage()
-		if let serializedData: Data = try? telemetryPacket.serializedData() {
+		if let serializedData: Data = try? kind.telemetry.serializedData() {
 			dataMessage.payload = serializedData
 			dataMessage.portnum = PortNum.telemetryApp
-			dataMessage.wantResponse = wantResponse
+			dataMessage.wantResponse = true
 			meshPacket.decoded = dataMessage
 		} else {
-			throw AccessoryError.ioFailed("sendLocalStatsRequest: Unable to serialize telemetry packet")
+			throw AccessoryError.ioFailed("sendTelemetryRequest: Unable to serialize telemetry packet")
 		}
 
-		var toRadio: ToRadio!
-		toRadio = ToRadio()
+		var toRadio = ToRadio()
 		toRadio.packet = meshPacket
 
-		let logString = String.localizedStringWithFormat("📊 Sent Local Stats Request from: %@ to: %@".localized, String(fromNodeNum), String(destNum))
-		try await send(toRadio, via: session, debugDescription: logString)
+		let logString = "📊 Sent \(kind.rawValue) telemetry request from: \(fromNodeNum) to: \(destNum)"
+		// Before the send, so a fast routing error from the connected radio finds its request.
+		TelemetryRequestTracker.shared.sent(id: meshPacket.id, kind: kind, nodeName: nodeName)
+		do {
+			try await send(toRadio, via: session, debugDescription: logString)
+		} catch {
+			TelemetryRequestTracker.shared.forget(id: meshPacket.id)
+			throw error
+		}
 
-		Logger.mesh.info("📊 \(logString, privacy: .public)")
+		Logger.mesh.info("\(logString, privacy: .public)")
+		return meshPacket.id
 	}
 }

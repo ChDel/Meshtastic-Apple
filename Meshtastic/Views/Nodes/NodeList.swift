@@ -22,6 +22,8 @@ struct NodeList: View {
 	@State private var isPresentingPositionSentAlert = false
 	@State private var isPresentingPositionFailedAlert = false
 	@State private var isPresentingDeleteNodeAlert = false
+	/// Whether a node is on a Node Tracker widget, for the delete confirmation.
+	@ObservedObject private var trackedWidgets = TrackedWidgetNodes.shared
 	@State private var deleteNodeId: Int64 = 0
 	@State private var shareContactNode: NodeInfoEntity?
 	@State private var nodeForDisplayNameEdit: NodeInfoEntity?
@@ -152,12 +154,12 @@ struct NodeList: View {
 			selectedNodeNum: $router.selectedNodeNum,
 			unheardOnCurrentLora: filters.unheardOnCurrentLoraNodeNums
 		)
-		.sheet(isPresented: $isEditingFilters) {
+		.hostedSheet(isPresented: $isEditingFilters) {
 			NodeListFilter(
 				filters: filters
 			)
 		}
-		.sheet(isPresented: $showingHelp) {
+		.hostedSheet(isPresented: $showingHelp) {
 			NodeListHelp()
 		}
 		.safeAreaInset(edge: .top) {
@@ -216,25 +218,32 @@ struct NodeList: View {
 		.autocorrectionDisabled(true)
 		.dismissesKeyboardOnScroll()
 		.listStyle(.plain)
-		.alert("Position Exchange Requested", isPresented: $isPresentingPositionSentAlert) {
+		.hostedAlert("Position Exchange Requested", isPresented: $isPresentingPositionSentAlert) {
 			Button("OK") { }.keyboardShortcut(.defaultAction)
 		} message: {
 			Text("Your position has been sent with a request for a response with their position. You will receive a notification when a position is returned.")
 		}
-		.alert("Position Exchange Failed", isPresented: $isPresentingPositionFailedAlert) {
+		.hostedAlert("Position Exchange Failed", isPresented: $isPresentingPositionFailedAlert) {
 			Button("OK") { }.keyboardShortcut(.defaultAction)
 		} message: {
 			Text("Failed to get a valid position to exchange")
 		}
-		.alert("Trace Route Sent", isPresented: $isPresentingTraceRouteSentAlert) {
+		.hostedAlert("Trace Route Sent", isPresented: $isPresentingTraceRouteSentAlert) {
 			Button("OK") { }.keyboardShortcut(.defaultAction)
 		} message: {
 			Text("This could take a while, response will appear in the trace route log for the node it was sent to.")
 		}
-		.confirmationDialog("Are you sure?", isPresented: $isPresentingDeleteNodeAlert, titleVisibility: .visible) {
+		.hostedConfirmation("Are you sure?", isPresented: $isPresentingDeleteNodeAlert, titleVisibility: .visible) {
 			deleteNodeButton
+		} message: {
+			if trackedWidgets.contains(deleteNodeId) {
+				Text(TrackedWidgetNodes.deleteWarning)
+			}
 		}
-		.sheet(item: $shareContactNode) { selectedNode in
+		.task {
+			await TrackedWidgetNodes.shared.refresh()
+		}
+		.hostedSheet(item: $shareContactNode) { selectedNode in
 			// Mirror NodeDetail's rule: only your own (connected) node is marked
 			// manually verified when shared.
 			ShareContactQRDialog(
@@ -524,6 +533,16 @@ private struct FilteredNodeList: View {
 		node: NodeInfoEntity,
 		connectedNode: NodeInfoEntity?
 	) -> some View {
+		// Message first: it's the most common reason to open this menu on someone else's node (design#171).
+		if let connectedNode, connectedNode.num != node.num, node.user?.showsDirectMessageAction == true {
+			Button(action: {
+				if let url = URL(string: "meshtastic:///messages?userNum=\(node.num)") {
+					UIApplication.shared.open(url)
+				}
+			}) {
+				Label("Message", systemImage: "message")
+			}
+		}
 		// Local-only rename — never touches the mesh (NodeDisplayNameStore), so unlike the actions
 		// below it doesn't need an active device connection. Available for any node in the local
 		// database regardless of connection state.
@@ -547,15 +566,6 @@ private struct FilteredNodeList: View {
 				NodeAlertsButton(context: context, node: node, user: user)
 			}
 			if connectedNode.num != node.num {
-				if node.user?.showsDirectMessageAction == true {
-					Button(action: {
-						if let url = URL(string: "meshtastic:///messages?userNum=\(node.num)") {
-							UIApplication.shared.open(url)
-						}
-					}) {
-						Label("Message", systemImage: "message")
-					}
-				}
 				TraceRouteButton(
 					node: node
 				)
@@ -627,15 +637,13 @@ private struct NodeListFilterLookup {
 	private static func fetchEnvironmentNodeNums(nodeNums: [Int64], context: ModelContext) -> Set<Int64> {
 		guard !nodeNums.isEmpty else { return [] }
 		let metricsType: Int32 = 1
-		let descriptor = FetchDescriptor<TelemetryEntity>(
-			predicate: ShownRows.telemetry(#Predicate<TelemetryEntity> {
-				$0.metricsType == metricsType
-				&& $0.nodeTelemetry != nil
-				&& ($0.nodeTelemetry.flatMap { nodeNums.contains($0.num) } ?? false)
-			})
+		var descriptor = FetchDescriptor<TelemetryEntity>(
+			predicate: ShownRows.telemetry(TelemetryEntity.predicate(forNodes: nodeNums, metricsType: metricsType))
 		)
+		// Only the node number is read, and this matches every environment row of every node.
+		descriptor.propertiesToFetch = [\.nodeNum]
 		let metrics = (try? context.fetch(descriptor)) ?? []
-		return Set(metrics.compactMap { $0.nodeTelemetry?.num })
+		return Set(metrics.compactMap(\.ownerNodeNum))
 	}
 
 	private static func fetchDistanceNodeNums(
@@ -690,6 +698,8 @@ fileprivate extension NodeFilterParameters {
 				node.user?.hwModel,
 				node.user?.hwDisplayName,
 				node.user?.longName,
+				// By node number: a node without a user record can still have a display name.
+				NodeDisplayNameStore.displayName(for: node.num),
 				node.user?.shortName
 			].compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(normalizedSearchText) }
 			if !matchesSearch { return false }

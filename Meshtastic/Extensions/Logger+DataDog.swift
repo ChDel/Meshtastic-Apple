@@ -197,8 +197,11 @@ struct MeshtasticSwiftUIViewsPredicate: SwiftUIRUMViewsPredicate {
 	private static let namedElsewhere: Set<String> = [
 		"AppSettings",
 		"DeviceOnboarding",
+		"LocalStatsLog",
+		"ShowcaseSpace",
 		"LoRaConfig",
-		"ShareChannels"
+		"ShareChannels",
+		"SpatialMapWindow"
 	]
 
 	func rumView(for extractedViewName: String) -> RUMView? {

@@ -1,0 +1,41 @@
+//
+//  PressureCompactWidget.swift
+//  Meshtastic
+//
+//  Created by Jake Bordens on 3/14/25.
+//
+import SwiftUI
+
+struct PressureCompactWidget: View {
+	let pressure: String
+	let unit: String
+	let low: Bool
+	var body: some View {
+		VStack(alignment: .leading) {
+			HStack(spacing: 5.0) {
+				Image(systemName: "gauge")
+					.foregroundColor(.accentColor)
+					.font(.callout)
+				Text("Pressure")
+					.textCase(.uppercase)
+					.font(.caption)
+			}
+			Text(pressure)
+				.font(pressure.count < 7 ? .system(size: 35) : .system(size: 30) )
+			Text(low ? "LOW" : "HIGH")
+				.padding(.bottom, 10)
+			Text(unit)
+		}
+		.compactWidgetTile()
+	}
+}
+
+#Preview {
+	let gridItemLayout = Array(repeating: GridItem(.flexible(), spacing: 10), count: 2)
+	Form {
+		LazyVGrid(columns: gridItemLayout) {
+			PressureCompactWidget(pressure: "1005", unit: "hPa", low: true)
+			PressureCompactWidget(pressure: "1005", unit: "hPa", low: false)
+		}
+	}
+}

@@ -147,7 +147,12 @@ extension MeshPackets {
 			if !sharesNetwork {
 				let onlyThisRadio = Array(heardByRadio.subtracting(heardByOthers).subtracting(ownRadios))
 				let nodes = try modelContext.fetch(FetchDescriptor<NodeInfoEntity>(predicate: #Predicate { onlyThisRadio.contains($0.num) }))
-				for node in nodes where !(keepFavorites && node.favorite) {
+				let removed = nodes.filter { !(keepFavorites && $0.favorite) }
+				// Telemetry and neighbor links are tied to a node by number, so its delete rule
+				// doesn't reach them.
+				TelemetryEntity.deleteAll(forNodes: removed.map(\.num), in: modelContext)
+				NeighborLinkEntity.deleteAll(forNodes: removed.map(\.num), in: modelContext)
+				for node in removed {
 					modelContext.delete(node)
 					result.nodes += 1
 				}
@@ -176,6 +181,8 @@ extension MeshPackets {
 					var own = FetchDescriptor<NodeInfoEntity>(predicate: #Predicate { $0.num == radioNum })
 					own.fetchLimit = 1
 					if let node = try modelContext.fetch(own).first {
+						TelemetryEntity.deleteAll(forNodes: [radioNum], in: modelContext)
+						NeighborLinkEntity.deleteAll(forNodes: [radioNum], in: modelContext)
 						modelContext.delete(node)
 						try modelContext.save()
 					}
@@ -292,6 +299,8 @@ extension MeshPackets {
 			for observation in observations {
 				modelContext.delete(observation)
 			}
+			TelemetryEntity.deleteAll(forNodes: [nodeNum], in: modelContext)
+			NeighborLinkEntity.deleteAll(forNodes: [nodeNum], in: modelContext)
 			modelContext.delete(node)
 		} else {
 			for observation in observations where observation.radioNum == radioNum {

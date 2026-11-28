@@ -39,20 +39,25 @@ struct OfflineMapDetailView: View {
 					.listRowInsets(EdgeInsets())
 					.listRowBackground(Color.clear)
 
-				NavigationLink {
-					RegionSelectorView(target: OfflineRegionTarget(name: current.name, region: current.region), replacing: current)
-				} label: {
-					Label("Resize Area", systemImage: "arrow.up.left.and.arrow.down.right")
+				// The app sizes and names its own regions; it would undo a resize or rename.
+				if !current.isAppManaged {
+					NavigationLink {
+						RegionSelectorView(target: OfflineRegionTarget(name: current.name, region: current.region), replacing: current)
+					} label: {
+						Label("Resize Area", systemImage: "arrow.up.left.and.arrow.down.right")
+					}
 				}
 			}
 
 			Section {
 				LabeledContent("Name", value: current.name)
-				Button {
-					draftName = current.name
-					renaming = true
-				} label: {
-					Label("Rename", systemImage: "pencil")
+				if !current.isAppManaged {
+					Button {
+						draftName = current.name
+						renaming = true
+					} label: {
+						Label("Rename", systemImage: "pencil")
+					}
 				}
 				// Basemap facts don't apply to terrain-only regions — the Terrain
 				// section below carries their size and source.
@@ -92,6 +97,7 @@ struct OfflineMapDetailView: View {
 					ShareLink(item: fileURL) {
 						Label("Share Offline Map", systemImage: "square.and.arrow.up")
 					}
+					.hostedWindowOnly()
 				}
 			}
 
@@ -105,12 +111,12 @@ struct OfflineMapDetailView: View {
 		}
 		.navigationTitle(current.name)
 		.navigationBarTitleDisplayMode(.inline)
-		.alert("Rename Map", isPresented: $renaming) {
+		.hostedFormAlert("Rename Map", isPresented: $renaming) {
 			TextField("Name", text: $draftName)
 			Button("Save") { manager.rename(current, to: draftName) }
 			Button("Cancel", role: .cancel) { }
 		}
-		.confirmationDialog("Remove this offline map?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+		.hostedConfirmation("Remove this offline map?", isPresented: $confirmingDelete, titleVisibility: .visible) {
 			Button("Remove Download", role: .destructive) {
 				manager.remove(current)
 				dismiss()

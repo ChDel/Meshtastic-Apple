@@ -19,12 +19,10 @@ extension AccessoryManager {
 		Logger.services.info("handleClientNotification: \(clientNotification.debugDescription)")
 		var path = "meshtastic:///settings/debugLogs"
 		if clientNotification.hasReplyID {
-			/// Set Sent bool on TraceRouteEntity to false if we got rate limited
+			/// Mark the trace route as rate limited. It stays a request we made, not an observed route.
 			if clientNotification.message.starts(with: "TraceRoute") {
-				// CoreData operation happens on the Main Actor
-
 				let traceRoute = getTraceRoute(id: Int64(clientNotification.replyID), context: context)
-				traceRoute?.sent = false
+				traceRoute?.rateLimited = true
 				do {
 					try context.save()
 					Logger.data.info("💾 [TraceRouteEntity] Trace Route Rate Limited")
@@ -299,7 +297,10 @@ extension AccessoryManager {
 		await MeshPackets.shared.flushDebouncedSaves()
 		let previousName = devices.first(where: { $0.num == oldNum })?.longName
 		// Same physical radio either side of the renumber, so the backup keys on the id it reports now.
-		_ = await NodeBackupManager.shared.createBackup(forNode: oldNum, deviceId: deviceId, nodeName: previousName)
+		if case .skipped(let reason) = await NodeBackupManager.shared.createBackup(forNode: oldNum, deviceId: deviceId, nodeName: previousName) {
+			// The rewrite keeps every row, so it goes ahead without the safety net.
+			Logger.data.warning("💾 [Database] Renumbering without a backup: \(reason, privacy: .public)")
+		}
 
 		// Detail views bound to the old node have to unmount before its identity changes
 		// underneath them, the same reason the reset path pops first. Every open
@@ -433,6 +434,12 @@ extension AccessoryManager {
 
 		// Local config parses out the variants.  Should we do that here maybe?
 		await MeshPackets.shared.localConfig(config: config, nodeNum: Int64(truncatingIfNeeded: deviceNum), nodeLongName: longName)
+
+		if case .lora(let lora)? = config.payloadVariant, let target = session ?? activeConnection {
+			// Each radio's window reads its own (feature 021), so the views hear about any radio's.
+			objectWillChange.send()
+			target.loRaRegionCode = lora.region.rawValue
+		}
 
 		// Handle Timezone
 		if config.payloadVariant == Config.OneOf_PayloadVariant.device(config.device) {
@@ -657,10 +664,14 @@ extension AccessoryManager {
 		}
 
 		if let routingMessage = try? RouteDiscovery(serializedBytes: packet.decoded.payload) {
-			// Full responses only: a trace route response always carries the originating request id.
-			// A zero request id means this is an in-flight request (or a request targeting us), which
-			// we don't persist.
+			// A trace route response always carries the originating request id. A zero request id is a
+			// request: one addressed to us means another node traced a route to us, which our radio
+			// answers itself and we keep in that node's log. Any other request is in flight and ignored.
 			guard packet.decoded.requestID != 0 else {
+				if packet.decoded.wantResponse, Int64(packet.to) == deviceNum, Int64(packet.from) != deviceNum {
+					recordTracedBy(packet, routingMessage: routingMessage, deviceNum: deviceNum)
+					return
+				}
 				Logger.mesh.info("🪧 Ignoring trace route request (no response) from \(packet.from.toHex(), privacy: .public)")
 				return
 			}
@@ -697,10 +708,13 @@ extension AccessoryManager {
 			traceRoute.toNum = targetNum
 			traceRoute.receivedBy = ReceivedBy.adding(deviceNum, to: traceRoute.receivedBy)
 
-			// Used for display/position lookups. The `node` relationship stays set only for routes we
-			// initiated; observed routes are surfaced in the global trace route log instead.
+			// Used for display/position lookups. An observed route also goes in the responder's own
+			// log, labeled observed, as well as the global trace route log.
 			let originatorNode = getNodeInfo(id: originatorNum, context: context)
 			let targetNodeInfo = (initiatedByUs ? existingTraceRoute?.node : nil) ?? getNodeInfo(id: targetNum, context: context)
+			if !initiatedByUs {
+				traceRoute.node = targetNodeInfo
+			}
 
 			// Reprocessing an existing record (e.g. a rebroadcast we re-observe): drop the previous
 			// hops before rebuilding so we don't accumulate orphaned/duplicate hop rows.
@@ -721,10 +735,7 @@ extension AccessoryManager {
 			hopNodes.append(connectedHop)
 			traceRoute.hopsTowards = Int32(routingMessage.route.count)
 			for (index, node) in routingMessage.route.enumerated() {
-				var hopNode = getNodeInfo(id: Int64(node), context: context)
-				if hopNode == nil && hopNode?.num ?? 0 > 0 && node != 4294967295 {
-					hopNode = findOrCreateNode(num: Int64(node), context: context)
-				}
+				let hopNode = traceRouteHopNode(num: node)
 				let traceRouteHop = TraceRouteHopEntity()
 				context.insert(traceRouteHop)
 				traceRouteHop.time = Date()
@@ -734,7 +745,7 @@ extension AccessoryManager {
 					// If no snr in route, set unknown
 					traceRouteHop.snr = -32
 				}
-				traceRouteHop.num = hopNode?.num ?? 0
+				traceRouteHop.num = Int64(node)
 				traceRouteHop.index = Int32(index + 1)
 				if hopNode != nil {
 					if packet.rxTime > 0 {
@@ -743,7 +754,7 @@ extension AccessoryManager {
 				}
 				hopNodes.append(traceRouteHop)
 
-				let hopName = hopNode?.user?.longName ?? (node == 4294967295 ? "Repeater" : String(hopNode?.num.toHex() ?? "Unknown".localized))
+				let hopName = hopNode?.user?.longName ?? (node == 4294967295 ? "Repeater" : node.toHex())
 				let mqttLabel = hopNode?.viaMqtt ?? false ? "MQTT " : ""
 				let snrLabel = (traceRouteHop.snr != -32) ? String(traceRouteHop.snr) : "unknown ".localized
 				routeString += "\(hopName) \(mqttLabel)(\(snrLabel)dB) --> "
@@ -767,10 +778,7 @@ extension AccessoryManager {
 				traceRoute.hopsBack = Int32(routingMessage.routeBack.count)
 				var routeBackString = "\(targetNodeInfo?.user?.longName ?? "Unknown".localized) \(targetNum.toHex()) --> "
 				for (index, node) in routingMessage.routeBack.enumerated() {
-					var hopNode = getNodeInfo(id: Int64(node), context: context)
-					if hopNode == nil && hopNode?.num ?? 0 > 0 && node != 4294967295 {
-						hopNode = findOrCreateNode(num: Int64(node), context: context)
-					}
+					let hopNode = traceRouteHopNode(num: node)
 					let traceRouteHop = TraceRouteHopEntity()
 					context.insert(traceRouteHop)
 					traceRouteHop.time = Date()
@@ -781,7 +789,7 @@ extension AccessoryManager {
 						// If no snr in route, set to unknown
 						traceRouteHop.snr = -32
 					}
-					traceRouteHop.num = hopNode?.num ?? 0
+					traceRouteHop.num = Int64(node)
 					traceRouteHop.index = Int32(index)
 					if hopNode != nil {
 						if packet.rxTime > 0 {
@@ -790,7 +798,7 @@ extension AccessoryManager {
 					}
 					hopNodes.append(traceRouteHop)
 
-					let hopName = hopNode?.user?.longName ?? (node == 4294967295 ? "Repeater" : String(hopNode?.num.toHex() ?? "Unknown".localized))
+					let hopName = hopNode?.user?.longName ?? (node == 4294967295 ? "Repeater" : node.toHex())
 					let mqttLabel = hopNode?.viaMqtt ?? false ? "MQTT " : ""
 					let snrLabel = (traceRouteHop.snr != -32) ? String(traceRouteHop.snr) : "unknown ".localized
 					routeBackString += "\(hopName) \(mqttLabel)(\(snrLabel)dB) --> "
@@ -814,7 +822,7 @@ extension AccessoryManager {
 				manager.notifications = [
 					Notification(
 						id: (UUID().uuidString),
-						title: "Traceroute Complete",
+						title: String(localized: "Traceroute Complete", comment: "Notification title when a trace route you sent gets a response"),
 						subtitle: "TR received back from \(destinationHop.name ?? "unknown")",
 						content: "Hops from: \(traceRoute.hopsTowards), Hops back: \(traceRoute.hopsBack)\n\(traceRoute.routeText ?? "Unknown".localized)\n\(traceRoute.routeBackText ?? "Unknown".localized)",
 						target: "nodes",
@@ -827,6 +835,7 @@ extension AccessoryManager {
 			do {
 				try context.save()
 				Logger.data.info("💾 Saved Trace Route")
+				WidgetTraceRouteRenderer.shared.refresh()
 			} catch {
 				let nsError = error as NSError
 				Logger.data.error("Error Updating Core Data TraceRouteHop: \(nsError, privacy: .public)")
@@ -834,6 +843,93 @@ extension AccessoryManager {
 			let logString = String.localizedStringWithFormat("Trace Route request returned: %@".localized, routeString)
 			Logger.mesh.info("🪧 \(logString, privacy: .public)")
 		}
+	}
+
+	/// Records a trace route another node ran to us, in that node's log. Our radio answers the request
+	/// itself, so the app sees only the request: the route it took to reach us, with no response, no
+	/// round trip and no return leg. No alert is raised, since nobody here asked for it. Keyed by the
+	/// request's packet id, so a rebroadcast of the same request updates the record in place.
+	private func recordTracedBy(_ packet: MeshPacket, routingMessage: RouteDiscovery, deviceNum: Int64) {
+		let requesterNum = Int64(packet.from)
+		let traceRoute: TraceRouteEntity
+		if let existing = getTraceRoute(id: Int64(packet.id), context: context) {
+			guard existing.tracedBy else { return }
+			traceRoute = existing
+			for hop in traceRoute.hops {
+				context.delete(hop)
+			}
+		} else {
+			traceRoute = TraceRouteEntity()
+			context.insert(traceRoute)
+			traceRoute.id = Int64(packet.id)
+		}
+		traceRoute.tracedBy = true
+		traceRoute.sent = false
+		traceRoute.response = false
+		traceRoute.fromNum = requesterNum
+		traceRoute.toNum = deviceNum
+		traceRoute.node = getNodeInfo(id: requesterNum, context: context)
+		traceRoute.hopsTowards = Int32(routingMessage.route.count)
+		traceRoute.hopsBack = -1
+
+		let requesterName = traceRoute.node?.user?.longName ?? requesterNum.toHex()
+		let deviceName = getNodeInfo(id: deviceNum, context: context)?.user?.longName ?? deviceNum.toHex()
+		var hopNodes: [TraceRouteHopEntity] = []
+		let originHop = TraceRouteHopEntity()
+		context.insert(originHop)
+		originHop.time = Date()
+		originHop.num = requesterNum
+		originHop.name = requesterName
+		originHop.index = 0
+		originHop.snr = -32
+		hopNodes.append(originHop)
+		var routeString = "\(requesterName) --> "
+		for (index, node) in routingMessage.route.enumerated() {
+			let hopNode = traceRouteHopNode(num: node)
+			let traceRouteHop = TraceRouteHopEntity()
+			context.insert(traceRouteHop)
+			traceRouteHop.time = Date()
+			traceRouteHop.snr = routingMessage.snrTowards.count > index ? Float(routingMessage.snrTowards[index]) / 4 : -32
+			traceRouteHop.num = Int64(node)
+			traceRouteHop.index = Int32(index + 1)
+			hopNodes.append(traceRouteHop)
+			let hopName = hopNode?.user?.longName ?? (node == UInt32.max ? "Repeater" : node.toHex())
+			let snrLabel = traceRouteHop.snr != -32 ? String(traceRouteHop.snr) : "unknown ".localized
+			routeString += "\(hopName) (\(snrLabel)dB) --> "
+		}
+		// Our radio's own reading of the last leg, when it added one.
+		let ownHop = TraceRouteHopEntity()
+		context.insert(ownHop)
+		ownHop.time = Date()
+		ownHop.num = deviceNum
+		ownHop.name = deviceName
+		ownHop.index = Int32(routingMessage.route.count + 1)
+		let lastIndex = routingMessage.route.count
+		ownHop.snr = routingMessage.snrTowards.count > lastIndex ? Float(routingMessage.snrTowards[lastIndex]) / 4 : -32
+		hopNodes.append(ownHop)
+		routeString += "\(deviceName) (\(ownHop.snr != -32 ? String(ownHop.snr) : "unknown ".localized)dB)"
+
+		traceRoute.routeText = routeString
+		traceRoute.routeBackText = nil
+		traceRoute.hops = hopNodes
+		traceRoute.time = Date()
+		snapshotTraceRoutePositions(for: traceRoute, packet: packet, routingMessage: routingMessage)
+
+		do {
+			try context.save()
+			Logger.data.info("💾 Saved trace route from \(requesterNum.toHex(), privacy: .public) to us")
+		} catch {
+			let nsError = error as NSError
+			Logger.data.error("Error saving trace route to us: \(nsError, privacy: .public)")
+		}
+	}
+
+	/// The known node for a trace route hop, if any. The hop row keeps the raw number itself, so a
+	/// hop we haven't heard from isn't added to the node DB. `0xFFFFFFFF` marks a repeater that
+	/// didn't add its number; it has no node.
+	private func traceRouteHopNode(num: UInt32) -> NodeInfoEntity? {
+		guard num != 0, num != UInt32.max else { return nil }
+		return getNodeInfo(id: Int64(num), context: context)
 	}
 
 	/// Captures a point-in-time snapshot of the current position of every node involved in a trace

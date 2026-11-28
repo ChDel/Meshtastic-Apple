@@ -9,6 +9,11 @@ class Router: ObservableObject {
 	@Published
 	var selectedTab: NavigationState.Tab
 
+	/// Why a map file handed to the app (Open In, AirDrop, Files) could not be imported, for the
+	/// main window to show. Nil when there is nothing to say.
+	@Published
+	var mapImportError: String?
+
 	/// Transient deep-link *command* for the Messages tab (carries the channelId/userNum payload).
 	/// Set by `route(url:)` / restoration and consumed exactly once by the Messages view, which
 	/// resolves it into a selected conversation and then clears it. Kept separate from
@@ -63,6 +68,16 @@ class Router: ObservableObject {
 	@Published
 	var discoveryShowHistory: Bool = false
 
+	/// A connect link waiting for the person to confirm. The main window asks once onboarding is
+	/// out of the way, and clears it either way.
+	@Published
+	var connectLinkRequest: ConnectLink?
+
+	/// A TCP radio, as `host:port`, that a confirmed connect link asked Connect to connect to.
+	/// Connect clears it when it starts.
+	@Published
+	var pendingTCPConnection: String?
+
 	/// Computed property that assembles the individual per-tab properties into a `NavigationState`.
 	/// Provided for backward compatibility (e.g. tests) and convenience.
 	var navigationState: NavigationState {
@@ -92,7 +107,18 @@ class Router: ObservableObject {
 	}
 
 	/// The currently selected node in the NavigationSplitView detail pane.
-	@Published var selectedNodeNum: Int64?
+	@Published var selectedNodeNum: Int64? {
+		// A widget's request to open a node's Environment Metrics Log is for that node only:
+		// moving to another node, or to none, drops it, so a later visit opens plain details.
+		didSet {
+			if environmentLogNodeNum != nil, environmentLogNodeNum != selectedNodeNum {
+				environmentLogNodeNum = nil
+			}
+		}
+	}
+	/// A node whose Environment Metrics Log should open on top of its details, from the
+	/// Telemetry widget. Node details clears it once it has pushed the log.
+	@Published var environmentLogNodeNum: Int64?
 
 	// MARK: Node Object ID Cache
 
@@ -149,8 +175,16 @@ class Router: ObservableObject {
 		}.store(in: &cancellables)
 	}
 
+	/// A `meshtastic:` link the router handles: `meshtastic:///<path>`, or `meshtastic://meshtastic/<path>`
+	/// as firmware and provisioning tools print them. Contact and channel links are handled first.
+	nonisolated static func isRoutable(_ url: URL) -> Bool {
+		guard url.scheme?.lowercased() == "meshtastic" else { return false }
+		let host = url.host ?? ""
+		return host.isEmpty || host.lowercased() == "meshtastic"
+	}
+
 	func route(url: URL) {
-		guard url.scheme == "meshtastic" else {
+		guard url.scheme?.lowercased() == "meshtastic" else {
 			Logger.services.error("🛣 [App] Received routing URL \(url, privacy: .public) with invalid scheme. Ignoring route.")
 			return
 		}
@@ -163,6 +197,8 @@ class Router: ObservableObject {
 			routeMessages(components)
 		} else if components.path == "/connect" {
 			selectedTab = .connect
+		} else if components.path == "/connections" {
+			routeConnections(components)
 		} else if components.path == "/nodes" {
 			routeNodes(components)
 		} else if components.path == "/map" {
@@ -209,17 +245,32 @@ class Router: ObservableObject {
 		messagesSection = state?.sidebarSection
 	}
 
+	/// A connect link. A good one waits for the person to confirm; one with a missing, malformed or
+	/// unknown address opens Connect without connecting.
+	private func routeConnections(_ components: URLComponents) {
+		guard let link = ConnectLink.parse(components) else {
+			Logger.services.warning("🛣 [App] Connect link has no usable address; opening Connect")
+			selectedTab = .connect
+			return
+		}
+		connectLinkRequest = link
+	}
+
 	private func routeNodes(_ components: URLComponents) {
 		let nodeId = components.queryItems?
 			.first(where: { $0.name == "nodenum" })?
 			.value
 			.flatMap(Int64.init)
 
+		let metrics = components.queryItems?.first(where: { $0.name == "metrics" })?.value
+
 		selectedTab = .nodes
 		if let nodeId {
 			selectedNodeNum = nodeId
+			environmentLogNodeNum = metrics == "environment" ? nodeId : nil
 		} else {
 			selectedNodeNum = nil
+			environmentLogNodeNum = nil
 		}
 	}
 
@@ -237,6 +288,7 @@ class Router: ObservableObject {
 			messagesRadio = nil
 		case .nodes:
 			selectedNodeNum = nil
+			environmentLogNodeNum = nil
 		case .map:
 			mapState = nil
 		case .settings:
@@ -258,7 +310,34 @@ class Router: ObservableObject {
 		discoveryShowHistory = false
 	}
 
+	/// `meshtastic:///map?spatial=1[&nodenum=N]` asks for the spatial map volume. On visionOS that is
+	/// the whole route: the main window opens the volume and stays on its tab. Elsewhere there is no
+	/// volume and the URL routes like `/map`.
+	@Published private(set) var spatialMapRequest: SpatialMapOpenRequest?
+
+	func claimSpatialMapRequest() -> SpatialMapOpenRequest? {
+		guard let spatialMapRequest else { return nil }
+		self.spatialMapRequest = nil
+		return spatialMapRequest
+	}
+
+	nonisolated static func spatialMapRequest(in components: URLComponents) -> SpatialMapOpenRequest? {
+		let spatial = components.queryItems?.first(where: { $0.name == "spatial" })?.value
+		guard spatial == "1" || spatial == "true" else { return nil }
+		let nodeNum = components.queryItems?
+			.first(where: { $0.name == "nodenum" })?
+			.value
+			.flatMap(Int64.init)
+		return SpatialMapOpenRequest(nodeNum: nodeNum)
+	}
+
 	private func routeMap(_ components: URLComponents) {
+		#if os(visionOS)
+		if let request = Self.spatialMapRequest(in: components) {
+			spatialMapRequest = request
+			return
+		}
+		#endif
 		let nodeId = components.queryItems?
 			.first(where: { $0.name == "nodenum" })?
 			.value
@@ -272,8 +351,13 @@ class Router: ObservableObject {
 			.value
 			.flatMap(Int64.init)
 
+		// `coverage=1` opens the coverage estimate form for the node.
+		let wantsCoverage = components.queryItems?.contains { $0.name == "coverage" && $0.value == "1" } == true
+
 		selectedTab = .map
-		mapState = if let nodeId {
+		mapState = if let nodeId, wantsCoverage {
+			.coverageEstimate(nodeId)
+		} else if let nodeId {
 			.selectedNode(nodeId)
 		} else if let waypointId {
 			.waypoint(waypointId)
@@ -284,7 +368,7 @@ class Router: ObservableObject {
 		}
 	}
 
-	/// Imports a GeoJSON map overlay handed to the app as a file URL — e.g. via "Open in Meshtastic"
+	/// Imports a GeoJSON, KML or KMZ map overlay handed to the app as a file URL — e.g. via "Open in Meshtastic"
 	/// from the Share Sheet, the Files app, or a drag-and-drop — reusing the same pipeline as the
 	/// in-app file picker. Called from `onOpenURL` for file URLs, which is a distinct path from
 	/// `route(url:)` (that only handles `meshtastic://` scheme URLs).
@@ -300,7 +384,8 @@ class Router: ObservableObject {
 				let metadata = try await MapDataManager.shared.processUploadedFile(from: url)
 				Logger.services.info("🗺️ [App] Imported '\(metadata.originalName, privacy: .public)' (\(metadata.overlayCount, privacy: .public) overlays) via Open In.")
 			} catch {
-				Logger.services.error("🗺️ [App] Open In GeoJSON import failed: \(error.localizedDescription, privacy: .public)")
+				Logger.services.error("🗺️ [App] Open In map import failed: \(error.localizedDescription, privacy: .public)")
+				mapImportError = error.localizedDescription
 			}
 		}
 	}

@@ -77,7 +77,7 @@ struct AppSettings: View {
 					} label: {
 						Label("App Icon", systemImage: "app")
 					}
-					.sheet(isPresented: $isPresentingAppIconSheet) {
+					.hostedSheet(isPresented: $isPresentingAppIconSheet) {
 						AppIconPicker(isPresenting: self.$isPresentingAppIconSheet)
 							.trackScreen(.appIconPicker)
 							.presentationDetents([.medium])
@@ -194,7 +194,7 @@ struct AppSettings: View {
 						Label("Clear App Data", systemImage: "trash")
 							.foregroundColor(.red)
 					}
-					.confirmationDialog(
+					.hostedConfirmation(
 						"Are you sure?",
 						isPresented: $isPresentingCoreDataResetConfirm,
 						titleVisibility: .visible
@@ -299,7 +299,7 @@ private struct BuildTestNodeSnapshot {
 	init(node: NodeInfoEntity) {
 		let role = DeviceRoles(rawValue: Int(node.user?.role ?? 0))
 		shortName = node.user?.shortName ?? "?"
-		longName = node.user?.longName?.addingVariationSelectors ?? "Unknown".localized
+		longName = node.user?.localLongName?.addingVariationSelectors ?? "Unknown".localized
 		isFavorite = node.favorite
 		isOnline = node.isOnline
 		lastHeardText = node.lastHeard?.formatted(date: .numeric, time: .shortened) ?? "Unknown Age".localized
@@ -356,11 +356,11 @@ private struct BuildTestNodeStandardRow: View {
 								imageColor: node.isOnline ? .green : .orange,
 								text: node.lastHeardText)
 					IconAndText(systemName: node.roleSystemName,
-								text: "Role: \(node.roleName)")
+								text: String(localized: "Role: \(node.roleName)"))
 					if node.isUnmonitored {
 						IconAndText(systemName: "iphone.slash",
 									renderingMode: .multicolor,
-									text: "Unmonitored")
+									text: "Unmonitored".localized)
 					}
 					if node.isStoreForwardRouter {
 						IconAndText(systemName: "envelope.arrow.triangle.branch",
@@ -369,7 +369,7 @@ private struct BuildTestNodeStandardRow: View {
 					}
 					HStack {
 						if node.channel > 0 {
-							IconAndText(systemName: "\(node.channel).circle.fill", text: "Channel")
+							IconAndText(systemName: "\(node.channel).circle.fill", text: "Channel".localized)
 						}
 						if node.viaMqtt {
 							IconAndText(systemName: "dot.radiowaves.up.forward",
@@ -379,7 +379,7 @@ private struct BuildTestNodeStandardRow: View {
 					}
 					if node.hopsAway > 0 {
 						HStack {
-							IconAndText(systemName: "hare", text: "Hops Away:")
+							IconAndText(systemName: "hare", text: "Hops Away:".localized)
 							Image(systemName: "\(node.hopsAway).square")
 								.font(.title2)
 						}

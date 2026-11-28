@@ -21,9 +21,21 @@ Channel conversations load the most recent **50 messages** by default. Scroll to
 | **0** (primary circle) | Primary channel — broadcast packets are sent here. Location data is broadcast from the first channel where it is enabled (firmware 2.7+). |
 | **1–7** | Secondary channels — separate messaging groups, each secured by their own key. |
 
+### Archived Channels
+
+With one radio, a conversation belongs to its channel, not to the slot the channel sits in. A channel is its name and its key. A channel with a blank name takes its name from the modem preset, so changing the preset makes it a different channel. Changing the region does not.
+
+- A channel that moves to another slot keeps its conversation.
+- A channel that is replaced, rekeyed, removed, or renamed by a preset change has its conversation archived. The new channel starts with an empty conversation.
+- Archived conversations are listed under **Archived**, after the radio's channels, with the name the channel had. They can be read, searched, copied and deleted, but not sent to, replied to or reacted in.
+- Adding the same channel again brings its archived messages back.
+- Direct messages are never archived.
+
+Conversations that were already mixed together before this version stay as they are. With more than one radio, conversations are not archived: they work as described in the next two sections.
+
 ### When a Channel Changes
 
-A channel conversation keeps its history when you change the radio's channel: a new LoRa preset (for example LongFast to LongTurbo), region or frequency, or a new channel name or key. A note in the conversation marks where it happened, such as **Switched from LongFast to LongTurbo**, so you can tell what came before and after. A preset or region change moves every channel on that radio, so each of its conversations gets a note.
+With more than one radio, a channel conversation keeps its history when you change that radio's channel: a new LoRa preset (for example LongFast to LongTurbo), region or frequency, or a new channel name or key. A note in the conversation marks where it happened, such as **Switched from LongFast to LongTurbo**, so you can tell what came before and after. A preset or region change moves every channel on that radio, so each of its conversations gets a note.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/screenshots/channel_change_note_dark.png">

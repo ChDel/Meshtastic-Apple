@@ -11,7 +11,6 @@ import OSLog
 import UniformTypeIdentifiers
 
 struct MapSettingsForm: View {
-	@Environment(\.dismiss) private var dismiss
 	@State private var currentDetent = PresentationDetent.medium
 	@State private var isShowingFilePicker = false
 	@State private var isProcessingUpload = false
@@ -25,6 +24,7 @@ struct MapSettingsForm: View {
 	@AppStorage("mapOverlaysEnabled") private var mapOverlaysEnabled = false
 	@AppStorage("enableOfflineTiles") private var enableOfflineTiles = false
 	@AppStorage("meshMapShowHillshade") private var showHillshade = false
+	@AppStorage("meshMapHillshadeSkyOcclusion") private var hillshadeSkyOcclusion = false
 	@AppStorage("meshMapShowContours") private var showContours = false
 	/// Terrain toggles are disabled until at least one region has terrain data.
 	/// When the last terrain region disappears, the stored values reset so a
@@ -50,7 +50,7 @@ struct MapSettingsForm: View {
 
 	var body: some View {
 
-		NavigationStack {
+		SheetNavigationStack {
 			Form {
 				Section(header: Text("Map Options")) {
 					Picker(selection: $mapLayer, label: Text("")) {
@@ -108,12 +108,13 @@ struct MapSettingsForm: View {
 									.symbolRenderingMode(.multicolor)
 							}
 						}
+						DirectLinksToggle()
 					}
 					if !meshMap {
 						Toggle(isOn: $nodeHistory) {
 							Label("Node History", systemImage: "building.columns.fill")
 						}
-						.toggleStyle(.switch)
+						.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 						Toggle(isOn: $enableMapRouteLines) {
 							Label("Route Lines", systemImage: "road.lanes")
 						}
@@ -122,7 +123,7 @@ struct MapSettingsForm: View {
 					Toggle(isOn: $convexHull) {
 						Label("Convex Hull", systemImage: "button.angledbottom.horizontal.right")
 					}
-					.toggleStyle(.switch)
+					.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 					.onTapGesture {
 						self.convexHull.toggle()
 						UserDefaults.enableMapConvexHull = self.convexHull
@@ -130,7 +131,7 @@ struct MapSettingsForm: View {
 					Toggle(isOn: $traffic) {
 						Label("Traffic", systemImage: "car")
 					}
-					.toggleStyle(.switch)
+					.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 					.onTapGesture {
 						self.traffic.toggle()
 						UserDefaults.enableMapTraffic = self.traffic
@@ -147,6 +148,9 @@ struct MapSettingsForm: View {
 						self.pointsOfInterest.toggle()
 						UserDefaults.enableMapPointsOfInterest = self.pointsOfInterest
 					}
+					if meshMap {
+						WeatherRadarToggle()
+					}
 				}
 
 				if meshMap {
@@ -162,7 +166,7 @@ struct MapSettingsForm: View {
 											.font(.caption)
 											.foregroundColor(.secondary)
 									} else {
-										Text("\(offlineMapManager.regions.count) downloaded · \(offlineMapManager.formattedTotalSize)")
+										Text("\(offlineMapManager.userRegionCount) downloaded · \(offlineMapManager.formattedTotalSize)")
 											.font(.caption)
 											.foregroundColor(.secondary)
 									}
@@ -196,6 +200,20 @@ struct MapSettingsForm: View {
 							}
 						}
 						.disabled(!hasTerrainData)
+						if showHillshade {
+							Toggle(isOn: $hillshadeSkyOcclusion) {
+								Label {
+									VStack(alignment: .leading) {
+										Text("Shade Valleys", comment: "Map settings: darken valley floors in the hillshade by how little sky they see")
+										Text("Darkens valley floors and gorges, which see less of the sky. Shading takes longer to draw.", comment: "Map settings: explains the Shade Valleys hillshade option")
+											.font(.caption)
+											.foregroundColor(.secondary)
+									}
+								} icon: {
+									Image(systemName: "sun.haze")
+								}
+							}
+						}
 						Toggle(isOn: $showContours) {
 							Label {
 								VStack(alignment: .leading) {
@@ -249,6 +267,7 @@ struct MapSettingsForm: View {
 					} label: {
 						Label("Upload Map Data", systemImage: "doc.badge.plus")
 					}
+					.hostedWindowOnly()
 					.disabled(isProcessingUpload)
 
 					if isProcessingUpload {
@@ -263,6 +282,7 @@ struct MapSettingsForm: View {
 			}
 			.navigationTitle("Map Options")
 			.navigationBarTitleDisplayMode(.inline)
+			.sheetCloseButton()
 			.fileImporter(
 				isPresented: $isShowingFilePicker,
 				allowedContentTypes: [
@@ -273,28 +293,12 @@ struct MapSettingsForm: View {
 			) { result in
 				handleFileSelection(result)
 			}
-			.alert("Upload Error", isPresented: $showUploadError) {
+			.hostedAlert("Upload Error", isPresented: $showUploadError) {
 				Button("Ok") { }
 			} message: {
 				Text(uploadErrorMessage)
 			}
 		}
-		#if targetEnvironment(macCatalyst)
-		.overlay(alignment: .topLeading) {
-			Button {
-				dismiss()
-			} label: {
-				Image(systemName: "xmark.circle.fill")
-					.font(.system(size: 34))
-					.symbolRenderingMode(.palette)
-					.foregroundStyle(.white, Color(.systemGray3))
-			}
-			.accessibilityLabel(String(localized: "Close", comment: "VoiceOver: dismiss this sheet"))
-			.buttonStyle(.plain)
-			.padding(.top, 12)
-			.padding(.leading, 14)
-		}
-		#endif
 		.presentationDetents([.large], selection: $currentDetent)
 		.presentationContentInteraction(.scrolls)
 		#if !targetEnvironment(macCatalyst)
@@ -303,6 +307,10 @@ struct MapSettingsForm: View {
 		.presentationBackgroundInteraction(.enabled(upThrough: .medium))
 		.onChange(of: offlineMapManager.regions) {
 			resetTerraintogglesIfOrphaned()
+		}
+		// Here, not on the toggle: the toggle isn't in the form until this says it can be.
+		.task {
+			await WeatherRadarAvailability.shared.refresh()
 		}
 		.onAppear {
 			resetTerraintogglesIfOrphaned()
@@ -418,7 +426,7 @@ struct MapSettingsForm: View {
 	}
 
 	/// Marks a file produced by an in-app Site Planner coverage run — those are
-	/// managed automatically (only the newest stays active).
+	/// managed automatically (only the newest per transmitter stays active).
 	private func overlaySourcePill() -> some View {
 		Text("Site Planner")
 			.font(.caption2)
@@ -484,4 +492,66 @@ struct MapSettingsForm: View {
 		meshMap: .constant(true),
 		enabledOverlayConfigs: .constant(Set<UUID>())
 	)
+	.environmentObject(AccessoryManager.shared)
+}
+
+/// Turns on NOAA radar over the map, shown only where the radar has data.
+private struct WeatherRadarToggle: View {
+	@AppStorage("meshMapShowWeatherRadar") private var showWeatherRadar = false
+	@ObservedObject private var availability = WeatherRadarAvailability.shared
+
+	var body: some View {
+		if availability.isOffered {
+			Toggle(isOn: $showWeatherRadar) {
+				Label {
+					VStack(alignment: .leading) {
+						Text("Weather Radar")
+						Text("Precipitation from NOAA radar, lower 48 states only. Needs a network connection.")
+							.font(.caption)
+							.foregroundColor(.secondary)
+					}
+				} icon: {
+					Image(systemName: "cloud.rain")
+				}
+			}
+		}
+	}
+}
+
+/// Turns on the lines between nodes that hear each other directly.
+private struct DirectLinksToggle: View {
+	@AppStorage("meshMapShowDirectLinks") private var showDirectLinks = false
+	@EnvironmentObject private var accessoryManager: AccessoryManager
+	@Environment(\.modelContext) private var context
+	/// The radio this window works with (feature 021, D-19).
+	@Environment(\.windowRadio) private var windowRadio
+
+	/// The window's radio has sent its Neighbor Info settings and the module is off. Its radio
+	/// then drops other nodes' reports, so only its own direct links can be drawn.
+	private var neighborInfoOff: Bool {
+		guard let num = accessoryManager.nodeNum(for: windowRadio),
+			  let config = getNodeInfo(id: num, context: context)?.neighborInfoConfig
+		else { return false }
+		return !config.enabled
+	}
+
+	var body: some View {
+		Toggle(isOn: $showDirectLinks) {
+			Label {
+				VStack(alignment: .leading) {
+					Text("Direct Links")
+					Text("Lines between nodes that hear each other directly, colored by signal quality. Links from your radio come from the nodes it hears; links between other nodes come from their Neighbor Info reports.")
+						.font(.caption)
+						.foregroundColor(.secondary)
+					if neighborInfoOff {
+						Text("Your radio's Neighbor Info module is off, so links between other nodes can't be shown.")
+							.font(.caption)
+							.foregroundColor(.secondary)
+					}
+				}
+			} icon: {
+				Image(systemName: "point.3.connected.trianglepath.dotted")
+			}
+		}
+	}
 }

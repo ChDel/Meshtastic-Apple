@@ -30,6 +30,9 @@ final class WindowRouters {
 	private(set) var lastActive: RadioWindow?
 	/// Routers of windows that links don't go to (the Mesh Map window), popped with the rest.
 	private var popOnly: [UUID: Router] = [:]
+	/// Stacks that aren't a router's: the page stack of a panel in the visionOS immersive space,
+	/// whose pages hold the same model objects a detail view does.
+	private var stacks: [UUID: @MainActor () -> Void] = [:]
 	/// A link that came with no window open (a notification tap that launched the app). The next
 	/// window to open takes it.
 	private(set) var heldLink: URL?
@@ -67,6 +70,15 @@ final class WindowRouters {
 
 	func unregisterPopOnly(_ id: UUID) {
 		popOnly.removeValue(forKey: id)
+		stacks.removeValue(forKey: id)
+	}
+
+	/// A stack to pop with the windows' stacks; removed with `unregisterPopOnly(_:)`.
+	@discardableResult
+	func register(stack popAll: @escaping @MainActor () -> Void) -> UUID {
+		let id = UUID()
+		stacks[id] = popAll
+		return id
 	}
 
 	func activated(_ window: RadioWindow) {
@@ -83,6 +95,9 @@ final class WindowRouters {
 	func popAllStacks() {
 		for router in allRouters {
 			router.popAllStacks()
+		}
+		for popAll in Array(stacks.values) {
+			popAll()
 		}
 	}
 

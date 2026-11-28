@@ -5,6 +5,7 @@ import Testing
 import SwiftUI
 import SwiftData
 import UIKit
+import CoreLocation
 @testable import Meshtastic
 import MeshtasticProtobufs
 
@@ -758,7 +759,9 @@ struct NodeListItemCompactSnapshotTests {
 			let telemetry = TelemetryEntity()
 			telemetry.batteryLevel = battery
 			telemetry.distance = 100
-			node.telemetries = [telemetry]
+			telemetry.time = Date()
+			telemetry.nodeNum = num
+			sharedModelContainer.mainContext.insert(telemetry)
 		}
 		if let lat = latitudeI, let lon = longitudeI {
 			let position = PositionEntity()
@@ -837,6 +840,7 @@ struct NodeListItemCompactSnapshotTests {
 		let node = makeNode(
 			longName: "Sneaky Little Roof Node 03",
 			shortName: "SLN",
+			num: 0x5A11_0001,
 			hopsAway: 1,
 			batteryLevel: 99,
 			favorite: true,
@@ -884,6 +888,7 @@ struct NodeListItemCompactSnapshotTests {
 		let node = makeNode(
 			longName: "Power Station",
 			shortName: "PWR",
+			num: 0x5A11_0002,
 			hopsAway: 0,
 			batteryLevel: 101,
 			lastHeard: Date(timeIntervalSinceNow: -5)
@@ -1061,7 +1066,9 @@ struct NodeListItemSnapshotTests {
 			let telemetry = TelemetryEntity()
 			telemetry.batteryLevel = battery
 			telemetry.distance = 100
-			node.telemetries = [telemetry]
+			telemetry.time = Date()
+			telemetry.nodeNum = num
+			sharedModelContainer.mainContext.insert(telemetry)
 		}
 		if let lat = latitudeI, let lon = longitudeI {
 			let position = PositionEntity()
@@ -1605,7 +1612,10 @@ struct NodeDetailSnapshotTests {
 		envTelemetry.relativeHumidity = 55.0
 		envTelemetry.barometricPressure = 1013.25
 
-		node.telemetries = [deviceTelemetry, envTelemetry]
+		deviceTelemetry.nodeNum = node.num
+		envTelemetry.nodeNum = node.num
+		context.insert(deviceTelemetry)
+		context.insert(envTelemetry)
 		context.insert(node)
 
 		let view = NodeDetail(node: node, nodeNum: node.num)
@@ -1623,11 +1633,13 @@ struct NodeDetailSnapshotTests {
 @Suite("MQTTConfig Snapshots")
 struct MQTTConfigSnapshotTests {
 
+	/// Each test passes its own `num`: `num` is unique, and a second node with the same
+	/// number left unsaved edits behind that crashed a later suite's save.
 	@MainActor
-	private func makeNode() throws -> NodeInfoEntity {
+	private func makeNode(num: Int64) throws -> NodeInfoEntity {
 		let context = sharedModelContainer.mainContext
 		let node = NodeInfoEntity()
-		node.num = 0xC0FF_EE0E
+		node.num = num
 		context.insert(node)
 		let user = UserEntity()
 		user.num = node.num
@@ -1657,9 +1669,20 @@ struct MQTTConfigSnapshotTests {
 	@Test("MQTT form, public server with map reporting consented")
 	@MainActor
 	func mqttForm() async throws {
-		let node = try makeNode()
+		let node = try makeNode(num: 0xC0FF_EE0E)
+		node.mqttConfig?.root = "msh/US/bayarea"
+		let lora = LoRaConfigEntity()
+		lora.regionCode = 1
+		sharedModelContainer.mainContext.insert(lora)
+		node.loRaConfig = lora
+		try sharedModelContainer.mainContext.save()
 		AccessoryManager.shared.isConnected = true
 		AccessoryManager.shared.activeDeviceNum = node.num
+		// Render the custom-root warning on affected radio firmware: the version this radio
+		// reported, which the version check falls back to without a live connection (T018).
+		let firmwareVersion = AccessoryManager.shared.knownFirmwareVersions[node.num]
+		AccessoryManager.shared.knownFirmwareVersions[node.num] = "2.7.26"
+		defer { AccessoryManager.shared.knownFirmwareVersions[node.num] = firmwareVersion }
 		// Consent is the app's own record; the form reads it on load.
 		let consent = UserDefaults.mapReportingOptIn
 		UserDefaults.mapReportingOptIn = true
@@ -1669,7 +1692,7 @@ struct MQTTConfigSnapshotTests {
 				.environmentObject(AccessoryManager.shared)
 				.modelContainer(sharedModelContainer)
 		}
-		await assertViewSnapshot(of: view, width: 390, height: 1800, named: "mqttConfigForm")
+		await assertViewSnapshot(of: view, width: 390, height: 2200, named: "mqttConfigForm")
 	}
 
 	@Test("MQTT settings form")
@@ -1680,7 +1703,47 @@ struct MQTTConfigSnapshotTests {
 				.environmentObject(AccessoryManager.shared)
 				.modelContainer(PersistenceController.preview.container)
 		}
-		await assertViewSnapshot(of: view, width: 390, height: 900, named: "mqttConfig", forDocs: true)
+		// Tall enough to show the Find Topics button the guide describes.
+		await assertViewSnapshot(of: view, width: 390, height: 1040, named: "mqttConfig", forDocs: true)
+	}
+
+	@Test("Topic finder sheet, finished sample")
+	@MainActor
+	func topicFinderSheet() async throws {
+		let node = try makeNode(num: 0xC0FF_EE0D)
+		let lora = LoRaConfigEntity()
+		lora.regionCode = 1
+		sharedModelContainer.mainContext.insert(lora)
+		node.loRaConfig = lora
+		try sharedModelContainer.mainContext.save()
+		let mqtt = try #require(node.mqttConfig)
+		let config = ModuleConfig.MQTTConfig(entity: mqtt)
+		// A finished sample with two roots and one map report, driven through the handlers: no socket.
+		let sampler = MqttTopicSampler()
+		sampler.beginConnecting(settings: .init(config: config), regionTopic: "msh/US")
+		sampler.handleConnAck(accepted: true, description: "")
+		sampler.handleSubAck(granted: sampler.filters, failed: [])
+		sampler.handleMessage(topic: "msh/US/WA/2/e/LongFast/!a1b2c3d4", payload: Data())
+		sampler.handleMessage(topic: "msh/US/WA/seattle/2/e/LongFast/!0badf00d", payload: Data())
+		var report = MapReport()
+		report.latitudeI = 476_062_000
+		report.longitudeI = -1_223_321_000
+		report.numOnlineLocalNodes = 12
+		var data = DataMessage()
+		data.portnum = .mapReportApp
+		data.payload = try report.serializedData()
+		var envelope = ServiceEnvelope()
+		envelope.gatewayID = "!0badf00d"
+		envelope.channelID = "LongFast"
+		var packet = MeshPacket()
+		packet.payloadVariant = .decoded(data)
+		envelope.packet = packet
+		sampler.handleMessage(topic: "msh/US/WA/seattle/2/map/", payload: try envelope.serializedData())
+		sampler.stop()
+		let view = MQTTTopicFinder(config: .constant(config), node: node, autoStart: false, sampler: sampler)
+			.environmentObject(AccessoryManager.shared)
+			.modelContainer(sharedModelContainer)
+		await assertViewSnapshot(of: view, width: 390, height: 1200, named: "mqttTopicFinder")
 	}
 }
 
@@ -2042,6 +2105,26 @@ struct DeviceOnboardingSnapshotTests {
 
 	private func screen<V: View>(_ view: V) -> some View {
 		view.environmentObject(AccessoryManager.shared)
+	}
+
+	@Test("Welcome screen")
+	func welcomeScreen() async {
+		await assertViewSnapshot(of: screen(DeviceOnboarding().welcomeView), width: 390, height: 844, named: "onboarding_welcome", forDocs: true)
+	}
+
+	@Test("Welcome screen in dark mode")
+	func welcomeScreenDark() async {
+		await assertViewSnapshot(of: screen(DeviceOnboarding().welcomeView), width: 390, height: 844, colorScheme: .dark, named: "onboarding_welcome_dark")
+	}
+
+	// At accessibility text sizes the rows stack the symbol above the text instead of
+	// squeezing the text beside it.
+	@Test("Notifications screen at an accessibility text size")
+	func notificationsScreenAccessibility() async {
+		await assertViewSnapshot(
+			of: screen(DeviceOnboarding().notificationView).environment(\.dynamicTypeSize, .accessibility3),
+			width: 390, height: 1400, named: "onboarding_notifications_accessibility"
+		)
 	}
 
 	@Test("Bluetooth permission screen")
@@ -2712,48 +2795,6 @@ struct PowerConfigSnapshotTests {
 	}
 }
 
-@Suite("TrafficManagementConfig Snapshots")
-struct TrafficManagementConfigSnapshotTests {
-
-	@MainActor
-	private func makeNode() throws -> NodeInfoEntity {
-		let context = sharedModelContainer.mainContext
-		let node = NodeInfoEntity()
-		node.num = 0xC0FF_EE0D
-		context.insert(node)
-		let user = UserEntity()
-		user.num = node.num
-		user.longName = "Snapshot Traffic Node"
-		user.shortName = "STRF"
-		context.insert(user)
-		node.user = user
-		let traffic = TrafficManagementConfigEntity()
-		traffic.positionMinIntervalSecs = 18000
-		traffic.nodeinfoDirectResponseMaxHops = 2
-		traffic.rateLimitWindowSecs = 60
-		traffic.rateLimitMaxPackets = 20
-		traffic.unknownPacketThreshold = 5
-		context.insert(traffic)
-		node.trafficManagementConfig = traffic
-		try context.save()
-		return node
-	}
-
-	@Test("Traffic Management form, every feature on")
-	@MainActor
-	func trafficManagementForm() async throws {
-		let node = try makeNode()
-		AccessoryManager.shared.isConnected = true
-		AccessoryManager.shared.activeDeviceNum = node.num
-		let view = NavigationView {
-			TrafficManagementConfig(node: node)
-				.environmentObject(AccessoryManager.shared)
-				.modelContainer(sharedModelContainer)
-		}
-		await assertViewSnapshot(of: view, width: 390, height: 1500, named: "trafficManagementConfigForm")
-	}
-}
-
 @Suite("CannedMessagesConfig Snapshots")
 struct CannedMessagesConfigSnapshotTests {
 
@@ -2990,5 +3031,199 @@ struct AddContactConfirmationSnapshotTests {
 	@MainActor
 	func matchesStoredKey() async throws {
 		try await assertSheet(contactKey: Self.storedKey, claimsInPerson: false, storedKey: Self.storedKey, named: "addContactMatchesStoredKey")
+	}
+}
+
+// MARK: - Trace Route Log Snapshot Tests
+
+@Suite("Trace Route Log Snapshots")
+struct TraceRouteLogSnapshotTests {
+
+	private static let date = Date(timeIntervalSince1970: 1_800_000_000)
+
+	private static func card(_ state: TraceRouteState, towards: Int, back: Int?, roundTrip: TimeInterval?, title: String? = nil) -> TraceRouteCardModel {
+		TraceRouteCardModel(title: title, date: date, state: state, hopsTowards: towards, hopsBack: back, roundTrip: roundTrip)
+	}
+
+	@ViewBuilder
+	private static func cards() -> some View {
+		List {
+			TraceRouteCard(model: card(.complete, towards: 3, back: 2, roundTrip: 12.6))
+			TraceRouteCard(model: card(.complete, towards: 0, back: 0, roundTrip: 2.4))
+			TraceRouteCard(model: card(.pending, towards: 0, back: nil, roundTrip: nil))
+			TraceRouteCard(model: card(.noResponse, towards: 0, back: nil, roundTrip: nil))
+			TraceRouteCard(model: card(.observed, towards: 2, back: nil, roundTrip: nil, title: "Ridge Peer → Harbor Base"), showsOrigin: true)
+		}
+		.listStyle(.insetGrouped)
+	}
+
+	/// Forward: origin, a known relay, an unknown repeater, a node not in the DB, target.
+	/// Back: target, the unknown node, a relay, origin. One leg has no SNR.
+	private static var legs: TraceRouteLegs {
+		let names: [Int64: TraceRouteLegs.NodeDetails] = [
+			0x0A1B_2C3D: .init(longName: "Sim Radio", shortName: "SIM"),
+			0x5E6F_7A8B: .init(longName: "Ridge Relay", shortName: "RDG"),
+			0x3C9D_4E21: .init(longName: "Harbor Base", shortName: "HBR"),
+			0x7F21_A0C4: .init(longName: "Cloud Bridge", shortName: "MQ", viaMqtt: true)
+		]
+		let positions: [Int64: CLLocationCoordinate2D] = [
+			0x0A1B_2C3D: CLLocationCoordinate2D(latitude: 47.6062, longitude: -122.3321),
+			0x5E6F_7A8B: CLLocationCoordinate2D(latitude: 47.6500, longitude: -122.3500),
+			0x3C9D_4E21: CLLocationCoordinate2D(latitude: 47.6900, longitude: -122.4000)
+		]
+		return TraceRouteLegs(
+			originNum: 0x0A1B_2C3D,
+			targetNum: 0x3C9D_4E21,
+			forwardHops: [
+				.init(num: 0x0A1B_2C3D, snr: 11.5),
+				.init(num: 0x5E6F_7A8B, snr: 9.5),
+				.init(num: TraceRouteLegs.unknownRepeaterNum, snr: TraceRouteLegs.unknownSnr),
+				.init(num: 0x2BAD_F00D, snr: -4.25),
+				.init(num: 0x3C9D_4E21, snr: -14)
+			],
+			backRelays: [.init(num: 0x2BAD_F00D, snr: -2.75), .init(num: 0x7F21_A0C4, snr: 6)],
+			originBackSnr: 11.5,
+			hasBack: true,
+			preset: .longFast,
+			positions: positions,
+			lookup: { names[$0] }
+		)
+	}
+
+	@Test("Cards for each state")
+	func cardsLight() async {
+		await assertViewSnapshot(of: Self.cards(), width: 390, height: 620, colorScheme: .light, named: "traceRouteCards")
+	}
+
+	@Test("Cards for each state, dark")
+	func cardsDark() async {
+		await assertViewSnapshot(of: Self.cards(), width: 390, height: 620, colorScheme: .dark, named: "traceRouteCards_dark")
+	}
+
+	@Test("Hop timeline, stacked")
+	func timelineStacked() async {
+		await assertViewSnapshot(
+			of: TraceRouteHopTimeline(legs: Self.legs).padding().environment(\.horizontalSizeClass, .compact),
+			width: 390,
+			colorScheme: .light,
+			named: "traceRouteHopTimeline")
+	}
+
+	@Test("Hop timeline, side by side, dark")
+	func timelineSideBySide() async {
+		await assertViewSnapshot(
+			of: TraceRouteHopTimeline(legs: Self.legs).padding().environment(\.horizontalSizeClass, .regular),
+			width: 800,
+			colorScheme: .dark,
+			named: "traceRouteHopTimeline_regular_dark")
+	}
+}
+
+// MARK: - Radio Setup Snapshot Tests
+
+// The pages render from a model built of plain values. AccessoryManager is injected for
+// the region map and the saves, and the shared container for the hardware image's query.
+
+@Suite("RadioSetup Snapshots")
+@MainActor
+struct RadioSetupSnapshotTests {
+
+	private func model(region: RegionCodes = .unset, preset: ModemPresets = .longFast) -> RadioSetupModel {
+		var lora = Config.LoRaConfig()
+		lora.usePreset = true
+		lora.region = region.protoEnumValue()
+		lora.modemPreset = preset.protoEnumValue()
+		return RadioSetupModel(
+			nodeNum: 0x1234, deviceName: "Meshtastic 1234", hardwareName: "T-Beam", hardwareModelId: nil,
+			firmwareVersion: "2.8.0", supports2_8: true, appliesWithoutReboot: true, isLicensed: false,
+			longNameLimit: 24, loRaConfig: lora, longName: "Meshtastic 1234", shortName: "1234")
+	}
+
+	private func screen<V: View>(_ view: V) -> some View {
+		view
+			.environmentObject(AccessoryManager.shared)
+			.modelContainer(sharedModelContainer)
+	}
+
+	@Test("Intro page")
+	func intro() async {
+		await assertViewSnapshot(of: screen(RadioSetupIntroPage(model: model(), onNotNow: {})), width: 390, height: 844, named: "radio_setup_intro", forDocs: true)
+	}
+
+	/// A fresh radio with the phone's region setting pointing at the US.
+	private func suggestedModel() -> RadioSetupModel {
+		let model = model()
+		model.applySuggestedRegion(.us, regionInfo: nil)
+		return model
+	}
+
+	@Test("Region page with the phone's region pre-selected")
+	func region() async {
+		await assertViewSnapshot(of: screen(RadioSetupRegionPage(model: suggestedModel())), width: 390, height: 844, named: "radio_setup_region", forDocs: true)
+	}
+
+	@Test("Region page when the phone's region gave no answer")
+	func regionUnset() async {
+		await assertViewSnapshot(of: screen(RadioSetupRegionPage(model: model())), width: 390, height: 844, named: "radio_setup_region_unset")
+	}
+
+	@Test("Preset page for a US radio")
+	func preset() async {
+		await assertViewSnapshot(of: screen(RadioSetupPresetPage(model: model(region: .us, preset: .longTurbo))), width: 390, height: 844, named: "radio_setup_preset", forDocs: true)
+	}
+
+	@Test("Name page")
+	func name() async {
+		await assertViewSnapshot(of: screen(RadioSetupNamePage(model: model(region: .us, preset: .longTurbo))), width: 390, height: 844, named: "radio_setup_name", forDocs: true)
+	}
+
+	@Test("Nearby meshes page")
+	func beacons() async {
+		// The radio listening, with one mesh heard, in a store of its own.
+		guard let container = try? ModelContainer(
+			for: Schema(versionedSchema: MeshtasticSchema.current),
+			configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+		) else {
+			Issue.record("Could not make an in-memory store")
+			return
+		}
+		let context = container.mainContext
+		let node = NodeInfoEntity()
+		node.num = 0x1234
+		context.insert(node)
+		let beaconConfig = MeshBeaconConfigEntity()
+		beaconConfig.flags = MeshBeaconFlags.listenEnabled
+		context.insert(beaconConfig)
+		node.meshBeaconConfig = beaconConfig
+		let beacon = DiscoveredBeaconEntity()
+		beacon.nodeNum = 0x5678
+		beacon.longName = "Puget Sound Mesh"
+		beacon.message = "Weekly net Tuesdays at 7"
+		context.insert(beacon)
+		await assertViewSnapshot(
+			of: NavigationStack { RadioSetupBeaconsPage(model: model(region: .us, preset: .longTurbo)) }
+				.environmentObject(AccessoryManager.shared)
+				.modelContainer(container),
+			width: 390, height: 844, named: "radio_setup_beacons", forDocs: true
+		)
+	}
+
+	@Test("Done page")
+	func done() async {
+		await assertViewSnapshot(of: screen(RadioSetupDonePage(model: model(region: .us, preset: .longTurbo), onDone: {})), width: 390, height: 844, named: "radio_setup_done", forDocs: true)
+	}
+
+	@Test("Region page in dark mode")
+	func regionDark() async {
+		await assertViewSnapshot(of: screen(RadioSetupRegionPage(model: suggestedModel())), width: 390, height: 844, colorScheme: .dark, named: "radio_setup_region_dark")
+	}
+
+	// The control rows put their picker or field under the text at accessibility sizes.
+	@Test("Name page at an accessibility text size")
+	func nameAccessibility() async {
+		await assertViewSnapshot(
+			of: screen(RadioSetupNamePage(model: model(region: .us, preset: .longTurbo))).environment(\.dynamicTypeSize, .accessibility3),
+			width: 390, height: 1400, named: "radio_setup_name_accessibility"
+		)
 	}
 }

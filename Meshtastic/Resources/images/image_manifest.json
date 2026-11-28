@@ -1,6 +1,9 @@
 {
-  "api_hash": "494ca528f19131056f0caafee2433f23a8c8d461c2f06ade795fe8b28ebfbf14",
+  "api_hash": "77b5e24587a42bf374ff87400b36e3e6e7e5a6610ef80f4a715b5331de7f0fcd",
   "files": {
+    "axiometa-genesis-mini.svg": {
+      "etag": "\"6ea3ddf5fac2625c58833840275b98a3\""
+    },
     "crowpanel_2_4.svg": {
       "etag": "\"29194e5a415e5aee034b2d4a3ba2e398\""
     },
@@ -33,6 +36,9 @@
     },
     "heltec-meshnode-t1.svg": {
       "etag": "\"7c4b97ab2fb7db113e337417c8006701\""
+    },
+    "heltec-rc52.svg": {
+      "etag": "\"7f8e3dee5b45fbd6fcf552f100024937\""
     },
     "heltec-t096.svg": {
       "etag": "\"686fe6ac17fea4e6ff34aca78ca610f9\""
@@ -67,8 +73,17 @@
     "heltec_mesh_pocket.svg": {
       "etag": "\"4a7af4be3e7a829cd83017f05fa11f9a\""
     },
+    "heltec_rc32.svg": {
+      "etag": "\"74a9e69a861bd07670740f410e119915\""
+    },
+    "heltec_rcc6.svg": {
+      "etag": "\"ccc19eebaeaa8873d787e84d9c02b3a3\""
+    },
     "heltec_v4.svg": {
       "etag": "\"57666cd119ac01e74716bef5f785e2df\""
+    },
+    "heltec_v4_r8_base.svg": {
+      "etag": "\"2dac9cf812697347616594d83bbd79b6\""
     },
     "heltec_wireless_tracker_v2.svg": {
       "etag": "\"7a6b4a5c152ec91cc9f746da978bdfbc\""
@@ -93,6 +108,9 @@
     },
     "meteor_pro.svg": {
       "etag": "\"db5044328b825421851b963479fab9ca\""
+    },
+    "mini-epaper-s3.svg": {
+      "etag": "\"4728d1fe386b8d85ec41e2449c26fe29\""
     },
     "muzi_base.svg": {
       "etag": "\"be887c289c63af434835279b75f0879e\""
@@ -139,6 +157,9 @@
     "rak_3312.svg": {
       "etag": "\"8db94664189df83d099b726cd21045b4\""
     },
+    "rak_wismesh_pocket.svg": {
+      "etag": "\"27c2102c07267a9b78df385a7b55e09a\""
+    },
     "rak_wismesh_tag.svg": {
       "etag": "\"d0fe0072bdfd0c3671ed8be8339708fa\""
     },
@@ -156,6 +177,12 @@
     },
     "seeed_solar.svg": {
       "etag": "\"1b517a452f66e0e5b1b7323dfce89fbc\""
+    },
+    "seeed_wio_tracker_l1_pro_1w.svg": {
+      "etag": "\"0297c59c9c7467b43c857242f57547a5\""
+    },
+    "seeed_wio_tracker_l2.svg": {
+      "etag": "\"2bd32ce3ace0afb13dcd8258f9c3a6ae\""
     },
     "seeed_xiao_nrf52_kit.svg": {
       "etag": "\"c73c0f939e9f6ad244a36d4a3e3da289\""
@@ -178,8 +205,14 @@
     "t-watch-s3.svg": {
       "etag": "\"b2c26bdc010a6f78855a1fb1905c9397\""
     },
+    "t-watch-ultra.svg": {
+      "etag": "\"a4448c205bdc2216284d670be87fc63d\""
+    },
     "t5s3_epaper.svg": {
       "etag": "\"423640c486cc7c4480f194bc02481ea5\""
+    },
+    "t5s3_epaper_v2.svg": {
+      "etag": "\"cac5c21953969c63f825469410f8bed6\""
     },
     "tbeam-1w.svg": {
       "etag": "\"ffb9d18fb8c98f231a610c58a1d1e865\""
@@ -246,6 +279,9 @@
     },
     "wio_tracker_l1_eink.svg": {
       "etag": "\"87446ec40a3c65f81a28e5c3309f4067\""
+    },
+    "wismesh_pod.svg": {
+      "etag": "\"ae26aeba3e155345dd1e1101c089cbe3\""
     }
   }
 }

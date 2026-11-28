@@ -37,6 +37,11 @@ actor BLETransport: Transport {
 	private var connectingPeripherals: [UUID: CBPeripheral] = [:]
 	private var activeConnections: [UUID: BLEConnection] = [:]
 	private var connectContinuations: [UUID: CheckedContinuation<BLEConnection, Error>] = [:]
+	/// The peripherals inside `connect(to:)`, each for the whole call. A failed attempt's
+	/// continuation is cleared before its catch runs, so this is what turns a new attempt to the
+	/// same radio away until then; otherwise that catch would cancel the new attempt's request and
+	/// clear its state.
+	private var connectAttemptsInProgress: Set<UUID> = []
 	/// The first radio's restore waiting for its peripheral's pending connect to finish. Only that
 	/// peripheral's didConnect / didFailToConnect resumes it: restored radios alongside can have
 	/// CoreBluetooth connects pending too (feature 021, T155).
@@ -78,7 +83,8 @@ actor BLETransport: Transport {
 	private var scanPausedForConnections: Set<UUID> = []
 	private var scanningPausedForConnection: Bool { !scanPausedForConnections.isEmpty }
 	private let discoverySetupHandler: (@Sendable () async -> Void)?
-	
+	private let restoredNodeNames: @Sendable (Int64) async -> (longName: String?, shortName: String?)
+
 	// Transport properties
 	let supportsManualConnection: Bool = false
 	let requiresPeriodicHeartbeat = false
@@ -88,13 +94,17 @@ actor BLETransport: Transport {
 	///   authorization already does. Tests that drive `handleCentralState` directly need this: a
 	///   real manager reports the host's actual Bluetooth state on its own schedule, and that
 	///   incidental value lands in `status` at an unpredictable point mid-test.
+	/// - Parameter restoredNodeNames: Looks up a restored radio's names by node number. Tests pass
+	///   their own to hold a state restore partway through.
 	init(
 		createCentralManagerImmediately: Bool = true,
 		centralManager: CBCentralManager? = nil,
-		discoverySetupHandler: (@Sendable () async -> Void)? = nil
+		discoverySetupHandler: (@Sendable () async -> Void)? = nil,
+		restoredNodeNames: @escaping @Sendable (Int64) async -> (longName: String?, shortName: String?) = { await BLETransport.nodeNamesFromStore($0) }
 	) {
 		self.centralManager = centralManager
 		self.discoverySetupHandler = discoverySetupHandler
+		self.restoredNodeNames = restoredNodeNames
 		self.discoveredPeripherals = [:]
 		self.discoveredDeviceContinuation = nil
 		self.delegate = BLEDelegate()
@@ -420,11 +430,14 @@ actor BLETransport: Transport {
 	}
 
 	func connect(to device: Device) async throws -> any Connection {
-		if let id = UUID(uuidString: device.identifier), isBusy(id) {
+		let attemptId = UUID(uuidString: device.identifier) ?? device.id
+		if isBusy(attemptId) || connectAttemptsInProgress.contains(attemptId) {
 			throw AccessoryError.connectionFailed("BLE transport is busy: already connecting or connected")
 		}
+		connectAttemptsInProgress.insert(attemptId)
+		defer { connectAttemptsInProgress.remove(attemptId) }
 
-		let pauseId = UUID(uuidString: device.identifier) ?? device.id
+		let pauseId = attemptId
 		pauseScanningForConnection(to: pauseId)
 		guard let peripheral = resolvePeripheral(for: device) else {
 			resumeScanningAfterFailedConnection(for: pauseId)
@@ -443,6 +456,7 @@ actor BLETransport: Transport {
 			return connection
 		}
 
+		var connectRequested = false
 		do {
 			let returnConnection = try await withTaskCancellationHandler {
 				let newConnection: BLEConnection = try await withCheckedThrowingContinuation { cont in
@@ -459,6 +473,7 @@ actor BLETransport: Transport {
 						return
 					}
 					centralManager.connect(peripheral)
+					connectRequested = true
 				}
 				self.activeConnections[id] = newConnection
 				return newConnection
@@ -470,12 +485,25 @@ actor BLETransport: Transport {
 			Logger.transport.debug("🛜 [BLE] Connect complete.")
 			return returnConnection
 		} catch {
+			// Core Bluetooth never gives up on a connect request by itself. Left pending, it
+			// connects the radio when it comes back in range with nothing here waiting for it,
+			// and the radio stops advertising, so the app can't find it either. Turning Bluetooth
+			// off already drops the request, and Core Bluetooth rejects the cancel then.
+			if connectRequested, centralManager?.state == .poweredOn {
+				centralManager?.cancelPeripheralConnection(peripheral)
+			}
 			connectionDidDisconnect(fromPeripheral: peripheral)
 			throw error
 		}
 	}
 
 	func handlePeripheralDisconnect(peripheral: CBPeripheral) {
+		// Cancelling a connect request also reports a disconnect. If a newer connect to the same
+		// radio has started by the time it gets here, it belongs to the old attempt.
+		if peripheral.state == .connecting || peripheral.state == .connected {
+			Logger.transport.debug("🛜 [BLETransport] Ignoring disconnect for \(peripheral.name ?? "Unknown", privacy: .public); a newer connect is under way")
+			return
+		}
 		let id = peripheral.identifier
 		if let continuation = connectContinuations.removeValue(forKey: id) {
 			// Disconnect arrived while still waiting for didConnect — resume the
@@ -546,6 +574,15 @@ actor BLETransport: Transport {
 		Logger.transport.debug("🛜 [BLE] Handle Did Connect Connected to peripheral \(peripheral.name ?? "Unknown", privacy: .public)")
 		let id = peripheral.identifier
 		guard let cont = connectContinuations.removeValue(forKey: id) else {
+			// During a restore, iOS can finish its own reconnect before the restore code has set up
+			// its connection, and a radio iOS restored alongside waits to be claimed (feature 021),
+			// so leave those links alone, and any link this transport already uses.
+			if activeConnections[id] == nil, restoredStandby[id] == nil, !restoreInProgress {
+				// A connect request outlived the attempt that made it. Nothing would ever use or
+				// close this link, so close it and let the radio advertise again.
+				Logger.transport.error("🛜 [BLE] \(peripheral.name ?? "Unknown", privacy: .public) connected with no connect waiting for it; disconnecting")
+				central.cancelPeripheralConnection(peripheral)
+			}
 			return
 		}
 		connectingPeripherals.removeValue(forKey: id)
@@ -568,6 +605,25 @@ actor BLETransport: Transport {
 		cont.resume(throwing: error ?? AccessoryError.connectionFailed("Connection failed"))
 	}
 	
+	/// Reads a restored radio's names from the app's store.
+	static func nodeNamesFromStore(_ nodeNum: Int64) async -> (longName: String?, shortName: String?) {
+		await MainActor.run {
+			do {
+				let descriptor = FetchDescriptor<NodeInfoEntity>(
+					predicate: #Predicate { $0.num == nodeNum }
+				)
+				let context = PersistenceController.shared.context
+				let fetchedNodes = try context.fetch(descriptor)
+				if let first = fetchedNodes.first {
+					return (first.user?.longName, first.user?.shortName)
+				}
+			} catch {
+				// No-op
+			}
+			return (nil, nil)
+		}
+	}
+
 	func handleWillRestoreState(dict: [String: Any], central: CBCentralManager) async {
 		/// GVH - To test this you need to simulate the app getting killed in the background by the OS you can do this by stopping  the debugger while the app is connected to a device in the background
 		/// You will see Message from debugger: killed after you see this message, power off and back on your meshtastic device, bring the app back to the foreground and
@@ -582,6 +638,9 @@ actor BLETransport: Transport {
 			Logger.transport.error("🛜 [BLE] No peripherals found in restore state dictionary.")
 			return
 		}
+		// Before the lookups below wait: iOS can finish its own reconnect in that gap, and the
+		// link it made must be left for the restore rather than closed as nobody's.
+		restoreInProgress = true
 		let alongside = peripherals.filter { $0.identifier != peripheral.identifier }
 		holdRestoredPeripherals(alongside)
 		let device = await restoredDevice(for: peripheral)
@@ -604,26 +663,11 @@ actor BLETransport: Transport {
 
 		// Get the device name
 		if let nodeNum {
-			let nodeNumVal = Int64(nodeNum)
-			let names: (String?, String?) = await MainActor.run {
-				do {
-					let descriptor = FetchDescriptor<NodeInfoEntity>(
-						predicate: #Predicate { $0.num == nodeNumVal }
-					)
-					let context = PersistenceController.shared.context
-					let fetchedNodes = try context.fetch(descriptor)
-					if let first = fetchedNodes.first {
-						return (first.user?.longName, first.user?.shortName)
-					}
-				} catch {
-					// No-op
-				}
-				return (nil, nil)
-			}
-			if let longName = names.0 {
+			let names = await restoredNodeNames(nodeNum)
+			if let longName = names.longName {
 				device.longName = longName
 			}
-			if let shortName = names.1 {
+			if let shortName = names.shortName {
 				device.shortName = shortName
 			}
 		}

@@ -10,6 +10,11 @@ import SwiftData
 
 @Model
 final class NodeInfoEntity {
+	/// Latest battery level from this node's device metrics, kept here so views can show it
+	/// without searching telemetry history (#2898). Nil until a reading arrives.
+	var batteryLevel: Int32?
+	/// When `batteryLevel` was reported, so a replayed older reading can't replace a newer one.
+	var batteryLevelTime: Date?
 	var bleName: String?
 	var channel: Int32 = 0
 	var favorite: Bool = false
@@ -109,11 +114,15 @@ final class NodeInfoEntity {
 	@Relationship(deleteRule: .nullify, inverse: \PositionEntity.nodePosition)
 	var positions: [PositionEntity] = []
 
-	/// O(1) cache of this node's current "latest" position, maintained on insert so the hot
+	/// Cache of this node's current "latest" position, maintained on insert so the hot
 	/// position-ingest path never has to scan the (large, unindexed) PositionEntity table to
-	/// find/clear the previous latest. Read via the `latestPosition` accessor, which falls back
-	/// to a sorted query when this is nil (migrated/restored data). Unidirectional to-one;
-	/// nullified if the referenced position is deleted.
+	/// find/clear the previous latest. Read via the `latestPosition` accessor, which checks that
+	/// the row still exists (not that it is still this node's latest: a node fetched before a
+	/// later move keeps pointing at the older row until it is refetched) and falls back to a
+	/// sorted query when this is nil (migrated/restored data) or the row is gone. Unidirectional
+	/// to-one with no inverse: the context that deletes the position repairs this link at save,
+	/// but every other context keeps a handle that traps on its first persisted-property read, so
+	/// never follow it directly.
 	@Relationship(deleteRule: .nullify)
 	var latestPositionCache: PositionEntity?
 
@@ -140,9 +149,6 @@ final class NodeInfoEntity {
 
 	@Relationship(deleteRule: .nullify, inverse: \TAKConfigEntity.takConfigNode)
 	var takConfig: TAKConfigEntity?
-
-	@Relationship(deleteRule: .nullify, inverse: \TrafficManagementConfigEntity.trafficManagementConfigNode)
-	var trafficManagementConfig: TrafficManagementConfigEntity?
 
 	@Relationship(deleteRule: .nullify, inverse: \TelemetryEntity.nodeTelemetry)
 	var telemetries: [TelemetryEntity] = []
@@ -234,6 +240,20 @@ extension NodeInfoEntity {
 	/// the row re-render reactively when `nodeStatus` changes.
 	var statusMessageDisplay: String? {
 		NodeInfoEntity.displayableStatus(nodeStatus) ?? NodeInfoEntity.displayableStatus(statusMessageConfig?.nodeStatus)
+	}
+
+	/// The nodes that may have a status to show, most recently heard first, for reading a few
+	/// from the store rather than every node: those with a live broadcast or a configured value,
+	/// the two `statusMessageDisplay` draws on. It can't tell a whitespace-only status from a
+	/// real one, so read `statusMessageDisplay` on each node fetched. `num` is left out, for the
+	/// connected radio, whose row is read separately.
+	static func statusCandidates(excluding num: Int64) -> FetchDescriptor<NodeInfoEntity> {
+		FetchDescriptor<NodeInfoEntity>(
+			predicate: #Predicate {
+				($0.nodeStatus != nil || ($0.statusMessageConfig?.nodeStatus != nil && $0.statusMessageConfig?.nodeStatus != "")) && $0.num != num
+			},
+			sortBy: [SortDescriptor(\.lastHeard, order: .reverse)]
+		)
 	}
 
 	/// Trims a candidate status and returns `nil` unless it contains at least one *visible*

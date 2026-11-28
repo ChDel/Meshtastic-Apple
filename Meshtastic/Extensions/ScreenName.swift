@@ -70,7 +70,6 @@ enum ScreenName: String, CaseIterable {
 	case security = "Security Config"
 	case storeAndForward = "Store and Forward Config"
 	case telemetry = "Telemetry Config"
-	case trafficManagement = "Traffic Management Config"
 	case debugLogs = "Logs"
 	case traceRoutes = "Trace Routes"
 	case appFiles = "App Files"
@@ -93,6 +92,7 @@ enum ScreenName: String, CaseIterable {
 	case importDeviceProfile = "Import Device Profile"
 	case logDetail = "Log Detail"
 	case mapDataFiles = "Map Data Files"
+	case mqttTopicFinder = "MQTT Topic Finder"
 	case routeRecordingDetails = "Route Recording Details"
 
 	// MARK: Data browser
@@ -122,17 +122,32 @@ enum ScreenName: String, CaseIterable {
 	case mapLegend = "Map Legend"
 	case coverageEstimate = "Coverage Estimate"
 	case positionDetail = "Position Detail"
+	case spatialMap = "Spatial Map"
+	case showcase = "Hardware Showcase"
+	case cinema = "Cinema"
 
 	// MARK: Node detail
 
 	case powerChannelLabels = "Power Channel Labels"
 	case noiseFloorInfo = "Noise Floor Info"
+	case localStatsLog = "Local Stats Log"
+	case deviceScreen = "Device Screen"
 
 	// MARK: Onboarding
 
+	case onboardingWelcome = "Onboarding Welcome"
 	case onboardingNotifications = "Onboarding Notifications"
 	case onboardingLocation = "Onboarding Location"
 	case onboardingBluetooth = "Onboarding Bluetooth"
 	case onboardingLocalNetwork = "Onboarding Local Network"
 	case onboardingSiri = "Onboarding Siri"
+
+	// MARK: Radio setup
+
+	case radioSetupIntro = "Radio Setup Intro"
+	case radioSetupRegion = "Radio Setup Region"
+	case radioSetupPreset = "Radio Setup Preset"
+	case radioSetupName = "Radio Setup Name"
+	case radioSetupBeacons = "Radio Setup Beacons"
+	case radioSetupDone = "Radio Setup Done"
 }

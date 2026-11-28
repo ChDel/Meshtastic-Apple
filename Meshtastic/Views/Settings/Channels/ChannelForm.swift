@@ -23,6 +23,13 @@ struct ChannelForm: View {
 	@Binding var hasChanges: Bool
 	@Binding var hasValidKey: Bool
 	@Binding var supportedVersion: Bool
+	/// The primary channel's key, which a secondary with an empty key uses.
+	var primaryKey: Data?
+
+	/// A key that does not decode counts as empty, so precise location stays off while it is edited.
+	private var usesPublicKey: Bool {
+		ChannelIdentity.usesPublicKey(Data(base64Encoded: channelKey) ?? Data(), primary: channelRole == 1 ? nil : primaryKey)
+	}
 
 	var body: some View {
 		Form {
@@ -141,17 +148,17 @@ struct ChannelForm: View {
 						Toggle(isOn: $positionsEnabled) {
 							Label(channelRole == 1 ? "Positions Enabled" : "Allow Position Requests", systemImage: positionsEnabled ? "mappin" : "mappin.slash")
 						}
-						.toggleStyle(.switch)
+						.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 						.disabled(!supportedVersion)
 					}
 
 					if positionsEnabled {
-						if (channelKey != "AQ==" && channelKeySize > 1)  && channelRole > 0 {
+						if !usesPublicKey && channelRole > 0 {
 							VStack(alignment: .leading) {
 								Toggle(isOn: $preciseLocation) {
 									Label("Precise Location", systemImage: "scope")
 								}
-								.toggleStyle(.switch)
+								.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 								.disabled(!supportedVersion)
 								.listRowSeparator(.visible)
 								.onChange(of: preciseLocation) { _, pl in
@@ -186,13 +193,13 @@ struct ChannelForm: View {
 					Toggle(isOn: $uplink) {
 						Label("MQTT Uplink Enabled", systemImage: "arrowshape.up")
 					}
-					.toggleStyle(.switch)
+					.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 					.listRowSeparator(.visible)
 
 					Toggle(isOn: $downlink) {
 						Label("MQTT Downlink Enabled", systemImage: "arrowshape.down")
 					}
-					.toggleStyle(.switch)
+					.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 				}
 		}
 		.onChange(of: channelName) {
@@ -208,6 +215,14 @@ struct ChannelForm: View {
 			hasChanges = true
 		}
 		.onChange(of: channelKey) {
+			if usesPublicKey {
+				let ceiling = Double(ChannelIdentity.maxPublicKeyPositionPrecision)
+				if preciseLocation {
+					preciseLocation = false
+				} else if positionPrecision > ceiling {
+					positionPrecision = ceiling
+				}
+			}
 			hasChanges = true
 		}
 		.onChange(of: channelKeySize) {
@@ -223,13 +238,13 @@ struct ChannelForm: View {
 		}
 		.onChange(of: preciseLocation) { _, loc in
 			if loc == true {
-				if channelKey == "AQ==" || channelKeySize <= 1 {
+				if usesPublicKey {
 					preciseLocation = false
 				} else {
 					positionPrecision = 32
 				}
 			} else {
-				positionPrecision = 14
+				positionPrecision = Double(ChannelIdentity.maxPublicKeyPositionPrecision)
 			}
 			hasChanges = true
 		}

@@ -118,7 +118,7 @@ struct MetadataConfigForm<M: ConfigFormMessage, Leading: View, Trailing: View>: 
 			node: node,
 			isConnected: accessoryManager.isConnected(windowRadio),
 			isConnectedNode: isConnectedNode,
-			isDIYHardware: DIYHardware.isDIY(slug: node?.user?.hwModel),
+			hasFixedGPS: FixedGPSHardware.hasFixedGPS(hwModelId: node?.user?.hwModelId),
 			hasWifi: node?.metadata?.hasWifi ?? false,
 			hasEthernet: node?.metadata?.hasEthernet ?? false,
 			hasXeddsa: node?.metadata?.hasXeddsa ?? false,
@@ -164,6 +164,9 @@ struct MetadataConfigForm<M: ConfigFormMessage, Leading: View, Trailing: View>: 
 			trailing($config)
 				.disabled(!isEditable)
 		}
+		// Settings toggles use the accent color, as the hand-written screens did (#1831).
+		// A toggle style rather than .tint, which would also turn destructive buttons blue.
+		.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 		.dismissesKeyboardOnScroll()
 		.safeAreaInset(edge: .bottom, alignment: .center) {
 			HStack(spacing: 0) {
@@ -176,7 +179,7 @@ struct MetadataConfigForm<M: ConfigFormMessage, Leading: View, Trailing: View>: 
 				}
 			}
 		}
-		.alert(String(localized: "Save failed", comment: "Config save error title"),
+		.hostedAlert(String(localized: "Save failed", comment: "Config save error title"),
 			   isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
 			Button(String(localized: "OK", comment: "Dismiss")) { saveError = nil }
 		} message: {

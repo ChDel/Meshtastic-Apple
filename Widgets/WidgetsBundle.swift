@@ -11,11 +11,23 @@ import SwiftUI
 @main
 struct WidgetsBundle: WidgetBundle {
 	var body: some Widget {
-		// Widgets()
-		#if !targetEnvironment(macCatalyst)
+		MeshNodeMapWidget()
+		MeshTraceRouteWidget()
+		MeshTelemetryWidget()
+		MeshNodeTrackerWidget()
+		MeshMessagesWidget()
+		MeshLocalStatsWidget()
+		// Live Activities and controls are iPhone and iPad only; there are none
+		// on the Mac or Vision Pro.
+		#if os(iOS) && !targetEnvironment(macCatalyst)
 		#if canImport(ActivityKit)
-		WidgetsLiveActivity()
+		MeshLiveActivity()
 		#endif
+		if #available(iOS 18.0, *) {
+			MeshMessagesControl()
+			MeshConnectControl()
+			MeshMapControl()
+		}
 		#endif
 	}
 }

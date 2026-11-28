@@ -347,7 +347,11 @@ extension BackupMergeTests {
 		let activeDir = base.appendingPathComponent("Active", isDirectory: true)
 		try FileManager.default.createDirectory(at: activeDir, withIntermediateDirectories: true)
 		let activeStore = activeDir.appendingPathComponent("Meshtastic.store")
-		try Data("store".utf8).write(to: activeStore)
+		// A real SQLite file: a backup is a `VACUUM INTO` snapshot of the store now (main).
+		var database: OpaquePointer?
+		#expect(sqlite3_open(activeStore.path, &database) == SQLITE_OK)
+		#expect(sqlite3_exec(database, "CREATE TABLE fake(value TEXT); INSERT INTO fake VALUES('store');", nil, nil, nil) == SQLITE_OK)
+		sqlite3_close(database)
 		let manager = NodeBackupManager(baseURL: base.appendingPathComponent("Backups", isDirectory: true), activeStoreURL: activeStore)
 
 		_ = await manager.createBackup(forNode: radioA, deviceId: nil, nodeName: "Radio A")

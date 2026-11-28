@@ -7,9 +7,9 @@
   <link rel="stylesheet" href="../assets/docs.css">
 </head>
 <body data-page="bluetooth">
-<h1>Bluetooth Device Connection</h1>
+<h1 id="bluetooth-device-connection">Bluetooth Device Connection</h1>
 <p>The Meshtastic app connects to your radio over Bluetooth Low Energy (BLE). You can keep up to four radios connected at once and switch between them without re-pairing.</p>
-<h2>Connecting a Radio</h2>
+<h2 id="connecting-a-radio">Connecting a Radio</h2>
 <ol>
 <li>Power on your Meshtastic radio.</li>
 <li>Open the app and tap the <strong>Connect</strong> tab.</li>
@@ -17,15 +17,44 @@
 <li>Tap your device name in the list to connect.</li>
 </ol>
 <p>The app remembers your preferred device and reconnects automatically when the radio is in range.</p>
-<h2>Disconnecting a Radio</h2>
+<p>A radio that connects with no LoRa region set opens the radio setup flow (region, preset and name, and on firmware 2.8 status and nearby meshes). <strong>Set Up Radio</strong> on the Connect screen opens it again any time; see <a href="getting-started.html#step-3-set-up-your-radio">Getting Started</a>.</p>
+<h2 id="connecting-from-a-qr-code-or-nfc-tag">Connecting from a QR Code or NFC Tag</h2>
+<p>Some radios show a connect code on their screen, and provisioning tools print one on a label. Scan it with the Camera app, or read an NFC tag with <strong>Settings → Tools → Scan NFC Tag</strong>, and the app asks <strong>Connect to this device?</strong> with the radio's address. Nothing happens until you tap <strong>Connect</strong>, and <strong>Cancel</strong> leaves your current connection alone.</p>
+<ul>
+<li><strong>Bluetooth radio:</strong> iOS doesn't let apps pick a radio by its Bluetooth address, so the Connect screen opens and you tap the radio in the list. If the code has a pairing PIN, the prompt shows it and the app copies it when you tap <strong>Connect</strong>; paste it when iOS asks to pair. The copied PIN stays on this device and clears after five minutes.</li>
+<li><strong>Network radio:</strong> the app connects to it over TCP, the same as a manual connection.</li>
+</ul>
+<p>A code with an address the app can't read opens the Connect screen without connecting. A code scanned before you finish first-time setup waits until setup is done.</p>
+<h2 id="disconnecting-a-radio">Disconnecting a Radio</h2>
 <p>Swipe left on a connected radio in the Connect view and tap <strong>Disconnect</strong>. The radio continues operating on the mesh — it just stops syncing with the app.</p>
 <p>With other radios connected, they stay connected, and the radio you disconnected isn't reconnected automatically.</p>
-<h2>Powering Off a Radio</h2>
+<h2 id="powering-off-a-radio">Powering Off a Radio</h2>
 <p>Long press a connected radio row and choose <strong>Power Off</strong> to shut the radio down completely. Unlike <strong>Disconnect</strong> — which only stops the app from syncing — Power Off turns the radio off entirely, and you must physically power it back on to use it again.</p>
 <p>Because that is hard to undo on a roof, tower, or other remote node, the app asks you to confirm before sending the shutdown, so an accidental tap (or a misplaced finger) won't power the device off.</p>
-<h2>Live Activity</h2>
-<p>Long press a connected radio row to start a Live Activity (iOS 16.2+). The Live Activity shows mesh status on your Lock Screen and in Dynamic Island.</p>
-<h2>Managing Multiple Radios</h2>
+<h2 id="live-activity">Live Activity</h2>
+<p>A Live Activity keeps the mesh on your Lock Screen and in the Dynamic Island. It shows one of two things, chosen when you start it:</p>
+<ul>
+<li><strong>Mesh status</strong> — the connection, nodes online, unread messages and the radio's battery.</li>
+<li><strong>One node</strong> — its battery, signal, when it was last heard and how far away it is.</li>
+</ul>
+<p>Tap <strong>Widgets</strong> on the Connect screen while a radio is connected, choose what to show (for a node, tap <strong>Node</strong> and pick it from the list; favorites come first), and tap <strong>Start Live Activity</strong>. You can also open a node and choose <strong>Track in Live Activity</strong>.</p>
+<p>Only one runs at a time; starting the other kind switches it. Stop it from the same <strong>Widgets</strong> sheet, or from the node's detail screen.</p>
+<p>If the radio's link drops, the Live Activity shows <strong>Disconnected</strong> and picks up again when the app reconnects. Disconnecting the radio yourself, or switching to a different radio, ends it. iOS stops updating a Live Activity after 8 hours, and the Connect screen shows when that will be.</p>
+<p>On iOS 18 and later, a running Live Activity also appears in the Smart Stack on a paired Apple Watch, and on iOS 26 on the CarPlay Dashboard.</p>
+<h3 id="widgets-and-controls">Widgets and controls</h3>
+<p>The same <strong>Widgets</strong> sheet lists the Meshtastic Home Screen and Lock Screen widgets (Mesh Status, Node Tracker, Telemetry, Messages, Node Map and Trace Route) and the Control Center controls, and shows which ones are on your screens. iOS doesn't let an app place a widget or a control, so the sheet gives the steps. On the Home Screen, touch and hold an empty spot, tap <strong>Edit</strong>, then <strong>Add Widget</strong>, and search for Meshtastic. On the Lock Screen, touch and hold it, tap <strong>Customize</strong>, then <strong>Lock Screen</strong>, tap the widget area and choose Meshtastic.</p>
+<p>Every widget has settings. On the Home Screen, touch and hold it and choose <strong>Edit Widget</strong>. On the Lock Screen, touch and hold it, tap <strong>Customize</strong>, then <strong>Lock Screen</strong>, and tap the widget.</p>
+<ul>
+<li><strong>Mesh Status</strong>: <strong>Readings</strong> picks what the small size shows and in what order, up to six of nodes online, battery, channel utilization, airtime, unread messages, uptime, and packets sent, received and relayed, and duplicates.</li>
+<li><strong>Node Tracker</strong>: the node, and on the small size <strong>Readings Shown</strong>, 2, 3, 6 or 8 of the node's telemetry readings under its battery and signal.</li>
+<li><strong>Messages</strong>: <strong>Show</strong> picks all messages, direct messages or one channel, and <strong>Unread Only</strong> leaves out what you've read.</li>
+<li><strong>Node Map</strong>: <strong>Nodes</strong> picks all nodes, online nodes or favorites (your radio is always on the map), and on the small size <strong>Show Labels</strong> turns the counts over the map off.</li>
+<li><strong>Trace Route</strong>: <strong>Minimum Hops</strong> shows the newest trace route with at least that many hops, or the newest of any length.</li>
+</ul>
+<p>The small Node Map and Trace Route widgets draw the map across the whole widget, with their labels along the top.</p>
+<p>A Node Tracker widget keeps showing the node it's set to, however long ago the node was heard. If that node is deleted, or you switch to a radio that doesn't have it, the widget keeps its name and says it's no longer in your node list; edit the widget, as above, to choose another node, or it fills in again when the node is next heard. Deleting a node that's on a Node Tracker widget says so in the confirmation.</p>
+<p>A Telemetry widget shows one node's sensor readings, using the same tiles as the node's details: environment readings such as temperature, humidity and pressure, air quality (PM1.0, PM2.5, PM10 and CO2) and power channels, named with the node's channel labels. It shows every reading the node reports. Touch and hold it and choose <strong>Edit Widget</strong> to pick the node (only nodes that have sent these readings are listed, your connected radio first), and add any readings you don't want to <strong>Hidden Readings</strong>. On the small size, <strong>Readings Shown</strong> picks 2, 3, 6 or 12 readings; more fit on a screen that draws widgets larger, like a home view. The medium size shows the first four, and the large size four at a time: when there are more, tap the page button in its corner to see the rest. The extra large portrait size (iOS 27 and Apple Vision Pro) fits up to six readings to the whole widget and pages beyond that, and on Apple Vision Pro the extra large size shows eight at a time. A reading the node no longer sends shows a dash, and when the newest reading is more than two hours old, the line under the tiles turns orange and says so; the small size shows that line only then, giving its room to the tiles. Tap the widget to open the node's Environment Metrics Log.</p>
+<h2 id="managing-multiple-radios">Managing Multiple Radios</h2>
 <p>You can connect up to four radios at once, over Bluetooth, TCP, or serial in any mix. All of them share one database: every message, node, and position they hear is stored once, and the app remembers which radio heard what.</p>
 <p>Each window works with one radio, as if it were its own copy of the app. That radio is the one at the top of the window's Connect tab, the one whose settings you see and change, and the one its messages go through. A channel your radios share shows the same history in every window; direct messages belong to the radio that sent or received them. With <strong>Share Location</strong> on, every connected radio gets your phone's position, and each radio with MQTT <strong>Proxy to Client</strong> on gets its own MQTT connection (see <a href="mqtt.html">MQTT</a>).</p>
 <ul>
@@ -34,9 +63,9 @@
 </ul>
 <p><img src="../assets/screenshots/additionalRadioRow_connected.png" alt="A radio listed under Also Connected" /></p>
 <p>Radios connect one at a time: while one downloads its settings and node list, another waits its turn, so connecting several at once takes a little longer than one.</p>
-<h3>Adding a Radio</h3>
+<h3 id="adding-a-radio">Adding a Radio</h3>
 <p>While a radio is connected, the Connect tab lists nearby radios and your saved manual connections under <strong>Add a Radio</strong>. Tap one to connect it, or use <strong>Manual</strong> in the section header to enter a TCP radio's address. Adding a radio never disconnects another: the new radio connects alongside the ones you have. On iPhone and iPad the window then shows the new radio. On the Mac it opens in its own window, and <strong>Radios › Add Radio…</strong> (⇧⌘N) opens the Connect window to add one. With four radios connected, the section says so; disconnect one to add another.</p>
-<h3>Showing Another Radio</h3>
+<h3 id="showing-another-radio">Showing Another Radio</h3>
 <p>On iPhone and iPad, the window switches between your connected radios. Switching never disconnects anything. When you open the app, the window goes back to the radio it showed last as soon as that radio connects; until then it shows the first radio to connect, unless you pick one yourself.</p>
 <div class="tips-callout"><strong>Tip — Show another radio</strong>
 In <strong>Also Connected</strong>, tap the <strong>⋯</strong> button next to a radio and choose <strong>Show This Radio</strong>. The window switches to it, and the radio it showed before moves to <strong>Also Connected</strong>. Both keep receiving.</div>
@@ -47,14 +76,14 @@ In <strong>Also Connected</strong>, tap the <strong>⋯</strong> button next to 
 <li><strong>A radio on firmware the app no longer supports</strong> needs an update. <strong>Update</strong> shows it in the window, with the firmware update screen. Its row says <strong>Needs a firmware update</strong> until then.</li>
 </ul>
 <p>With more than one radio connected, the passphrase sheet and the update screen show the name of the radio they're for. On the Mac, each radio's own window shows them.</p>
-<h3>Reconnecting</h3>
+<h3 id="reconnecting">Reconnecting</h3>
 <p>A radio you've connected is remembered. If it drops out of range or restarts, the app reconnects it as soon as it sees it again, and its window keeps showing it meanwhile. When you open the app, each remembered radio is connected as soon as the app sees it. Choosing <strong>Disconnect</strong> on a radio stops this until you connect it again yourself.</p>
 <p>If iOS closes the app in the background while Bluetooth radios are connected, it relaunches the app when one of them has something to send. The app reconnects your radios, and the window keeps the radio it was showing. A radio the app doesn't bring back within a few minutes is let go, so it's free for another connection.</p>
 <p>If your usual radio isn't around when you open the app, the others don't wait for it, and it joins them when it appears.</p>
-<h3>Disconnecting a Radio</h3>
+<h3 id="disconnecting-a-radio-1">Disconnecting a Radio</h3>
 <p><strong>Disconnect</strong> disconnects only that radio, and it isn't reconnected until you connect it again. With more than one radio, its window stays on it: the Connect tab shows the radio as <strong>Not connected</strong>, with <strong>Connect</strong> and <strong>Remove</strong>, until you pick another radio. <strong>Connect</strong> is available once the app sees the radio nearby; until then the radio shows <strong>Looking for it…</strong>. On iPhone and iPad with a single radio, the Connect tab shows <strong>No device connected</strong> and the radios nearby, as before.</p>
 <p>On the Mac, the radio's window stays open after <strong>Disconnect</strong>. The Connect window lists <strong>Your Radios</strong>, connected or not, each with <strong>Open</strong>, and the <strong>Radios</strong> menu lists them too. macOS reopens the radio windows that were open when you quit.</p>
-<h3>Resetting or Removing a Radio</h3>
+<h3 id="resetting-or-removing-a-radio">Resetting or Removing a Radio</h3>
 <p>With one radio, <strong>Reset NodeDB</strong> and <strong>Factory Reset</strong> (in the radio's <strong>Device</strong> settings) clear the app's data as they always have. After a factory reset that also clears the radio's Bluetooth bonds, the radio no longer counts as one of your radios, and on the Mac its window closes; connect it again to add it back. When the app holds more than one radio's data, a reset only affects the radio you reset:</p>
 <ul>
 <li>Only that radio disconnects, and your other radios stay connected. A reset radio restarts and reconnects on its own, except after a factory reset that also clears its Bluetooth bonds.</li>
@@ -72,15 +101,15 @@ In <strong>Also Connected</strong>, tap the <strong>⋯</strong> button next to 
 <div class="warning-callout"><strong>Warning — Removing deletes data</strong>
 Removing a radio deletes its direct messages and anything only it heard. This can't be undone.</div>
 <p>A radio that isn't connected (one that stopped working, one you gave away, or one only known from an earlier version's backup) can also be removed from <strong>Settings › App Settings › Your Radios</strong>, which lists the radios the app knows that aren't connected or connecting now.</p>
-<h3>Switching Radios</h3>
+<h3 id="switching-radios">Switching Radios</h3>
 <p>Switching the radio a window shows never disconnects a radio, and adding one never replaces another; disconnecting is always its own action. The database stays as it is, so every radio's messages and nodes remain in the app. When a radio finishes its initial config handshake with no other radio connected, the app first reapplies the bundled Meshtastic hardware catalog that ships with the app, then refreshes the same catalog from the Meshtastic API in the background so hardware names, images, and firmware-target metadata stay current.</p>
 <div class="warning-callout"><strong>Warning — Restoring a backup</strong>
 Restoring a backup from <strong>Settings › Backups</strong> replaces the whole database, so all your radios disconnect first.</div>
 <p>Earlier versions kept each radio's messages and nodes in a separate backup and swapped them in when you switched radios. The first time you open this version, those backups are merged into the one database, so every radio's history is there at once. Anything already in the database is kept as it is; only messages, nodes and history it doesn't have are added. A backup of a radio the database already holds isn't merged, so messages you deleted don't come back. The backup files themselves aren't changed or deleted. A backup that can't be merged after three launches is left alone; you can still restore it from <strong>Settings › Backups</strong>.</p>
-<h2>BLE Signal Strength</h2>
+<h2 id="ble-signal-strength">BLE Signal Strength</h2>
 <p>The app displays the Bluetooth signal strength of nearby devices during scanning:</p>
 <p><img src="../assets/screenshots/bleSignalStrength.png" alt="BLE Signal Strength" /></p>
-<h2>Connection Status Icons</h2>
+<h2 id="connection-status-icons">Connection Status Icons</h2>
 <table>
 <thead>
 <tr>
@@ -107,7 +136,7 @@ Restoring a backup from <strong>Settings › Backups</strong> replaces the whole
 </tr>
 </tbody>
 </table>
-<h2>Troubleshooting</h2>
+<h2 id="troubleshooting">Troubleshooting</h2>
 <p><strong>Radio not appearing in the list</strong></p>
 <ul>
 <li>
@@ -133,8 +162,13 @@ Restoring a backup from <strong>Settings › Backups</strong> replaces the whole
 <ul>
 <li>Grant permission in iOS Settings → Privacy &amp; Security → Bluetooth → Meshtastic.</li>
 </ul>
+<p><strong>Apple Vision Pro: pairing stops where the PIN would go</strong></p>
+<ul>
+<li>visionOS can't enter a Bluetooth PIN, so a radio set to a Random or Fixed PIN can't pair with the headset. The Connect screen says so when it happens.</li>
+<li>Set the radio's Bluetooth pairing mode to <strong>No PIN (Just Works)</strong> from another device (Settings → Bluetooth in the app on an iPhone, iPad or Mac), then connect again.</li>
+</ul>
 <hr />
 <div class="tips-callout"><strong>Tip — Connected Radio</strong>
-Swipe left to disconnect. Long press to start the Live Activity or to power off the radio (you'll be asked to confirm).</div>
+Swipe left to disconnect. Long press for more options, such as powering off the radio (you'll be asked to confirm).</div>
 </body>
 </html>

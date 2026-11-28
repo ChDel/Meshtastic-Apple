@@ -512,14 +512,27 @@ struct AirQualityTelemetryExportTests {
 		let values = csv.split(separator: "\n").last?.split(separator: ",", omittingEmptySubsequences: false)
 			.map { $0.trimmingCharacters(in: .whitespaces) }
 
-		// Row = 6 PM columns + timestamp. pm25Standard is the 2nd field; every other PM column is blank.
-		#expect(values?.count == 7)
+		// Row = 6 PM columns + CO2 + timestamp. pm25Standard is the 2nd field; every other column is blank.
+		#expect(values?.count == 8)
 		#expect(values?[1] == "12")
 		#expect(values?[0] == "")
 		#expect(values?[2] == "")
 		#expect(values?[3] == "")
 		#expect(values?[4] == "")
 		#expect(values?[5] == "")
+		#expect(values?[6] == "")
+	}
+
+	@Test func csvWritesCo2AfterParticulateMatter() {
+		let telemetry = TelemetryEntity()
+		telemetry.metricsType = 3
+		telemetry.co2 = 850
+
+		let lines = telemetryToCsvFile(telemetry: [telemetry], metricsType: 3).split(separator: "\n")
+		#expect(lines.first?.contains("CO2") == true)
+		let values = lines.last?.split(separator: ",", omittingEmptySubsequences: false)
+			.map { $0.trimmingCharacters(in: .whitespaces) }
+		#expect(values?[6] == "850")
 	}
 }
 
@@ -1013,7 +1026,7 @@ struct TelemetryPacketIngestTests {
 		let environmentType: Int32 = 1
 		var descriptor = FetchDescriptor<TelemetryEntity>(
 			predicate: #Predicate<TelemetryEntity> {
-				$0.nodeTelemetry?.num == nodeNum && $0.metricsType == environmentType
+				$0.nodeNum == nodeNum && $0.metricsType == environmentType
 			},
 			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
 		)
@@ -1022,7 +1035,7 @@ struct TelemetryPacketIngestTests {
 	}
 
 	/// Fix #2: telemetry from a node with no `NodeInfoEntity` yet must create the node and link the
-	/// reading, instead of being saved as an orphan row (nodeTelemetry == nil) the UI can never query.
+	/// reading, instead of being saved as an orphan row the UI can never query.
 	@Test func environmentTelemetryFromUnknownNode_createsNodeAndLinksReading() async throws {
 		let nodeNum: UInt32 = 0x2004_AA01
 		let packet = try makeEnvironmentTelemetryPacket(
@@ -1049,7 +1062,8 @@ struct TelemetryPacketIngestTests {
 		let latest = try fetchLatestEnvironmentTelemetry(forNode: num)
 		#expect(latest != nil)
 		#expect(latest?.temperature == 23.5)
-		#expect(latest?.nodeTelemetry?.num == num)
+		#expect(latest?.nodeNum == num)
+		#expect(latest?.nodeTelemetry == nil)
 	}
 
 	/// Fix #1: a remote node that reports `time == 0` (no RTC/GPS) must fall back to the packet
@@ -1136,7 +1150,7 @@ struct TelemetryPacketIngestTests {
 		let airQualityType: Int32 = 3
 		var descriptor = FetchDescriptor<TelemetryEntity>(
 			predicate: #Predicate<TelemetryEntity> {
-				$0.nodeTelemetry?.num == nodeNum && $0.metricsType == airQualityType
+				$0.nodeNum == nodeNum && $0.metricsType == airQualityType
 			},
 			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
 		)
@@ -1171,7 +1185,58 @@ struct TelemetryPacketIngestTests {
 		#expect(latest?.pm10Environmental == nil)
 		#expect(latest?.pm25Environmental == nil)
 		#expect(latest?.pm100Environmental == nil)
-		#expect(latest?.nodeTelemetry?.num == Int64(nodeNum))
+		#expect(latest?.nodeNum == Int64(nodeNum))
+	}
+
+	/// Builds a decoded device-metrics telemetry packet carrying a battery level.
+	private func makeDeviceMetricsPacket(from nodeNum: UInt32, batteryLevel: UInt32, reportedTime: UInt32) throws -> MeshPacket {
+		var metrics = DeviceMetrics()
+		metrics.batteryLevel = batteryLevel
+
+		var telemetry = Telemetry()
+		telemetry.deviceMetrics = metrics
+		telemetry.time = reportedTime
+
+		var dataMessage = DataMessage()
+		dataMessage.payload = try telemetry.serializedData()
+		dataMessage.portnum = .telemetryApp
+
+		var packet = MeshPacket()
+		packet.from = nodeNum
+		packet.to = UInt32.max
+		packet.rxTime = reportedTime
+		packet.decoded = dataMessage
+		return packet
+	}
+
+	/// The battery level is kept on the node so the Connect screen and widgets read it without
+	/// searching telemetry (#2898). A replayed older reading must not replace a newer one.
+	@Test func deviceMetricsTelemetry_storesLatestBatteryLevelOnNode() async throws {
+		let nodeNum: UInt32 = 0x2898_AA01
+		let mesh = MeshPackets(modelContainer: sharedModelContainer)
+		await mesh.telemetryPacket(packet: try makeDeviceMetricsPacket(from: nodeNum, batteryLevel: 80, reportedTime: 1_700_000_500), connectedNode: Self.connectedNode)
+		await mesh.telemetryPacket(packet: try makeDeviceMetricsPacket(from: nodeNum, batteryLevel: 95, reportedTime: 1_700_000_000), connectedNode: Self.connectedNode)
+		await mesh.flushDebouncedSaves()
+
+		let num = Int64(nodeNum)
+		let context = ModelContext(sharedModelContainer)
+		let node = try context.fetch(FetchDescriptor<NodeInfoEntity>(predicate: #Predicate { $0.num == num })).first
+		#expect(node?.batteryLevel == 80)
+		#expect(node?.batteryLevelTime == Date(timeIntervalSince1970: 1_700_000_500))
+	}
+
+	/// A reading with the same time as the stored one is a replay, and one with no time of its own
+	/// only replaces a level that has no time either.
+	@Test func updateBatteryLevel_keepsTimedReadingOverReplayAndUntimed() {
+		let node = NodeInfoEntity()
+		let time = Date(timeIntervalSince1970: 1_700_000_500)
+		node.updateBatteryLevel(50, at: nil)
+		#expect(node.batteryLevel == 50)
+		node.updateBatteryLevel(80, at: time)
+		node.updateBatteryLevel(70, at: time)
+		node.updateBatteryLevel(60, at: nil)
+		#expect(node.batteryLevel == 80)
+		#expect(node.batteryLevelTime == time)
 	}
 }
 

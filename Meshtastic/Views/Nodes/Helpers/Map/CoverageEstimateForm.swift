@@ -5,10 +5,8 @@
 //  The estimate form for an in-app Site Planner coverage run. Mirrors the
 //  planner's `Site Parameters` panels — Site / Transmitter → Receiver →
 //  Simulation Options → Display, with Transmitter + Display open and the rest
-//  collapsed. Submitting drives `CoverageEstimateRunner` (headless WebView +
-//  bridge) and, on success, imports the styled GeoJSON as a map overlay.
-//
-//  See meshtastic/Meshtastic-Apple#2058.
+//  collapsed. Submitting drives `CoverageEstimateRunner`, which computes the
+//  estimate on the device and imports it as a map overlay.
 //
 
 import SwiftUI
@@ -26,6 +24,8 @@ struct CoverageEstimateSeed: Identifiable {
 	var nodeAltitude: Double?
 	/// The current map centre, when launched from the map toolbar.
 	var mapCenter: CLLocationCoordinate2D?
+	/// The node the form was opened for, saved with the estimate while it runs at the node's position.
+	var nodeNum: Int64?
 }
 
 struct CoverageEstimateForm: View {
@@ -40,7 +40,7 @@ struct CoverageEstimateForm: View {
 	/// In-flight reverse geocode for the chosen coordinate; cancelled when a newer coordinate is picked.
 	@State private var geocodeTask: Task<Void, Never>?
 	/// Reads ground elevation for the chosen coordinate from downloaded offline terrain.
-	@State private var terrainStore = TerrainStore()
+	private let terrainStore = TerrainStore.shared
 	/// Terrain ground elevation (meters) at the current coordinate, when offline terrain covers it.
 	@State private var groundElevation: Double?
 
@@ -50,12 +50,20 @@ struct CoverageEstimateForm: View {
 		_params = State(initialValue: seed.parameters)
 	}
 
+	/// The seed's node while the coordinate is still the node's own; a run moved elsewhere is not
+	/// that node's coverage.
+	private var runNodeNum: Int64? {
+		guard let nodeNum = seed.nodeNum, let node = seed.nodeCoordinate,
+			  params.latitude == node.latitude, params.longitude == node.longitude else { return nil }
+		return nodeNum
+	}
+
 	private var deviceLocation: CLLocationCoordinate2D? {
 		LocationsHandler.currentLocation
 	}
 
 	var body: some View {
-		NavigationStack {
+		SheetNavigationStack {
 			Form {
 				transmitterSection
 				receiverSection
@@ -77,7 +85,7 @@ struct CoverageEstimateForm: View {
 				}
 				ToolbarItem(placement: .confirmationAction) {
 					Button("Estimate") {
-						runner.start(params: params)
+						runner.start(params: params, nodeNum: runNodeNum)
 					}
 					.disabled(!params.isValid || runner.isRunning)
 				}
@@ -92,7 +100,7 @@ struct CoverageEstimateForm: View {
 				await refreshGroundElevation()
 			}
 			.onDisappear {
-				// Tear down a still-running headless run if the sheet is swipe-dismissed. Safe on the
+				// Cancel a still-running estimate if the sheet is swipe-dismissed. Safe on the
 				// success path too — the import already published its result before `dismiss()`.
 				runner.reset()
 			}
@@ -106,7 +114,7 @@ struct CoverageEstimateForm: View {
 					break
 				}
 			}
-			.alert("Coverage estimate failed", isPresented: Binding(
+			.hostedAlert("Coverage estimate failed", isPresented: Binding(
 				get: { errorMessage != nil },
 				set: { if !$0 { errorMessage = nil } }
 			)) {
@@ -142,8 +150,18 @@ struct CoverageEstimateForm: View {
 				Image("custom.radio.tower")
 			}
 		} footer: {
-			if groundElevation != nil {
-				Text("Ground elevation is read from downloaded offline map terrain.")
+			let frequencyOutOfRange = !SitePlannerParameters.frequencyRange.contains(params.txFrequencyMHz)
+			if frequencyOutOfRange || groundElevation != nil {
+				VStack(alignment: .leading, spacing: 4) {
+					// Estimate is disabled for a frequency the model can't take; say why.
+					if frequencyOutOfRange {
+						Text(LocalCoverageError.frequencyOutOfRange.localizedDescription)
+							.foregroundStyle(.red)
+					}
+					if groundElevation != nil {
+						Text("Ground elevation is read from downloaded offline map terrain.")
+					}
+				}
 			}
 		}
 	}
@@ -164,6 +182,7 @@ struct CoverageEstimateForm: View {
 	private var receiverSection: some View {
 		Section {
 			DecimalField("Sensitivity (dBm)", value: $params.rxSensitivityDBm)
+			lengthField("Receiver height", canonical: $params.rxHeightMeters, storedUnit: .meters, imperialUnit: .feet)
 		} header: {
 			Label("Receiver", systemImage: "dot.radiowaves.left.and.right")
 		}
@@ -172,16 +191,10 @@ struct CoverageEstimateForm: View {
 	private var simulationSection: some View {
 		Section {
 			lengthField("Max range", canonical: $params.maxRangeKm, storedUnit: .kilometers, imperialUnit: .miles)
-			Toggle("High-resolution terrain", isOn: $params.highResolution)
-				.onChange(of: params.highResolution) { _, _ in
-					// High-res caps the range at 70 km — clamp so the value stays valid.
-					let bounds = params.maxRangeBounds
-					params.maxRangeKm = min(max(params.maxRangeKm, bounds.lowerBound), bounds.upperBound)
-				}
 		} header: {
 			Label("Simulation Options", systemImage: "slider.horizontal.3")
 		} footer: {
-			Text("High-resolution terrain gives a more detailed estimate but caps the maximum range at 70 km.")
+			Text("Terrain data © [Mapterhorn](https://mapterhorn.com/attribution)")
 		}
 	}
 

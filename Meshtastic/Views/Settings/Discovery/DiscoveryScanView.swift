@@ -24,11 +24,9 @@ struct DiscoveryScanView: View {
 	@State private var selectedChannels: Set<BeaconChannel> = []
 	@State private var dwellMinutes: Int = 15
 	@State private var showHistory = false
-	/// Ensures beacon-advertised presets are pre-selected only once per appearance, so the seed
-	/// never fights a deliberate deselection the user makes afterward.
-	@State private var didAutoSelectBeaconPresets = false
-	/// Same one-shot pre-selection guard for beacon-advertised custom channels.
-	@State private var didAutoSelectBeaconChannels = false
+	/// Ensures the default selection is applied only once per appearance, so the seed never
+	/// fights a deliberate deselection the user makes afterward. New Scan applies it again.
+	@State private var didApplyDefaultSelection = false
 
 	@State private var engine: DiscoveryScanEngine?
 
@@ -60,6 +58,23 @@ struct DiscoveryScanView: View {
 		return region.protoEnumValue()
 	}
 
+	/// Pre-select the presets beacons advertised plus the most-popular public presets, and the
+	/// custom channels beacons advertised. Union-only: never clears the user's own choices.
+	private func applyDefaultSelection() {
+		selectedPresets.formUnion(beaconPresets)
+		selectedPresets.formUnion(Set(popularPresets).intersection(Set(availablePresets)))
+		selectedChannels.formUnion(beaconChannels)
+	}
+
+	/// Clear the finished scan and return to the setup with the default selection applied again,
+	/// so the beacons the scan just heard are pre-selected for the next one.
+	private func startNewScan(_ engine: DiscoveryScanEngine) {
+		selectedPresets = []
+		selectedChannels = []
+		engine.resetForNewScan()
+		applyDefaultSelection()
+	}
+
 	/// Most-common public-mesh presets from MQTT telemetry (LongFast dominant, MediumFast a distant
 	/// second); auto-selected so a first scan covers the presets most meshes actually use.
 	private let popularPresets: [ModemPresets] = [.longFast, .medFast]
@@ -71,9 +86,15 @@ struct DiscoveryScanView: View {
 		let descriptor = FetchDescriptor<DiscoveredBeaconEntity>()
 		guard let beacons = try? context.fetch(descriptor) else { return [] }
 		let available = Set(availablePresets)
-		return Set(beacons.compactMap { $0.offeredPreset }).intersection(available)
+		// A public offer that pinned a slot is listed under Beacon Channels with its slot instead,
+		// since a preset chip would scan the preset's own slot.
+		let presets = beacons.compactMap { beacon -> ModemPresets? in
+			let isCustom = beacon.hasOfferChannel && !beacon.offerChannelName.isEmpty
+			if !isCustom, beacon.offeredFrequencySlot != nil { return nil }
+			return beacon.offeredPreset
+		}
+		return Set(presets).intersection(available)
 	}
-
 
 	var body: some View {
 		GeometryReader { proxy in
@@ -107,18 +128,12 @@ struct DiscoveryScanView: View {
 				engine?.configure(accessoryManager: accessoryManager, modelContext: context)
 				engine?.checkForInterruptedSessions(context: context)
 				// Auto-select presets we've heard beacons for plus the most-popular public-mesh
-				// presets, once, so a fresh scan covers any mesh a beacon advertised and the presets
-				// most meshes actually use. Union-only: never clears the user's own choices, and gated
-				// so it runs a single time and never fights a deliberate deselection afterward.
-				if !didAutoSelectBeaconPresets {
-					didAutoSelectBeaconPresets = true
-					selectedPresets.formUnion(beaconPresets)
-					selectedPresets.formUnion(Set(popularPresets).intersection(Set(availablePresets)))
-				}
-				// Same one-shot pre-selection for custom channels a beacon advertised.
-				if !didAutoSelectBeaconChannels {
-					didAutoSelectBeaconChannels = true
-					selectedChannels.formUnion(beaconChannels)
+				// presets, and the channels beacons advertised, once, so a fresh scan covers any
+				// mesh a beacon told us about and the presets most meshes actually use. Gated so it
+				// runs a single time and never fights a deliberate deselection afterward.
+				if !didApplyDefaultSelection {
+					didApplyDefaultSelection = true
+					applyDefaultSelection()
 				}
 			}
 		}
@@ -278,10 +293,7 @@ struct DiscoveryScanView: View {
 				}
 				.buttonStyle(.bordered)
 				Button {
-					selectedPresets = []
-					selectedChannels = []
-					engine.session = nil
-					engine.currentState = .idle
+					startNewScan(engine)
 				} label: {
 					Label("New Scan", systemImage: "arrow.counterclockwise")
 				}
@@ -390,10 +402,7 @@ struct DiscoveryScanView: View {
 				}
 			} else if engine.currentState == .complete {
 				Button {
-					selectedPresets = []
-					selectedChannels = []
-					engine.session = nil
-					engine.currentState = .idle
+					startNewScan(engine)
 				} label: {
 					Label("New Scan", systemImage: "arrow.counterclockwise")
 				}
@@ -410,7 +419,7 @@ struct DiscoveryScanView: View {
 		case .reconnecting: return "Reconnecting..."
 		case .dwell: return "Collecting Data"
 		case .analysis: return "Analyzing..."
-		case .complete: return "Complete"
+		case .complete: return engine.session?.completionStatus == "stopped" ? "Stopped" : "Complete"
 		case .paused: return "Paused — Waiting for Connection"
 		case .restoring: return "Restoring Home Preset..."
 		}
@@ -427,33 +436,68 @@ struct DiscoveryScanView: View {
 
 extension DiscoveryScanView {
 
-	/// A custom channel advertised by a beacon, shown as its own selectable row in the scan setup.
-	/// Deduped by name + preset; carries the PSK/region needed to tune the radio to that mesh.
+	/// A custom channel, or a public channel on a pinned slot, advertised by a beacon, shown as its
+	/// own selectable row in the scan setup. `name` is empty for the public channel. Deduped by
+	/// name + preset + pinned slot; carries what the scan needs to tune to that mesh.
 	struct BeaconChannel: Hashable, Identifiable {
 		let name: String
-		let psk: Data
 		let preset: ModemPresets
-		let regionRaw: Int
-		var id: String { "\(name)|\(preset.rawValue)" }
-		var scanTarget: ScanTarget {
-			ScanTarget(preset: preset, regionRaw: regionRaw > 0 ? regionRaw : nil, channelName: name, channelPSK: psk)
+		let scanTarget: ScanTarget
+		var id: String { "\(name)|\(preset.rawValue)|\(scanTarget.frequencySlot ?? 0)" }
+
+		static func == (lhs: BeaconChannel, rhs: BeaconChannel) -> Bool { lhs.id == rhs.id }
+		func hash(into hasher: inout Hasher) { hasher.combine(id) }
+
+		init(name: String, preset: ModemPresets, scanTarget: ScanTarget) {
+			self.name = name
+			self.preset = preset
+			self.scanTarget = scanTarget
+		}
+
+		/// The row for a saved beacon's offer. Nil for a public offer without a pinned slot, which
+		/// the preset chips already cover, and for a slot the region doesn't have.
+		init?(
+			beacon: DiscoveredBeaconEntity,
+			radioRegion: Int,
+			regionPresets: [Config.LoRaConfig.RegionCode: RegionPresetInfo]
+		) {
+			let isCustom = beacon.hasOfferChannel && !beacon.offerChannelName.isEmpty
+			if !isCustom, beacon.offeredFrequencySlot == nil { return nil }
+			guard let target = ScanTarget.beacon(
+				offeredPreset: beacon.offeredPreset,
+				offerRegion: beacon.offerRegion,
+				channel: isCustom ? (beacon.offerChannelName, beacon.offerChannelPSK) : nil,
+				frequencySlot: beacon.offeredFrequencySlot,
+				radioRegion: radioRegion,
+				regionPresets: regionPresets
+			) else { return nil }
+			self.init(name: isCustom ? beacon.offerChannelName : "", preset: target.preset, scanTarget: target)
 		}
 	}
 
-	/// Distinct custom channels heard from beacons across past sessions, for the Beacon Channels
-	/// section. A beacon must advertise both a channel name and a modem preset to be tunable.
+	/// Distinct custom channels, and public channels on a pinned slot, heard from beacons across
+	/// past sessions, for the Beacon Channels section. A beacon with no preset runs on its region's
+	/// default. One that pinned a slot its region doesn't have is left out, since the scan can't
+	/// tune to it.
 	var beaconChannels: [BeaconChannel] {
-		let descriptor = FetchDescriptor<DiscoveredBeaconEntity>()
+		// Newest first, so a channel heard again with a new key is the one the dedupe keeps.
+		let descriptor = FetchDescriptor<DiscoveredBeaconEntity>(
+			sortBy: [SortDescriptor(\.timestamp, order: .reverse)]
+		)
 		guard let beacons = try? context.fetch(descriptor) else { return [] }
 		// Offers for channels the radio already has are not invitations (design#140).
 		let joined = configuredChannelOfferKeys(context: context, radioNum: accessoryManager.radioNodeNum(for: windowRadio))
+		let radioRegion = connectedRegionCode?.rawValue ?? 0
 		var seen = Set<String>()
 		var channels: [BeaconChannel] = []
-		for beacon in beacons where beacon.hasOfferChannel && !beacon.offerChannelName.isEmpty {
-			guard let preset = beacon.offeredPreset else { continue }
-			if joined.contains("\(beacon.offerChannelName)|\(beacon.offerChannelPSK.base64EncodedString())") { continue }
-			let channel = BeaconChannel(name: beacon.offerChannelName, psk: beacon.offerChannelPSK,
-										preset: preset, regionRaw: beacon.offerRegion)
+		for beacon in beacons {
+			guard let channel = BeaconChannel(
+				beacon: beacon,
+				radioRegion: radioRegion,
+				regionPresets: accessoryManager.loRaRegionPresets
+			) else { continue }
+			if !channel.name.isEmpty,
+			   joined.contains("\(beacon.offerChannelName)|\(beacon.offerChannelPSK.base64EncodedString())") { continue }
 			if seen.insert(channel.id).inserted { channels.append(channel) }
 		}
 		return channels.sorted { $0.name < $1.name }
@@ -554,7 +598,7 @@ extension DiscoveryScanView {
 			.padding(.vertical, 4)
 			.listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
 		} header: {
-			sectionHeader("Modem Presets", systemImage: "antenna.radiowaves.left.and.right")
+			sectionHeader("Modem Presets".localized, systemImage: "antenna.radiowaves.left.and.right")
 		} footer: {
 			VStack(alignment: .leading, spacing: 4) {
 				if availablePresets.contains(where: { popular.contains($0) }) {
@@ -641,14 +685,24 @@ extension DiscoveryScanView {
 						}
 					} label: {
 						HStack {
-							Image(systemName: "lock.fill")
+							Image(systemName: channel.name.isEmpty ? "globe" : "lock.fill")
 								.font(.caption)
 								.foregroundStyle(.secondary)
 							VStack(alignment: .leading, spacing: 1) {
-								Text(channel.name)
-								Text(channel.preset.description)
-									.font(.caption)
-									.foregroundStyle(.secondary)
+								Text(channel.name.isEmpty ? channel.preset.description : channel.name)
+								Group {
+									if let slot = channel.scanTarget.frequencySlot {
+										if channel.name.isEmpty {
+											Text("Slot \(slot)")
+										} else {
+											Text("\(channel.preset.description) · Slot \(slot)")
+										}
+									} else {
+										Text(channel.preset.description)
+									}
+								}
+								.font(.caption)
+								.foregroundStyle(.secondary)
 							}
 							Image(systemName: "dot.radiowaves.left.and.right")
 								.foregroundStyle(.blue)
@@ -663,9 +717,9 @@ extension DiscoveryScanView {
 					.foregroundStyle(.primary)
 				}
 			} header: {
-				sectionHeader("Beacon Channels", systemImage: "dot.radiowaves.left.and.right")
+				sectionHeader("Beacon Channels".localized, systemImage: "dot.radiowaves.left.and.right")
 			} footer: {
-				Text("Private channels advertised by beacons. Selecting one tunes the scan to that mesh so its traffic can be decoded.")
+				Text("Channels and frequency slots advertised by beacons. Selecting one tunes the scan to that mesh so its traffic can be decoded.")
 			}
 		}
 	}

@@ -69,6 +69,8 @@ extension AccessoryManager {
 		connectTimeout: Duration? = nil
 	) async throws {
 		Logger.transport.info("AccessoryManager.connect(to: \(device.name, privacy: .public), withConnection: \(withConnection != nil), wantConfig: \(wantConfig), wantDatabase: \(wantDatabase), versionCheck: \(versionCheck), refreshDeviceHardwareFromAPI: \(refreshDeviceHardwareFromAPI), first: \(asFirst))")
+		// A radio writes to the store as soon as it connects; older data is brought in first.
+		await StoreUpgrade.waitUntilFinished()
 		// Prevent new connection if one is active
 		if asFirst, activeConnection != nil {
 			throw AccessoryError.connectionFailed("Already connected to a device")
@@ -225,6 +227,7 @@ extension AccessoryManager {
 			await refreshKnownRadios()
 		} catch {
 			Logger.transport.error("🔗 [Connect] Error returned by connectionStepper: \(error, privacy: .public)")
+			let failedStepper = attempt.stepper
 			attempt.stepper = nil
 			try await self.cleanUpAfterFailedConnect(attempt)
 			guard attempt.isFirst else {
@@ -233,15 +236,18 @@ extension AccessoryManager {
 				throw error
 			}
 			self.lastConnectionError = error
-			self.connectionStepper = nil
+			if self.connectionStepper === failedStepper {
+				self.connectionStepper = nil
+			}
 			return
 		}
 		
-		// All done, one way or another, clean up
-		attempt.stepper = nil
-		if attempt.isFirst {
+		// All done, one way or another, clean up. A connect started meanwhile, after a drop
+		// that came in once these steps had finished, has stored its own stepper: leave that one.
+		if attempt.isFirst, self.connectionStepper === attempt.stepper {
 			self.connectionStepper = nil
 		}
+		attempt.stepper = nil
 	}
 
 	/// The connect steps for one radio (T070/T071): the same for every radio, with the app-wide
@@ -333,15 +339,17 @@ extension AccessoryManager {
 					// first inbound packet and is cleared by Step 0's closeConnection() reset(), so
 					// there's no explicit start to make here — it stays correct across connect retries.
 				} catch let error where BLEConnection.terminatesConnectRetries(error) {
-					// A lost bond cannot be fixed by retrying or reconnecting — the user has to
-					// forget the device in iOS Settings. The old catch matched only the raw CBError,
-					// but the transport maps that into AccessoryError.bondLost before throwing, so
-					// the mapped error fell through to retryAll and looped. Kill auto-reconnect
-					// before cancelling or discovery immediately starts the loop again.
+					// A lost bond, or a PIN this platform can't enter, cannot be fixed by retrying
+					// or reconnecting — the user has to forget the device in iOS Settings, or change
+					// the radio's pairing mode from another device. The old catch matched only the
+					// raw CBError, but the transport maps that into AccessoryError.bondLost before
+					// throwing, so the mapped error fell through to retryAll and looped. Kill
+					// auto-reconnect before cancelling or discovery immediately starts the loop again.
 					self.shouldAutomaticallyConnectToPreferredPeripheralAfterError = false
 					self.autoReconnectSuspendedForSession = true
-					self.lastConnectionError = AccessoryError.bondLost
-					await attempt.stepper?.cancelCurrentlyExecutingStep(withError: AccessoryError.bondLost, cancelFullProcess: true)
+					let terminal = error as? AccessoryError ?? AccessoryError.bondLost
+					self.lastConnectionError = terminal
+					await attempt.stepper?.cancelCurrentlyExecutingStep(withError: terminal, cancelFullProcess: true)
 				}
 			}
 			
@@ -519,6 +527,10 @@ extension AccessoryManager {
 				// reconnects with wantDatabase false (BLETransport's `.connected` case), so that
 				// completion never fires and the extension is left reporting no radio. Every
 				// connect path reaches this step.
+				// The widgets describe the first radio.
+				if attempt.isFirst {
+					WidgetDataBroker.shared.refresh(.config)
+				}
 				// The snapshot is the CarPlay & Siri radio's (T106, T321).
 				if let session = attempt.session, session === self.session(for: .carPlay), let radioNum = session.nodeNum {
 					MeshShareSnapshotBuilder.refresh(nodeNum: radioNum, context: self.context)
@@ -545,6 +557,7 @@ extension AccessoryManager {
 				// actor. Post-dump lastHeard values also make the pruning decisions more accurate. After
 				// every radio's connect, as `main` prunes after its radio's (review V45).
 				_ = await MeshPackets.shared.clearStaleNodes(nodeExpireDays: Int(UserDefaults.purgeStaleNodeDays))
+				await MeshPackets.shared.pruneNeighborLinksAndSave()
 				// Every radio's own module settings and MQTT client proxy (T071c).
 				self.applyModuleSettings(session)
 				Task { await self.startMqtt(session) }
@@ -568,7 +581,30 @@ extension AccessoryManager {
 												connectionRestored: connectionWasRestored,
 												additionalRadio: !attempt.isFirst))
 			}
+
+			// Step 9: Confirm the link is still up before calling it connected
+			Step { @MainActor _ in
+				guard let session = attempt.session else {
+					throw AccessoryError.disconnected("The link dropped while connecting")
 				}
+				try await self.confirmLinkIsUp(session)
+			}
+		}
+	}
+
+	/// Throws unless `session`'s connection (the first radio's when nil) reports itself
+	/// connected. The connect process ends with this, so a link that dropped while it ran fails
+	/// the attempt instead of being reported as connected, whether or not the disconnect event
+	/// reached the process.
+	///
+	/// For Bluetooth this is the peripheral's own state, which Core Bluetooth updates as soon as
+	/// the link drops. For TCP it's the socket's state, which can stay ready until the heartbeat
+	/// notices a dead link, so there this only catches a drop the socket already knows about.
+	func confirmLinkIsUp(_ session: RadioSession? = nil) async throws {
+		guard let connection = (session ?? activeConnection)?.connection, await connection.isConnected else {
+			Logger.transport.error("🔗 [Connect] The link dropped while connecting; failing this attempt")
+			throw AccessoryError.disconnected("The link dropped while connecting")
+		}
 	}
 
 	/// Connect Step 6: the radio's firmware version.
@@ -633,6 +669,7 @@ extension AccessoryManager {
 			updateDevice(deviceId: attempt.device.id, key: \.connectionState, value: .disconnected)
 		}
 	}
+
 	/// The firmware version this node last reported, from its own stored metadata.
 	///
 	/// Per node on purpose: an app-wide stored version would report one radio's firmware against
@@ -710,7 +747,12 @@ actor SequentialSteps {
 	
 	func run() async throws {
 		self.isRunning = true
+		defer { isRunning = false }
 		retryLoop: for attempt in 0..<maxRetries {
+			// An error reported during the previous attempt belongs to that attempt's connection.
+			if !cancelled {
+				externalError = nil
+			}
 			for stepNumber in 0..<steps.count {
 				if cancelled {
 					throw externalError ?? CancellationError()
@@ -765,6 +807,14 @@ actor SequentialSteps {
 							}
 						}
 					}
+					// The connection reported an error while this step ran, but the step finished
+					// anyway — not every step throws when cancelled. Fail the attempt here instead
+					// of carrying on to the next step and reporting a dead link as connected.
+					// Left set: a cancelled process rethrows it at the top of the next pass.
+					if let externalError {
+						Logger.transport.error("[Sequential Steps] Connection reported an error during step \(stepNumber, privacy: .public), which finished anyway; failing this attempt: \(externalError.localizedDescription, privacy: .public)")
+						throw externalError
+					}
 				} catch {
 					switch error {
 					case let SequentialStepError.timeout(stepNumber, afterWaiting):
@@ -772,22 +822,23 @@ actor SequentialSteps {
 					default:
 						Logger.transport.error("[Outer Step Retry Loop] Sequential process failed on step \(stepNumber) with error: \(error.localizedDescription, privacy: .public)")
 					}
+					// A cancelled process ends here with its error. Going round the retry loop
+					// would, on the last attempt, end it with tooManyRetries instead.
+					if cancelled {
+						throw externalError ?? error
+					}
 					switch currentStep.failureBehavior {
 					case .retryAll, .retryStep:
 						// TODO: we could have a .retryStepAndFail and a .retryStepAndContinue instead of just .retryStep to clarify the behavior here
 						continue retryLoop
 					case .fail:
-						isRunning = false
 						throw error
 					}
 				}
 			}
 			// We have finished all steps
-			isRunning = false
 			return
 		}
-		isRunning = false
-		// return
 		throw AccessoryError.tooManyRetries
 	}
 	
@@ -796,13 +847,20 @@ actor SequentialSteps {
 		self.currentlyExecutingStep?.cancel()
 	}
 	
-	func cancelCurrentlyExecutingStep(withError: Error?, cancelFullProcess: Bool = false) {
+	/// Hands an error from the connection to the running process.
+	///
+	/// Returns false if the process is no longer running, in which case nothing will act on
+	/// the error and the caller has to tear the connection down itself.
+	@discardableResult
+	func cancelCurrentlyExecutingStep(withError: Error?, cancelFullProcess: Bool = false) -> Bool {
+		guard isRunning else { return false }
 		self.externalError = withError
 		if cancelFullProcess {
 			cancel()
 		} else {
 			self.currentlyExecutingStep?.cancel()
 		}
+		return true
 	}
 	
 	func executeWithTimeout<ReturnType>(stepNumber: Int, timeout: Duration, operation: @escaping @Sendable () async throws -> ReturnType) -> Task<ReturnType, Error> {

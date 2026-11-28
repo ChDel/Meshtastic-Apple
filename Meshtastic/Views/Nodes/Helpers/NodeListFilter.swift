@@ -9,7 +9,6 @@ import Foundation
 import SwiftUI
 
 struct NodeListFilter: View {
-	@Environment(\.dismiss) private var dismiss
 	@State var editMode = EditMode.active
 	var filterTitle = "Node Filters"
 	/// The contact list only ever shows contacts we can direct message, so filtering it by key
@@ -18,19 +17,19 @@ struct NodeListFilter: View {
 	@ObservedObject var filters: NodeFilterParameters
 
 	var body: some View {
-		NavigationStack {
+		SheetNavigationStack {
 			Form {
 				Section {
 					Toggle(isOn: $filters.viaLora) {
 						Label("Via Lora", systemImage: "dot.radiowaves.left.and.right")
 					}
 					.labelStyle(.titleAndIcon)
-					.toggleStyle(.switch)
+					.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 
 					Toggle(isOn: $filters.viaMqtt) {
 						Label("Via Mqtt", systemImage: "dot.radiowaves.up.forward")
 					}
-					.toggleStyle(.switch)
+					.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 					.listRowSeparator(.visible)
 
 					NodeHeardByFilterPicker(filters: filters)
@@ -38,53 +37,53 @@ struct NodeListFilter: View {
 					Toggle(isOn: $filters.isOnline) {
 						Label("Online", systemImage: "checkmark.circle.fill")
 					}
-					.toggleStyle(.switch)
+					.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 					.listRowSeparator(.visible)
 
 					Toggle(isOn: $filters.hidesUnheardOnCurrentLora) {
 						Label("Hide Not Heard on Current LoRa", systemImage: UnheardOnCurrentLora.systemImage)
 					}
-					.toggleStyle(.switch)
+					.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 					.listRowSeparator(.visible)
 
 					if showsEncryptedFilter {
 						Toggle(isOn: $filters.isSigned) {
 							Label { Text("Signed") } icon: { SignedNodeIcon.image }
 						}
-						.toggleStyle(.switch)
+						.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 						.listRowSeparator(.visible)
 
 						Toggle(isOn: $filters.isPkiEncrypted) {
 							Label("Encrypted", systemImage: "lock.fill")
 						}
-						.toggleStyle(.switch)
+						.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 						.listRowSeparator(.visible)
 					}
 
 					Toggle(isOn: $filters.isFavorite) {
 						Label("Favorites", systemImage: "star.fill")
 					}
-					.toggleStyle(.switch)
+					.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 					.listRowSeparator(.visible)
 
 					if filterTitle == "Node Filters" {
 						Toggle(isOn: $filters.isIgnored) {
 							Label("Ignored", systemImage: "minus.circle.fill")
 						}
-						.toggleStyle(.switch)
+						.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 						.listRowSeparator(.visible)
 
 						Toggle(isOn: $filters.isEnvironment) {
 							Label("Environment", systemImage: "cloud.sun")
 						}
-						.toggleStyle(.switch)
+						.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 						.listRowSeparator(.visible)
 					}
 
 					Toggle(isOn: $filters.distanceFilter) {
 						Label("Distance", systemImage: "map")
 					}
-					.toggleStyle(.switch)
+					.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 					.disabled(LocationsHandler.currentLocation == nil && filters.fallbackLocation == nil)
 					.listRowSeparator(filters.distanceFilter ? .hidden : .visible)
 
@@ -149,7 +148,7 @@ struct NodeListFilter: View {
 					Toggle(isOn: $filters.roleFilter) {
 						Label("Roles", systemImage: "apps.iphone")
 					}
-					.toggleStyle(.switch)
+					.toggleStyle(SwitchToggleStyle(tint: .accentColor))
 
 					if filters.roleFilter {
 						VStack {
@@ -170,23 +169,8 @@ struct NodeListFilter: View {
 			.listStyle(.insetGrouped)
 			.navigationTitle(filterTitle)
 			.navigationBarTitleDisplayMode(.inline)
+			.sheetCloseButton()
 		}
-		#if targetEnvironment(macCatalyst)
-		.overlay(alignment: .topLeading) {
-			Button {
-				dismiss()
-			} label: {
-				Image(systemName: "xmark.circle.fill")
-					.font(.system(size: 34))
-					.symbolRenderingMode(.palette)
-					.foregroundStyle(.white, Color(.systemGray3))
-			}
-			.accessibilityLabel(String(localized: "Close", comment: "VoiceOver: dismiss this sheet"))
-			.buttonStyle(.plain)
-			.padding(.top, 12)
-			.padding(.leading, 14)
-		}
-		#endif
 		.presentationDetents([.large])
 		.presentationContentInteraction(.scrolls)
 		#if !targetEnvironment(macCatalyst)

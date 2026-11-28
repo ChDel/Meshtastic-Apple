@@ -26,10 +26,10 @@ struct UserList: View {
 			FilteredUserList(withFilters: filters, node: $node, userSelection: $userSelection)
 			.refreshesHeardBy(filters)
 			.refreshesUnheardOnCurrentLora(filters)
-			.sheet(isPresented: $editingFilters) {
+			.hostedSheet(isPresented: $editingFilters) {
 				NodeListFilter(filterTitle: "Contact Filters", showsEncryptedFilter: false, filters: filters)
 			}
-			.sheet(isPresented: $showingHelp) {
+			.hostedSheet(isPresented: $showingHelp) {
 				DirectMessagesHelp()
 			}
 			.safeAreaInset(edge: .bottom, alignment: .leading) {
@@ -120,7 +120,7 @@ private struct FilteredUserList: View {
 			context: context
 		)
 		let heardByNodeNums = filters.heardByNodeNums
-		return allUsers.filter {
+		let filtered = allUsers.filter {
 			filters.matches(
 				user: $0,
 				normalizedSearchText: searchText,
@@ -130,6 +130,17 @@ private struct FilteredUserList: View {
 				heardByNodeNums: heardByNodeNums,
 				radioNum: accessoryManager.radioNodeNum(for: windowRadio)
 			)
+		}
+		// The query breaks ties by the broadcast long name; with display names set, break them by
+		// the name each row shows instead.
+		guard NodeDisplayNameStore.hasDisplayNames else { return filtered }
+		return filtered.sorted { lhs, rhs in
+			let lhsLastMessage = lhs.lastMessage ?? .distantPast
+			let rhsLastMessage = rhs.lastMessage ?? .distantPast
+			if lhsLastMessage != rhsLastMessage {
+				return lhsLastMessage > rhsLastMessage
+			}
+			return lhs.displayLongName.localizedStandardCompare(rhs.displayLongName) == .orderedAscending
 		}
 	}
 
@@ -161,6 +172,29 @@ private struct FilteredUserList: View {
 			)
 		}
 		.listStyle(.plain)
+		.hostedConfirmation(
+			"This conversation will be deleted.",
+			isPresented: $isPresentingDeleteUserMessagesConfirm,
+			titleVisibility: .visible
+		) {
+			Button(role: .destructive) {
+				Task {
+					if let userToDelete = userToDeleteMessages {
+						await MeshPackets.shared.deleteUserMessages(userNum: userToDelete.num)
+						await MainActor.run {
+							userToDeleteMessages = nil
+						}
+					}
+				}
+			} label: {
+				Text("Delete")
+			}
+		} message: {
+			// The contact row is per node, so the conversation goes on every radio (T166).
+			if IntentMessageConverters.isMultiRadio(in: context) {
+				Text("It is deleted on all your radios.")
+			}
+		}
 		.navigationTitle(String.localizedStringWithFormat("Contacts (%@)".localized, String(visibleUsers.count)))
 		.task(id: summaryRefreshID) {
 			await refreshDirectMessageSummaries(
@@ -224,8 +258,6 @@ private struct DirectMessageUserRow: View {
 	let currentDay: Int
 	@Binding var isPresentingDeleteUserMessagesConfirm: Bool
 	@Binding var userToDeleteMessages: UserEntity?
-	/// With several radios, the delete confirmation says the conversation goes on all of them.
-	@State private var deletesOnAllRadios = false
 
 	private var hasMessages: Bool { summary != nil }
 	private var unreadCount: Int { summary?.unreadCount ?? 0 }
@@ -327,35 +359,11 @@ private struct DirectMessageUserRow: View {
 			}
 			if hasMessages {
 				Button(role: .destructive) {
-					deletesOnAllRadios = IntentMessageConverters.isMultiRadio(in: context)
 					isPresentingDeleteUserMessagesConfirm = true
 					userToDeleteMessages = user
 				} label: {
 					Label("Delete Messages", systemImage: "trash")
 				}
-			}
-		}
-		.confirmationDialog(
-			"This conversation will be deleted.",
-			isPresented: $isPresentingDeleteUserMessagesConfirm,
-			titleVisibility: .visible
-		) {
-			Button(role: .destructive) {
-				Task {
-					if let userToDelete = userToDeleteMessages {
-						await MeshPackets.shared.deleteUserMessages(userNum: userToDelete.num)
-						await MainActor.run {
-							userToDeleteMessages = nil
-						}
-					}
-				}
-			} label: {
-				Text("Delete")
-			}
-		} message: {
-			// The contact row is per node, so the conversation goes on every radio (T166).
-			if deletesOnAllRadios {
-				Text("It is deleted on all your radios.")
 			}
 		}
 	}
@@ -436,7 +444,7 @@ fileprivate extension NodeFilterParameters {
 		if let heardByNodeNums, !heardByNodeNums.contains(user.num) { return false }
 		// Search text
 		if !normalizedSearchText.isEmpty {
-			let matchesSearch = [user.userId, user.numString, user.hwModel, user.hwDisplayName, user.longName, user.shortName]
+			let matchesSearch = [user.userId, user.numString, user.hwModel, user.hwDisplayName, user.longName, user.localLongName, user.shortName]
 				.compactMap { $0?.lowercased() }
 				.contains { $0.contains(normalizedSearchText) }
 			if !matchesSearch { return false }
