@@ -17,7 +17,7 @@ The Meshtastic app connects to your radio over Bluetooth Low Energy (BLE). You c
 
 The app remembers your preferred device and reconnects automatically when the radio is in range.
 
-The first time a radio connects with no LoRa region set, the radio setup flow opens (region, preset and name, and on firmware 2.8 status and nearby meshes). With several radios, it opens in the window showing that radio: on iPhone and iPad when the window shows it, and on the Mac in the radio's own window. On iPhone and iPad it waits its turn: while the **Choose Radios** sheet, another radio's prompt or passphrase sheet, or anything else is open, it opens once they have closed. **Set Up Radio** on the Connect screen opens it again any time; see [Getting Started](getting-started.md#step-3-set-up-your-radio).
+The first time a radio connects with no LoRa region set, the radio setup flow opens (region, preset and name, and on firmware 2.8 status and nearby meshes). With several radios, it opens in the window showing that radio: on iPhone and iPad when the window shows it, and on the Mac in the radio's own window. On iPhone and iPad it waits its turn: while the **Choose Radios** sheet, another radio's prompt or passphrase sheet, or anything else is open, it opens once they have closed. **Set Up Radio** on the Connect screen opens it again any time, and reads **Edit Radio Settings** once the radio has been set up; see [Getting Started](getting-started.md#step-3-set-up-your-radio).
 
 ## Connecting from a QR Code or NFC Tag
 

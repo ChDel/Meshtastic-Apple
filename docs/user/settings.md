@@ -55,7 +55,7 @@ With more than one radio connected, Settings shows the window's radio. The other
 
 ### LoRa
 
-**Set Up Radio**, at the top of Radio Configuration, walks through region, preset and name for the connected radio, and on firmware 2.8 its status and nearby meshes; see [Getting Started](getting-started.md#step-3-set-up-your-radio). The LoRa screen has every setting:
+**Set Up Radio**, at the top of Radio Configuration, walks through region, preset and name for the connected radio, and on firmware 2.8 its status and nearby meshes. Once the radio has been set up, the row reads **Edit Radio Settings** and opens the same steps; see [Getting Started](getting-started.md#step-3-set-up-your-radio). The LoRa screen has every setting:
 
 | Setting | Description |
 |---------|-------------|

@@ -107125,6 +107125,9 @@
         }
       }
     },
+    "Check or change the settings your radio uses on the mesh." : {
+      "comment" : "Radio setup intro for a radio that has been set up"
+    },
     "Check What Applied" : {
       "localizations" : {
         "de" : {
@@ -134583,6 +134586,9 @@
           }
         }
       }
+    },
+    "Edit Radio Settings" : {
+      "comment" : "Radio setup intro title for a radio that has been set up"
     },
     "Edit waypoint" : {
       "comment" : "VoiceOver label for the edit waypoint button",

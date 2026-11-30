@@ -36,7 +36,7 @@
             "ios",
             "show"
         ],
-        "charCount": 18609
+        "charCount": 18671
     },
     {
         "id": "carplay",
@@ -206,32 +206,32 @@
             "meshtastic",
             "firmware",
             "step",
+            "settings",
             "set",
             "see",
             "region",
             "opens",
+            "name",
             "location",
             "tab",
-            "settings",
+            "radios",
             "nodes",
-            "name",
+            "from",
             "device",
             "connect",
+            "window",
+            "uses",
             "time",
             "tap",
             "short",
-            "radios",
+            "same",
             "only",
             "node",
             "nearby",
             "messages",
-            "lets",
-            "from",
-            "first",
-            "bluetooth",
-            "window"
+            "lets"
         ],
-        "charCount": 4789
+        "charCount": 5043
     },
     {
         "id": "lockdown",
@@ -446,10 +446,10 @@
             "device",
             "only",
             "one",
+            "set",
             "mesh",
             "key",
             "channels",
-            "set",
             "preset",
             "nodes",
             "messages",
@@ -465,7 +465,7 @@
             "setting",
             "screen"
         ],
-        "charCount": 23709
+        "charCount": 23801
     },
     {
         "id": "showcase",
@@ -789,23 +789,23 @@
             "map",
             "cinema",
             "apple",
+            "radio",
             "vision",
             "pro",
-            "radio",
             "app",
-            "node",
             "settings",
+            "node",
             "one",
             "nodes",
             "new",
+            "screen",
             "now",
             "from",
             "bluetooth",
-            "screen",
+            "set",
             "messages",
             "mesh",
             "firmware",
-            "set",
             "real",
             "shows",
             "radios",
@@ -816,7 +816,7 @@
             "view",
             "page"
         ],
-        "charCount": 18163
+        "charCount": 18348
     },
     {
         "id": "adding-features",

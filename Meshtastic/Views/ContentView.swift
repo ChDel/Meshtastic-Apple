@@ -626,8 +626,8 @@ extension ContentView {
 	/// Opens the radio setup flow on its own, once per radio, when the connected radio has no
 	/// LoRa region and nothing else is in the way. The radio is marked as offered before the
 	/// flow opens, so one the user closes, or the app loses, never comes back by itself; the
-	/// Set Up Radio rows on Connect and Settings open it any time. With several radios it takes
-	/// its turn instead (`offerRadioSetupInTurn`).
+	/// setup rows on Connect and Settings open it any time. With several radios it takes its turn
+	/// instead (`offerRadioSetupInTurn`).
 	private func presentRadioSetupIfNeeded() {
 		// The window's radio (feature 022): each window offers its own radio's setup. With several
 		// radios it waits for the Choose Radios sheet, which connecting another radio can bring up

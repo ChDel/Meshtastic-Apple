@@ -49,6 +49,9 @@ struct Connect: View {
 	/// Stable identity of the node whose context menu opened the shutdown dialog, captured at tap
 	/// time so the confirmation can't drift to a different node if the connection changes first.
 	@State private var pendingShutdownNodeNum: Int64?
+	/// The setup row's label from what the store had for the window's radio while it connects,
+	/// used until the live node loads at the subscription. Nil for a radio the app hasn't stored.
+	@State private var storedRadioSetupEntry: RadioSetupEntry?
 	/// All cached event-firmware editions, kept live via `@Query` so branding data
 	/// refreshes automatically once the bundled seed or a later background API refresh populates
 	/// or updates a row, with no manual re-fetch wiring on connect or appear.
@@ -176,10 +179,73 @@ struct Connect: View {
 		return ModemPresets(rawValue: Int(loRaConfig.modemPreset))?.description
 	}
 
-	/// The window's radio reported no LoRa region. Read from its session, which the radio's
-	/// config and the app's own LoRa saves keep current.
-	private var isUnsetRegion: Bool {
-		accessoryManager.loRaRegionCode(for: windowRadio) == RegionCodes.unset.rawValue
+	/// How the setup row reads, for the window's radio. The region comes from its session, which
+	/// the radio's config and the app's own LoRa saves keep current. The names, preset and status
+	/// come from the live node once it loads at the subscription; while the radio connects, from
+	/// what the store had for it; and a radio the app hasn't stored reads Set Up Radio.
+	private var radioSetupEntry: RadioSetupEntry {
+		let loadedNode = safeNode?.num == accessoryManager.nodeNum(for: windowRadio) ? safeNode : nil
+		return RadioSetupEntry.forConnectedRadio(
+			regionCode: accessoryManager.loRaRegionCode(for: windowRadio),
+			live: loadedNode.map { Self.radioSetupEntryWithoutRegion(for: $0) },
+			stored: storedRadioSetupEntry
+		)
+	}
+
+	/// A node's names, preset and status as the setup row reads them. The region is left out.
+	private static func radioSetupEntryWithoutRegion(for node: NodeInfoEntity) -> RadioSetupEntry {
+		let user = node.user.flatMap { $0.modelContext != nil ? $0 : nil }
+		let loRaConfig = node.loRaConfig.flatMap { $0.modelContext != nil ? $0 : nil }
+		return RadioSetupEntry(
+			nodeNum: node.num,
+			regionCode: nil,
+			usePreset: loRaConfig?.usePreset,
+			modemPreset: loRaConfig.map { Int($0.modemPreset) },
+			longName: user?.longName,
+			shortName: user?.shortName,
+			status: node.firmwareSupportsStatusMessage ? node.statusMessageDisplay : nil,
+			isLicensed: user?.isLicensed ?? false
+		)
+	}
+
+	/// Reads what the store has for the window's radio while it connects, so the setup row has a
+	/// label before the live node loads. One small fetch, kept as a value rather than the @Model.
+	private func refreshStoredRadioSetupEntry() {
+		guard let deviceNum = accessoryManager.nodeNum(for: windowRadio) else {
+			storedRadioSetupEntry = nil
+			return
+		}
+		var descriptor = FetchDescriptor<NodeInfoEntity>(
+			predicate: #Predicate<NodeInfoEntity> { $0.num == deviceNum }
+		)
+		descriptor.fetchLimit = 1
+		do {
+			let fetched = try context.fetch(descriptor).first
+			storedRadioSetupEntry = Connect.liveNode(fetched).map { Self.radioSetupEntryWithoutRegion(for: $0) }
+		} catch {
+			storedRadioSetupEntry = nil
+			Logger.data.error("💥 Error fetching the window radio's node info: \(error.localizedDescription, privacy: .public)")
+		}
+	}
+
+	@ViewBuilder
+	private func radioSetupLabel(_ entry: RadioSetupEntry) -> some View {
+		switch entry {
+		case .regionNotSet:
+			VStack(alignment: .leading, spacing: 2) {
+				Label("Set Up Radio", systemImage: "globe.americas.fill")
+					.font(.title)
+				Text("Region not set")
+					.font(.caption)
+			}
+			.foregroundColor(.red)
+		case .setUp:
+			Label("Set Up Radio", systemImage: "checklist")
+				.font(.callout)
+		case .edit:
+			Label("Edit Radio Settings", systemImage: "slider.horizontal.3")
+				.font(.callout)
+		}
 	}
 
 	/// Returns `node` only while it is still a live SwiftData object (`modelContext != nil`),
@@ -418,23 +484,15 @@ struct Connect: View {
 							// firmware leaves the coordinator at .none, so the
 							// banner shows normally there too.
 							// A radio with no region cannot talk to anyone, so the setup row shouts
-							// until it has one, then stays as a quiet way back into the flow.
+							// until it has one. Then it stays as a quiet way back into the flow:
+							// Set Up Radio until the radio has been set up, Edit Radio Settings after.
+							// While the window's radio connects, the label comes from what the store
+							// had for it.
 							if !lockdown.isBlockingSession, let deviceNum = accessoryManager.nodeNum(for: windowRadio) {
 								Button {
 									openRadioSetup(deviceNum)
 								} label: {
-									if isUnsetRegion {
-										VStack(alignment: .leading, spacing: 2) {
-											Label("Set Up Radio", systemImage: "globe.americas.fill")
-												.font(.title)
-											Text("Region not set")
-												.font(.caption)
-										}
-										.foregroundColor(.red)
-									} else {
-										Label("Set Up Radio", systemImage: "checklist")
-											.font(.callout)
-									}
+									radioSetupLabel(radioSetupEntry)
 								}
 							}
 						} else {
@@ -734,6 +792,7 @@ struct Connect: View {
 		.onAppear {
 			updateNymeaDiscovery()
 			refreshConnectedNodeState()
+			refreshStoredRadioSetupEntry()
 		}
 		.onDisappear { nymeaProvisioning.stopDiscovery() }
 		// A confirmed connect link for a TCP radio.
@@ -760,6 +819,14 @@ struct Connect: View {
 		.onChange(of: scenePhase) { _, _ in updateNymeaDiscovery() }
 		.onChange(of: accessoryManager.isConnected) { _, _ in updateNymeaDiscovery() }
 		.onChange(of: accessoryManager.isConnecting) { _, _ in updateNymeaDiscovery() }
+		// The setup row's stored label follows the window's radio and its connection's phase. The
+		// state also changes with every node received while the database downloads; those are
+		// skipped.
+		.onChange(of: accessoryManager.nodeNum(for: windowRadio)) { _, _ in refreshStoredRadioSetupEntry() }
+		.onChange(of: link.state) { oldState, state in
+			if case .retrievingDatabase = oldState, case .retrievingDatabase = state { return }
+			refreshStoredRadioSetupEntry()
+		}
 	}
 
 	/// The cached branding for the currently connected event edition, or nil when on vanilla
