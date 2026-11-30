@@ -49,6 +49,9 @@ struct Connect: View {
 	/// Stable identity of the node whose context menu opened the shutdown dialog, captured at tap
 	/// time so the confirmation can't drift to a different node if the connection changes first.
 	@State private var pendingShutdownNodeNum: Int64?
+	/// The last number the window's radio had, kept while it has none, so a switch to another
+	/// radio that passes through nil still counts as one (`windowRadioNumChanged`).
+	@State private var lastWindowRadioNum: Int64?
 	/// The setup row's label from what the store had for the window's radio while it connects,
 	/// used until the live node loads at the subscription. Nil for a radio the app hasn't stored.
 	@State private var storedRadioSetupEntry: RadioSetupEntry?
@@ -264,8 +267,12 @@ struct Connect: View {
 	/// opened: the dialog deliberately survives connection changes, so without this check a radio
 	/// switch between the long-press and tapping "Shutdown Node?" would shut down the newly
 	/// connected node instead of the one the user chose.
-	static func shutdownTarget(for node: NodeInfoEntity?, expectedNum: Int64?) -> UserEntity? {
-		guard let expectedNum, let live = liveNode(node), live.num == expectedNum else { return nil }
+	///
+	/// The node must also be `windowRadioNum`, the radio the window shows now. With several radios
+	/// the other ones stay connected, so a node left over from the radio the window showed before
+	/// would otherwise be shut down while the window shows another.
+	static func shutdownTarget(for node: NodeInfoEntity?, expectedNum: Int64?, windowRadioNum: Int64?) -> UserEntity? {
+		guard let expectedNum, expectedNum == windowRadioNum, let live = liveNode(node), live.num == expectedNum else { return nil }
 		return live.user
 	}
 
@@ -738,9 +745,14 @@ struct Connect: View {
 						// dialog: a cached @Model can fault if the context is recreated (disconnect/
 						// reconnect, node switch) while the dialog is up, and reading a faulted model
 						// traps. shutdownTarget gates on modelContext != nil and verifies the live
-						// node still matches the identity captured when the menu was opened, so the
-						// shutdown can't drift to a node connected after the long-press.
-						guard let user = Connect.shutdownTarget(for: node, expectedNum: pendingShutdownNodeNum) else {
+						// node still matches the identity captured when the menu was opened and is
+						// the window's radio, so the shutdown can't drift to a node connected after
+						// the long-press, nor go to a radio the window no longer shows.
+						guard let user = Connect.shutdownTarget(
+							for: node,
+							expectedNum: pendingShutdownNodeNum,
+							windowRadioNum: accessoryManager.nodeNum(for: windowRadio)
+						) else {
 							Logger.mesh.warning("Shutdown skipped: no live connected node or connection changed")
 							return
 						}
@@ -757,8 +769,8 @@ struct Connect: View {
 			.removeRadioConfirmation($radioToRemove)
 			.hostedSheet(isPresented: $showingShareContactQR) {
 				if let shareContactNode {
-					// This menu only ever shows on the connected radio, which is verified by
-					// definition.
+					// This menu only ever shows on the window's own connected radio, which is
+					// verified by definition.
 					ShareContactQRDialog(manuallyVerified: true, node: shareContactNode)
 				}
 			}
@@ -819,10 +831,12 @@ struct Connect: View {
 		.onChange(of: scenePhase) { _, _ in updateNymeaDiscovery() }
 		.onChange(of: accessoryManager.isConnected) { _, _ in updateNymeaDiscovery() }
 		.onChange(of: accessoryManager.isConnecting) { _, _ in updateNymeaDiscovery() }
-		// The setup row's stored label follows the window's radio and its connection's phase. The
-		// state also changes with every node received while the database downloads; those are
-		// skipped.
-		.onChange(of: accessoryManager.nodeNum(for: windowRadio)) { _, _ in refreshStoredRadioSetupEntry() }
+		// The window's radio connected, dropped or, on iPhone and iPad, was switched for another.
+		.onChange(of: accessoryManager.nodeNum(for: windowRadio)) { oldNum, newNum in
+			windowRadioNumChanged(from: oldNum, to: newNum)
+		}
+		// The setup row's stored label also follows the connection's phase. The state changes with
+		// every node received while the database downloads; those are skipped.
 		.onChange(of: link.state) { oldState, state in
 			if case .retrievingDatabase = oldState, case .retrievingDatabase = state { return }
 			refreshStoredRadioSetupEntry()
@@ -855,6 +869,37 @@ struct Connect: View {
 		} else {
 			nymeaProvisioning.stopDiscovery()
 		}
+	}
+
+	/// The window's radio's number changed. `node`, and the update notice and security nag worked
+	/// out from it, belong to the radio the window showed before: with several radios that one
+	/// stays connected, so the box, its menu and Power Off would act on it while the window shows
+	/// another. They're dropped and loaded again for this radio, which happens once it's
+	/// subscribed. When a number arrives that isn't the last one the window had, the Power Off
+	/// confirmation and the security nag opened for the previous radio close too; the nag comes
+	/// back if this radio needs it. That covers a switch straight from one radio to another, and
+	/// one through nil while the new radio connects, as the launch switch to the radio used last
+	/// (T431) or the fall-back to another radio after a Disconnect from Shortcuts can be.
+	///
+	/// With one radio, and in a Mac radio window, the number goes to nil and back to the same one
+	/// as the radio drops and reconnects, and a first connect has no number before it: nothing is
+	/// closed, and the link state's change clears the node and the notice then anyway. The 2.8
+	/// renumber changes it straight from the old number to the new one during a connect; that
+	/// rebuilds the window's content with a new `databaseResetID`, which starts this state over.
+	@MainActor
+	private func windowRadioNumChanged(from oldNum: Int64?, to newNum: Int64?) {
+		node = nil
+		if let oldNum { lastWindowRadioNum = oldNum }
+		if let newNum {
+			if let last = lastWindowRadioNum, last != newNum {
+				showingShutdownConfirm = false
+				pendingShutdownNodeNum = nil
+				showSecurityVersionNag = false
+			}
+			lastWindowRadioNum = newNum
+		}
+		refreshConnectedNodeState()
+		refreshStoredRadioSetupEntry()
 	}
 
 	@MainActor

@@ -390,10 +390,10 @@ struct ConnectViewCreationTests {
 		#expect(view.node?.num == 42)
 	}
 
-	// MARK: shutdownTarget(for:expectedNum:) — resolution + faulted-node + drift guards
+	// MARK: shutdownTarget(for:expectedNum:windowRadioNum:) — resolution + faulted-node + drift + window-radio guards
 
 	@Test func shutdownTarget_nilNode_returnsNil() {
-		#expect(Connect.shutdownTarget(for: nil, expectedNum: 0x5060_7080) == nil)
+		#expect(Connect.shutdownTarget(for: nil, expectedNum: 0x5060_7080, windowRadioNum: 0x5060_7080) == nil)
 	}
 
 	@Test func shutdownTarget_detachedNode_returnsNil() {
@@ -403,7 +403,7 @@ struct ConnectViewCreationTests {
 		node.num = 0xDEAD_BEEF
 		node.user = UserEntity()
 
-		#expect(Connect.shutdownTarget(for: node, expectedNum: node.num) == nil)
+		#expect(Connect.shutdownTarget(for: node, expectedNum: node.num, windowRadioNum: node.num) == nil)
 	}
 
 	@Test func shutdownTarget_liveNodeWithUser_returnsUser() {
@@ -420,7 +420,7 @@ struct ConnectViewCreationTests {
 		// by `num`, not `===` — SwiftData isn't contractually required to hand back the same
 		// instance for a to-one relationship after insert.
 		withExtendedLifetime(context) {
-			#expect(Connect.shutdownTarget(for: node, expectedNum: 0x5060_7080)?.num == 0x5060_7099)
+			#expect(Connect.shutdownTarget(for: node, expectedNum: 0x5060_7080, windowRadioNum: 0x5060_7080)?.num == 0x5060_7099)
 		}
 	}
 
@@ -431,7 +431,7 @@ struct ConnectViewCreationTests {
 		context.insert(node)
 
 		withExtendedLifetime(context) {
-			#expect(Connect.shutdownTarget(for: node, expectedNum: node.num) == nil)
+			#expect(Connect.shutdownTarget(for: node, expectedNum: node.num, windowRadioNum: node.num) == nil)
 		}
 	}
 
@@ -445,13 +445,14 @@ struct ConnectViewCreationTests {
 		context.insert(node)
 
 		withExtendedLifetime(context) {
-			#expect(Connect.shutdownTarget(for: node, expectedNum: nil) == nil)
+			#expect(Connect.shutdownTarget(for: node, expectedNum: nil, windowRadioNum: node.num) == nil)
 		}
 	}
 
 	@Test func shutdownTarget_mismatchedNum_returnsNil() {
 		// The connection drifted to a different node while the dialog was up: the live node no
-		// longer matches the identity captured at the long-press, so the shutdown is skipped.
+		// longer matches the identity captured at the long-press, so the shutdown is skipped. The
+		// window's radio is still the captured one, so only that check stops it.
 		let context = freshContext()
 		let node = NodeInfoEntity()
 		node.num = 0x3132_3334
@@ -459,7 +460,22 @@ struct ConnectViewCreationTests {
 		context.insert(node)
 
 		withExtendedLifetime(context) {
-			#expect(Connect.shutdownTarget(for: node, expectedNum: 0x4142_4344) == nil)
+			#expect(Connect.shutdownTarget(for: node, expectedNum: 0x4142_4344, windowRadioNum: 0x4142_4344) == nil)
+		}
+	}
+
+	@Test func shutdownTarget_otherWindowRadio_returnsNil() {
+		// With several radios the one the window showed before stays connected: a node and
+		// identity left over from it must not be shut down while the window shows another radio.
+		let context = freshContext()
+		let node = NodeInfoEntity()
+		node.num = 0x5152_5354
+		node.user = UserEntity()
+		context.insert(node)
+
+		withExtendedLifetime(context) {
+			#expect(Connect.shutdownTarget(for: node, expectedNum: node.num, windowRadioNum: 0x6162_6364) == nil)
+			#expect(Connect.shutdownTarget(for: node, expectedNum: node.num, windowRadioNum: nil) == nil, "the window's radio isn't connected")
 		}
 	}
 
