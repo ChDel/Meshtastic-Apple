@@ -119,4 +119,33 @@ struct NodeHeardByFilterTests {
 		filters.refreshHeardByNodeNums(in: context)
 		#expect(filters.heardByNodeNums == nil)
 	}
+
+	@Test("A stray radio row from an older version doesn't limit one radio's lists to what it observed (T462)")
+	func strayRadioRowDoesNotFilter() throws {
+		let context = try makeContext()
+		let own = MyInfoEntity()
+		own.myNodeNum = radioA
+		own.lastConnected = .now
+		context.insert(own)
+		// A radio an older version kept a row for, but no data: not connected since, no observations.
+		let stray = MyInfoEntity()
+		stray.myNodeNum = radioB
+		context.insert(stray)
+		// Node 1 is from before feature 022, with no observation yet; A has observed node 2.
+		context.insert(NodeObservationEntity(radioNum: radioA, nodeNum: 2))
+		try context.save()
+
+		let filters = NodeFilterParameters(store: makeDefaults())
+		ShownRadio.$override.withValue(.some(radioA)) {
+			#expect(NodeFilterParameters.listedRadio(chosen: 0, in: context) == 0)
+			filters.refreshHeardByNodeNums(in: context)
+		}
+		#expect(filters.heardByNodeNums == nil, "every node is listed, as with one radio")
+
+		// With observations it's one of the user's radios (a merged backup's): A's nodes are listed.
+		context.insert(NodeObservationEntity(radioNum: radioB, nodeNum: 3))
+		try context.save()
+		let listed = ShownRadio.$override.withValue(.some(radioA)) { NodeFilterParameters.listedRadio(chosen: 0, in: context) }
+		#expect(listed == radioA)
+	}
 }

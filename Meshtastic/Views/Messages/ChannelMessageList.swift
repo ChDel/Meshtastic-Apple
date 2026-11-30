@@ -47,8 +47,8 @@ struct ChannelMessageList: View {
 	@State private var tapbackTargetMessage: MessageEntity?
 	@State private var tapbackText = ""
 	@FocusState var tapbackFocused: Bool
-	/// Feature 022 (T083/T084): every radio the user has, and the connected ones that have this
-	/// channel (each with its own slot for it).
+	/// Feature 022 (T083/T084): every radio the user has (`UserRadios`), and the connected ones
+	/// that have this channel (each with its own slot for it).
 	@State private var ownRadioNums: Set<Int64> = []
 	@State private var channelSlots: [ChannelSlot] = []
 	/// Reloads when the shown radio changes (D-21).
@@ -480,7 +480,9 @@ private extension ChannelMessageList {
 	}
 
 	func refreshChannelRadios() {
-		let known = Set(((try? context.fetch(FetchDescriptor<MyInfoEntity>())) ?? []).map(\.myNodeNum))
+		// The user's radios by the rule the channel list's queries use (`UserRadios`, T462): a
+		// stray radio row from an older version doesn't make this a multi-radio conversation.
+		let known = (try? UserRadios.nodeNums(in: context)) ?? []
 		if known != ownRadioNums {
 			ownRadioNums = known
 		}

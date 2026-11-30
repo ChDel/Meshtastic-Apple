@@ -17,7 +17,7 @@ The Meshtastic app connects to your radio over Bluetooth Low Energy (BLE). You c
 
 The app remembers your preferred device and reconnects automatically when the radio is in range.
 
-A radio that connects with no LoRa region set opens the radio setup flow (region, preset and name, and on firmware 2.8 status and nearby meshes). **Set Up Radio** on the Connect screen opens it again any time; see [Getting Started](getting-started.md#step-3-set-up-your-radio).
+The first time a radio connects with no LoRa region set, the radio setup flow opens (region, preset and name, and on firmware 2.8 status and nearby meshes). With several radios, it opens in the window showing that radio: on iPhone and iPad when the window shows it, and on the Mac in the radio's own window. On iPhone and iPad it waits its turn: while the **Choose Radios** sheet, another radio's prompt or passphrase sheet, or anything else is open, it opens once they have closed. **Set Up Radio** on the Connect screen opens it again any time; see [Getting Started](getting-started.md#step-3-set-up-your-radio).
 
 ## Connecting from a QR Code or NFC Tag
 
@@ -26,7 +26,7 @@ Some radios show a connect code on their screen, and provisioning tools print on
 - **Bluetooth radio:** iOS doesn't let apps pick a radio by its Bluetooth address, so the Connect screen opens and you tap the radio in the list. If the code has a pairing PIN, the prompt shows it and the app copies it when you tap **Connect**; paste it when iOS asks to pair. The copied PIN stays on this device and clears after five minutes.
 - **Network radio:** the app connects to it over TCP, the same as a manual connection.
 
-A code with an address the app can't read opens the Connect screen without connecting. A code scanned before you finish first-time setup waits until setup is done.
+A code with an address the app can't read opens the Connect screen without connecting. A code scanned before you finish first-time setup waits until setup is done. On the Mac, the radio window you used last asks, or the Connect window when no radio's window is open.
 
 ## Disconnecting a Radio
 
@@ -47,7 +47,7 @@ A Live Activity keeps the mesh on your Lock Screen and in the Dynamic Island. It
 - **Mesh status** — the connection, nodes online, unread messages and the radio's battery.
 - **One node** — its battery, signal, when it was last heard and how far away it is.
 
-Tap **Widgets** on the Connect screen while a radio is connected, choose what to show (for a node, tap **Node** and pick it from the list; favorites come first), and tap **Start Live Activity**. You can also open a node and choose **Track in Live Activity**.
+Tap **Widgets** on the Connect screen while a radio is connected (with several radios, the radio that connected first), choose what to show (for a node, tap **Node** and pick it from the list; favorites come first), and tap **Start Live Activity**. You can also open a node and choose **Track in Live Activity**.
 
 Only one runs at a time; starting the other kind switches it. Stop it from the same **Widgets** sheet, or from the node's detail screen.
 
@@ -85,6 +85,8 @@ Each window works with one radio, as if it were its own copy of the app. That ra
 ![A radio listed under Also Connected](../assets/screenshots/additionalRadioRow_connected.png)
 
 Radios connect one at a time: while one downloads its settings and node list, another waits its turn, so connecting several at once takes a little longer than one.
+
+A few things show only the radio that connected first: the Home Screen and Lock Screen widgets, the Live Activity, **Device Screen**, and the [Hardware Showcase](showcase.md) and [Cinema](cinema.md) on Apple Vision Pro. The Live Activity that CarPlay starts shows the radio chosen for CarPlay instead (see [CarPlay](carplay.md#live-activity)).
 
 ### Adding a Radio
 

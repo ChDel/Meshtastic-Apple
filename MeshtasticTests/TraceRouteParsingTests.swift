@@ -271,6 +271,31 @@ struct TraceRouteParsingTests {
 		#expect(target.safeTraceRoutes().count == 1)
 	}
 
+	@Test("A trace to one of several radios is that radio's (T462)")
+	func tracedByRouteIsTheTracedRadios() throws {
+		let (manager, context) = try makeManager()
+		let secondRadio: Int64 = 0x0B0B_0B0B
+		let device = Device(
+			id: UUID(),
+			name: "Second Radio",
+			transportType: .tcp,
+			identifier: "test-traceroute-second",
+			connectionState: .connected,
+			num: secondRadio
+		)
+		var packet = try makeResponse(
+			requestID: 0, from: targetNum, to: secondRadio,
+			route: [], snrTowards: [10]
+		)
+		packet.decoded.wantResponse = true
+		manager.handleTraceRouteApp(packet, session: RadioSession(device: device, connection: MockChannelSetConnection()))
+
+		let route = try #require(try routes(context).first)
+		#expect(route.tracedBy)
+		#expect(route.toNum == secondRadio)
+		#expect(route.receivedBy == ReceivedBy.token(secondRadio))
+	}
+
 	@Test("Seeing the same trace to us again updates the record in place")
 	func tracedByRebroadcastIsIdempotent() throws {
 		let (manager, context) = try makeManager()

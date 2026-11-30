@@ -85,6 +85,36 @@ struct MultiRadioBackfillTests {
 		return chunks
 	}
 
+	// MARK: - Received by
+
+	@Test("A trace to one of the user's radios is that radio's, not the store radio's (T462)")
+	func tracedByRouteGoesToTheTracedRadio() throws {
+		let context = try makeContext()
+		_ = makeOwnRadio(in: context)
+		let otherRadio: Int64 = 0x0B0B_0B0B
+		let other = MyInfoEntity()
+		other.myNodeNum = otherRadio
+		context.insert(other)
+		let traced = TraceRouteEntity()
+		traced.id = 1
+		traced.tracedBy = true
+		traced.fromNum = remote
+		traced.toNum = otherRadio
+		context.insert(traced)
+		let observed = TraceRouteEntity()
+		observed.id = 2
+		observed.fromNum = remote
+		observed.toNum = otherRadio
+		context.insert(observed)
+		try context.save()
+
+		_ = try MultiRadioBackfill.backfillReceivedBy(in: context, ownRadio: ownRadio, limit: 500)
+
+		let routes = try context.fetch(FetchDescriptor<TraceRouteEntity>())
+		#expect(routes.first { $0.id == 1 }?.receivedBy == ReceivedBy.token(otherRadio))
+		#expect(routes.first { $0.id == 2 }?.receivedBy == ReceivedBy.token(ownRadio))
+	}
+
 	// MARK: - Channels and messages
 
 	@Test("Channels get the same key the firmware rules give")

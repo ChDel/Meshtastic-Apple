@@ -16,7 +16,11 @@ import SwiftData
 /// are stored under that key and come back to a slot if the channel returns.
 ///
 /// `token` is a one way digest of the channel's effective name and key, so this table never holds
-/// a PSK.
+/// a PSK. Feature 022 (T462): an archive made when the store goes back to one radio, settling what
+/// several radios kept by key, holds the channel key instead (`ChannelIdentity.key`,
+/// `c3:<key digest>:<name>`), since the channel's PSK isn't known any more; it's matched on that
+/// key once a radio has the channel (`MeshPackets.prepareChannelConversations`,
+/// `restoreArchivedConversations`).
 @Model
 final class ChannelConversationEntity {
 	var key: Int32 = 0

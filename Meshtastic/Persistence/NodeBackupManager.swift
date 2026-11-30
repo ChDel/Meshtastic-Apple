@@ -294,7 +294,9 @@ final class NodeBackupManager: NodeBackupManaging {
 
 		// A missing store is a failure, not an empty backup: callers clear the database once this
 		// returns. Checked before the radio's previous backup is removed below, so that one survives.
-		let sourceURL = sourceURL ?? self.activeDatabaseURL()
+		let liveStoreURL = self.activeDatabaseURL()
+		let copiesLiveStore = sourceURL.map { $0.standardizedFileURL == liveStoreURL.standardizedFileURL } ?? true
+		let sourceURL = sourceURL ?? liveStoreURL
 		guard fileManager.fileExists(atPath: sourceURL.path) else {
 			throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: sourceURL.path])
 		}
@@ -338,8 +340,9 @@ final class NodeBackupManager: NodeBackupManaging {
 			checksum: checksum,
 			backupPath: nodeDirName,
 			// A copy of the shared store holds nothing the store lacks, so there is nothing to merge
-			// (feature 022, D-09).
-			mergedChecksum: checksum
+			// (feature 022, D-09). A copy of another store (the one left behind by the app group
+			// move, `LegacyStoreRecovery`) is merged at launch (T462).
+			mergedChecksum: copiesLiveStore ? checksum : nil
 		)
 		backupIndex.entries[nodeDirName] = entry
 
@@ -362,10 +365,18 @@ final class NodeBackupManager: NodeBackupManaging {
 			do {
 				let compactedEntry = try Self.compactBackupSnapshot(entry, backupBaseURL: backupBaseURL)
 				await MainActor.run {
-					guard self.backupIndex.entries[entry.key]?.createdAt == entry.createdAt else {
+					guard var current = self.backupIndex.entries[entry.key], current.createdAt == entry.createdAt else {
 						return
 					}
-					self.backupIndex.entries[entry.key] = compactedEntry
+					// Kept from the index rather than `entry`: the launch merge may have recorded
+					// this backup while it was compacted (T462).
+					let wasMerged = current.isMerged
+					current.fileSize = compactedEntry.fileSize
+					current.checksum = compactedEntry.checksum
+					if wasMerged {
+						current.mergedChecksum = compactedEntry.checksum
+					}
+					self.backupIndex.entries[entry.key] = current
 					self.saveIndex()
 					Logger.backup.info("Compacted backup for node \(entry.nodeNum) to \(compactedEntry.fileSize) bytes")
 				}
@@ -745,26 +756,24 @@ final class NodeBackupManager: NodeBackupManaging {
 				backupContext.autosaveEnabled = false
 
 				let liveContext = container.mainContext
-				let hadAutosave = liveContext.autosaveEnabled
-				liveContext.autosaveEnabled = false
-				defer { liveContext.autosaveEnabled = hadAutosave }
+				try Self.importWithoutAutosave(into: liveContext) {
+					// Import in dependency order
+					let nodesByNum = try Self.importNodes(from: backupContext, into: liveContext)
+					let usersByNum = try Self.importUsers(from: backupContext, into: liveContext, nodesByNum: nodesByNum)
+					let myInfosByNodeNum = try Self.importMyInfo(from: backupContext, into: liveContext, nodesByNum: nodesByNum)
+					try Self.importChannels(from: backupContext, into: liveContext, myInfosByNodeNum: myInfosByNodeNum)
+					try Self.importMetadata(from: backupContext, into: liveContext, nodesByNum: nodesByNum)
+					try Self.importPositions(from: backupContext, into: liveContext, nodesByNum: nodesByNum)
+					try Self.importTelemetry(from: backupContext, into: liveContext, nodesByNum: nodesByNum)
+					try Self.importMessages(from: backupContext, into: liveContext, usersByNum: usersByNum)
+					try Self.importWaypoints(from: backupContext, into: liveContext)
+					try Self.importTraceRoutes(from: backupContext, into: liveContext, nodesByNum: nodesByNum)
+					try Self.importPaxCounters(from: backupContext, into: liveContext, nodesByNum: nodesByNum)
+					try Self.importNodeObservations(from: backupContext, into: liveContext)
+					try Self.importPacketReceptions(from: backupContext, into: liveContext)
 
-				// Import in dependency order
-				let nodesByNum = try Self.importNodes(from: backupContext, into: liveContext)
-				let usersByNum = try Self.importUsers(from: backupContext, into: liveContext, nodesByNum: nodesByNum)
-				let myInfosByNodeNum = try Self.importMyInfo(from: backupContext, into: liveContext, nodesByNum: nodesByNum)
-				try Self.importChannels(from: backupContext, into: liveContext, myInfosByNodeNum: myInfosByNodeNum)
-				try Self.importMetadata(from: backupContext, into: liveContext, nodesByNum: nodesByNum)
-				try Self.importPositions(from: backupContext, into: liveContext, nodesByNum: nodesByNum)
-				try Self.importTelemetry(from: backupContext, into: liveContext, nodesByNum: nodesByNum)
-				try Self.importMessages(from: backupContext, into: liveContext, usersByNum: usersByNum)
-				try Self.importWaypoints(from: backupContext, into: liveContext)
-				try Self.importTraceRoutes(from: backupContext, into: liveContext, nodesByNum: nodesByNum)
-				try Self.importPaxCounters(from: backupContext, into: liveContext, nodesByNum: nodesByNum)
-				try Self.importNodeObservations(from: backupContext, into: liveContext)
-				try Self.importPacketReceptions(from: backupContext, into: liveContext)
-
-				try liveContext.save()
+					try liveContext.save()
+				}
 				Logger.backup.info("💾 Full restore complete for node \(nodeNum)")
 			}
 
@@ -782,6 +791,27 @@ final class NodeBackupManager: NodeBackupManaging {
 			deleteBackup(forKey: entry.key)
 			throw BackupError.checksumMismatch
 		}
+	}
+
+	/// After a restore replaced the store (T462): the mark that its conversations settle by key
+	/// (`UserDefaults.channelConversationsKeptByKey`) described the store replaced, and the
+	/// once-ever check for channel keys looked at that one. Both are cleared and the check runs
+	/// on the store now there through `packets`, the instance in use after the restore, which
+	/// marks it only if its messages have channel keys: a store restored from `main` has none and
+	/// gets `main`'s behaviour. Call before the backfill, which writes keys.
+	static func recheckChannelKeys(using packets: MeshPackets, defaults: UserDefaults = .standard) async {
+		defaults.channelConversationsKeptByKey = false
+		defaults.channelConversationsKeyCheckDone = false
+		await packets.upgradeChannelData(defaults: defaults)
+	}
+
+	/// After a restore of `radioNum`'s backup (T462): the store's rows are that radio's, so it's
+	/// the radio the backfill gives the rows from before feature 022 to, and the store's own radio
+	/// that `UserRadios` counts (`BackfillOwner`), not the radio the replaced store belonged to.
+	/// The backfill right after a restore gives them to it too.
+	static func recordRestoredRadio(_ radioNum: Int64, using packets: MeshPackets, defaults: UserDefaults = .standard) async {
+		let peripheralId = await packets.peripheralId(ofRadio: radioNum)
+		BackfillOwner.record(radioNum, peripheralId: peripheralId, in: defaults)
 	}
 }
 

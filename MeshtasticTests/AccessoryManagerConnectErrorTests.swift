@@ -85,6 +85,41 @@ struct AccessoryManagerConnectErrorTests {
 		#expect(manager.state == .discovering)
 	}
 
+	/// The same for a radio connected alongside the first one (T462): it's disconnected and
+	/// brought back when it's seen again, as after any drop, and the first radio is left alone.
+	@Test func errorAfterAnotherRadiosStepsFinishedDisconnectsIt() async throws {
+		let manager = makeManager()
+		let device = Device(
+			id: UUID(),
+			name: "Second Connect Error Test Radio",
+			transportType: .ble,
+			identifier: "connect-error-test-radio-2",
+			connectionState: .connected
+		)
+		let connection = StubConnection()
+		let session = RadioSession(device: device, connection: connection)
+		manager.additionalRadios[device.id] = session
+		let stepper = SequentialSteps(maxRetries: 1, retryDelay: .milliseconds(1)) {
+			Step { _ in }
+		}
+		try await stepper.run()
+		// Finished, but not yet cleared by connect(to:).
+		let attempt = ConnectAttempt(device: device, isFirst: false)
+		attempt.session = session
+		attempt.stepper = stepper
+		manager.connectAttempts[device.id] = attempt
+
+		await manager.didReceive(.error(LinkLost()), from: session)
+
+		#expect(manager.additionalRadios[device.id] == nil)
+		#expect(await connection.isConnected == false)
+		#expect(manager.additionalRadioReconnects[device.id] != nil)
+		#expect(manager.activeConnection != nil)
+		manager.additionalRadioReconnects.values.forEach { $0.cancel() }
+		manager.additionalRadioReconnects.removeAll()
+		manager.connectAttempts.removeAll()
+	}
+
 	/// Passes before the fix too. Kept so the new close in didReceive never takes a connection
 	/// from a connect process that is still retrying.
 	@Test func errorWhileTheStepsRunGoesToTheConnectProcess() async throws {

@@ -70,8 +70,14 @@ extension MeshPackets {
 	/// keys in an earlier format, and channel-change rows (`MultiRadioBackfill.runChannelUpgradeChunk`).
 	/// With several radios a conversation is its channel key's messages, so it can't wait for a
 	/// background pass. Gives the actor back between chunks, so packets are handled meanwhile.
-	/// With nothing left to convert it costs three small fetches.
-	func upgradeChannelData() async {
+	/// With nothing left to convert it costs three small fetches. First, once ever, a store an
+	/// earlier build of this branch wrote is marked for settling by key (`markKeyedStoreOnce`);
+	/// pass `checksKeys` false on the empty stand-in store before the first unlock, where the
+	/// check would find nothing and never look at the real store.
+	func upgradeChannelData(defaults: UserDefaults = .standard, checksKeys: Bool = true) async {
+		if checksKeys {
+			markKeyedStoreOnce(defaults: defaults)
+		}
 		var total = 0
 		var chunks = 0
 		do {
@@ -96,6 +102,42 @@ extension MeshPackets {
 		}
 	}
 
+	/// Once ever (T462): a store with channel keys on its messages was written by a build of this
+	/// branch, which kept conversations by key while it had several radios before that was marked
+	/// (`UserDefaults.channelConversationsKeptByKey`). Marked now, its conversations settle by key
+	/// once it has one radio (`MeshPackets.prepareChannelConversations`). `main` never writes the
+	/// keys, and this runs at launch before any radio connects, so a store from `main` has none and
+	/// keeps `main`'s behaviour exactly. A store that always had one radio on the branch settles to
+	/// next to nothing: its messages are in the slots of their keys already, and its records are
+	/// the radio's slots. Connects wait for the launch work and the background backfill waits for
+	/// the check (`runMultiRadioMaintenance`), so neither writes keys on messages before it. A full
+	/// backup restore clears the check and runs it on the restored store
+	/// (`NodeBackupManager.recheckChannelKeys(using:defaults:)`).
+	private func markKeyedStoreOnce(defaults: UserDefaults) {
+		guard !invalidated else { return }
+		Self.checkStoreForChannelKeysOnce(in: modelContext, defaults: defaults)
+	}
+
+	/// The once-ever check (`markKeyedStoreOnce`) on `context`'s store, from any context. At the
+	/// first unlock the store is reopened in place of the empty stand-in the launch checked, and it
+	/// runs on the real store then (`PersistenceController.observeFirstUnlockToReopenStore`),
+	/// before anything can write keys into it.
+	nonisolated static func checkStoreForChannelKeysOnce(in context: ModelContext, defaults: UserDefaults = .standard) {
+		guard !defaults.channelConversationsKeyCheckDone else { return }
+		var keyed = FetchDescriptor<MessageEntity>(predicate: #Predicate { $0.channelKey != nil })
+		keyed.fetchLimit = 1
+		do {
+			if try context.fetchCount(keyed) > 0 {
+				defaults.channelConversationsKeptByKey = true
+				Logger.data.info("💬 Messages with channel keys from an earlier build: conversations settle by key once the store has one radio")
+			}
+			defaults.channelConversationsKeyCheckDone = true
+		} catch {
+			// Checked again at the next launch.
+			Logger.data.error("💥 Could not check the store for channel keys: \(error.localizedDescription, privacy: .public)")
+		}
+	}
+
 	/// Whether the store already holds `radioNum`'s data, so its backup would only be an older
 	/// copy: the store's own radio, a radio connected with this version, or one with observations.
 	/// A stray `MyInfoEntity` alone, which stores from before the multi-radio fix can carry,
@@ -114,6 +156,24 @@ extension MeshPackets {
 	/// `ownRadio`'s (T142).
 	func otherRadiosHaveObservations(than ownRadio: Int64) -> Bool {
 		(try? MultiRadioBackfill.otherRadiosHaveObservations(than: ownRadio, in: modelContext)) ?? true
+	}
+
+	/// Whether rows from before feature 022 wait for the store's own radio (`BackfillOwner`, T462):
+	/// messages without their radio columns (`hasPendingBackfill`), or, in a store where no radio
+	/// has observations yet, remote nodes (a store from `main` without messages). A radio's own
+	/// node doesn't count: a first connect stores it, with a reading or a position of its own,
+	/// before it has observations, and a radio whose first connect failed then has no rows from
+	/// before feature 022. At launch, while no owner is recorded; a store with nothing waiting
+	/// costs a read of the messages and one observation.
+	func hasRowsForBackfillOwner() -> Bool {
+		if hasPendingBackfill() { return true }
+		var observed = FetchDescriptor<NodeObservationEntity>()
+		observed.fetchLimit = 1
+		guard ((try? modelContext.fetchCount(observed)) ?? 1) == 0 else { return false }
+		let radios = Array(localRadioNums())
+		var remote = FetchDescriptor<NodeInfoEntity>(predicate: #Predicate { !radios.contains($0.num) })
+		remote.fetchLimit = 1
+		return ((try? modelContext.fetchCount(remote)) ?? 0) > 0
 	}
 
 	/// Whether messages still wait for the backfill (a store from before feature 022, or a

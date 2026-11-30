@@ -48,22 +48,23 @@ Each window owns its own `Router` and `NodeFilterParameters`, so tabs, detail vi
 
 `AppState.windows` (`WindowRouters`) is the registry:
 
-- `ContentView` registers its router together with the window's radio. A deep link or notification tap goes through `windows.route(url:manager:)` to the window of the radio it is about, and on the Mac opens that radio's window when it's closed. A link that arrives with no window open (a notification tap that launches the app) waits for the first window to open.
-- The Mesh Map window registers with `registerPopOnly(_:)`: links don't go there, but it is popped with the rest.
+- `ContentView` registers its router together with the window's radio. A deep link, a notification tap (`MeshtasticAppDelegate`) and a Control Center control (`MeshScreenOpener.handler`, set in `MeshtasticApp`) go through `windows.route(url:manager:)` to the window of the radio they are about, and on the Mac open that radio's window when it's closed. A link about no radio, or about a radio with no window open on iPhone and iPad, goes to the window the user was last in, then the first. A link that arrives with no window open (a notification tap that launches the app) waits for the first window to open. On the Mac, a connect link with no radio window open goes to the Connect window (`registerConnectWindow`), which asks; one that arrived before it opened is handed to it when it does.
+- The window the user was last in is kept by its router, not its radio (`activated(_:)`, from `ContentView` when its scene becomes active; a router registering for the first time counts too; a window's view coming back with the same router after a store reset doesn't). Several iPad windows can show the same radio, all `.firstRadio` with one radio, so of the windows showing a link's radio the one the user was last in takes it, rather than the first to open. A channel message still goes to the first window, in the order they opened, whose radio has the channel (W-05). `router(forRadio:manager:)` picks a window the same way for a notice about one radio, such as a failed telemetry request, which shows in that one window only, with several radios or on the Mac.
+- The Mesh Map window registers with `registerPopOnly(_:)`: links don't go there, but it is popped with the rest. The visionOS cinema registers its section routers the same way, and the page stack of its screen panel with `register(stack:)`, removed with `unregisterPopOnly(_:)`: popped with the rest, never routed to.
 - Before a node switch or renumber touches the store, `windows.popAllStacks()` drops every window's detail views and leaves each window on its tab.
+
+`AppState.pendingRoute` (`PendingRoute`) is only for the buttons on the visionOS spatial map volume and immersive spaces, which have no window of their own: the active main window claims it (`MainScene`) and comes to the front. Notification taps and Control Center controls no longer use it; they go through `windows.route`.
 
 ## AccessoryManager
 
-`AccessoryManager` is the central connectivity manager split across extension files. Up to four radios can be connected at once. Each has a `RadioSession` (`Meshtastic/Accessory/Radio Session/`) holding everything that belongs to that connection, and every radio runs the same connect steps and packet handling. One is focused (`activeConnection`): the default for Settings, sending and the services that follow it. The others are in `additionalRadios`. See [Transport Layer › Several Radios at Once](transport.md) for the details.
+`AccessoryManager` is the central connectivity manager split across extension files. Up to four radios can be connected at once. Each has a `RadioSession` (`Meshtastic/Accessory/Radio Session/`) holding everything that belongs to that connection, and every radio runs the same connect steps and packet handling. The first radio connected is `activeConnection`; the others are in `additionalRadios`. There is no focused radio: each window works with its own radio (D-19), and when the first radio drops none of the others takes its place. See [Transport Layer › Several Radios at Once](transport.md) for the details.
 
 | File | Responsibility |
 |------|---------------|
 | `AccessoryManager+Discovery.swift` | BLE scanning, device discovery |
 | `AccessoryManager+Connect.swift` | The connect steps every radio runs, reconnect logic |
-| `AccessoryManager+AdditionalRadios.swift` | Radios connected alongside the focused one: events, disconnect, reconnect, remembered radios |
-| `AccessoryManager+Focus.swift` | Moving the focus between connected radios without reconnecting |
-| `AccessoryManager+FocusHandover.swift` | Another radio takes the focus when the focused one drops |
-| `AccessoryManager+RadioAttention.swift` | A locked or outdated radio that isn't focused: the prompt naming it |
+| `AccessoryManager+AdditionalRadios.swift` | Radios connected alongside the first one: events, disconnect, reconnect, remembered radios |
+| `AccessoryManager+RadioAttention.swift` | A locked or outdated radio that its window isn't showing: the prompt naming it |
 | `AccessoryManager+RadioRemoval.swift` | Resetting or removing one of several radios: it leaves while the others stay (D-18) |
 | `AccessoryManager+RadioChoice.swift` | Sending, and admin messages, through a chosen radio |
 | `AccessoryManager+ServiceRadios.swift` | The radio TAK, CarPlay & Siri and the Watch use |

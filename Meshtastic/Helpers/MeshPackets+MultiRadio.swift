@@ -125,11 +125,12 @@ extension MeshPackets {
 	}
 
 	/// The short name of the radio `message` came in on, when the store knows more than one of
-	/// the user's radios and several are connected; nil otherwise, so notifications with one radio
-	/// at a time don't change (D-21).
+	/// the user's radios (`UserRadios`, counting that one; a stray radio row from an older version
+	/// doesn't count, T462) and several are connected; nil otherwise, so notifications with one
+	/// radio at a time don't change (D-21).
 	func receivingRadioName(for message: MessageEntity) -> String? {
 		guard ShownRadio.nodeNum == nil, let radioNum = message.localNodeNum,
-			  ((try? modelContext.fetchCount(FetchDescriptor<MyInfoEntity>())) ?? 0) > 1 else { return nil }
+			  UserRadios.areSeveral(in: modelContext, counting: radioNum) else { return nil }
 		var descriptor = FetchDescriptor<UserEntity>(predicate: #Predicate { $0.num == radioNum })
 		descriptor.fetchLimit = 1
 		let user = try? modelContext.fetch(descriptor).first
@@ -499,7 +500,13 @@ extension MeshPackets {
 	/// view rendering them there, and it can stop at any chunk and resume on the next pass.
 	///
 	/// `ownRadio` is the radio the store holds data for (0 when none has connected yet).
-	func runMultiRadioMaintenance(ownRadio: Int64, budget: Duration = .seconds(3)) async {
+	///
+	/// The backfill waits for the once-ever launch key check (`channelConversationsKeyCheckDone` in
+	/// `defaults`, `upgradeChannelData`, T462): it stamps channel keys on messages, which that check
+	/// reads as a store an earlier build of this branch wrote. A pass while the launch work still
+	/// waits for a long first-launch `StoreUpgrade` would otherwise key a store from `main` and get
+	/// it marked for settling. Reception pruning doesn't wait.
+	func runMultiRadioMaintenance(ownRadio: Int64, budget: Duration = .seconds(3), defaults: UserDefaults = .standard) async {
 		let deadline = ContinuousClock.now + budget
 		func shouldContinue() -> Bool {
 			!invalidated && !Self.appIsActive && !Self.backgroundTimeExpired && ContinuousClock.now < deadline
@@ -508,12 +515,9 @@ extension MeshPackets {
 		var backfilled = 0
 		while shouldContinue() {
 			do {
-				// Pending ingest (debounced position and telemetry saves) first, so the chunk reads
-				// channel keys as saved rather than this context's copies (review V26).
-				savePendingChanges(caller: "runMultiRadioMaintenance")
-				let result = try MultiRadioBackfill.runChunk(in: modelContext, ownRadio: ownRadio)
-				backfilled += result.total
-				guard result.total > 0 else { break }
+				let filled = try maintenanceBackfillChunk(ownRadio: ownRadio, defaults: defaults)
+				backfilled += filled
+				guard filled > 0 else { break }
 			} catch {
 				modelContext.rollback()
 				Logger.data.error("💥 [MultiRadio] Backfill chunk failed: \(error.localizedDescription, privacy: .public)")
@@ -540,5 +544,15 @@ extension MeshPackets {
 		if backfilled > 0 || pruned > 0 {
 			Logger.data.info("🗄️ [MultiRadio] Backfilled \(backfilled) rows, pruned \(pruned) receptions")
 		}
+	}
+
+	/// One saved chunk of the maintenance backfill; how many rows it filled, 0 when it's done or
+	/// while the launch key check hasn't run (see `runMultiRadioMaintenance`, T462).
+	func maintenanceBackfillChunk(ownRadio: Int64, defaults: UserDefaults = .standard) throws -> Int {
+		guard defaults.channelConversationsKeyCheckDone else { return 0 }
+		// Pending ingest (debounced position and telemetry saves) first, so the chunk reads
+		// channel keys as saved rather than this context's copies (review V26).
+		savePendingChanges(caller: "runMultiRadioMaintenance")
+		return try MultiRadioBackfill.runChunk(in: modelContext, ownRadio: ownRadio).total
 	}
 }

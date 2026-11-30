@@ -488,13 +488,15 @@ extension DiscoveryScanView {
 		// Offers for channels the radio already has are not invitations (design#140).
 		let joined = configuredChannelOfferKeys(context: context, radioNum: accessoryManager.radioNodeNum(for: windowRadio))
 		let radioRegion = connectedRegionCode?.rawValue ?? 0
+		// The window radio's legal presets, as its region beside them: the radio the scan runs on.
+		let regionPresets = accessoryManager.loRaRegionPresets(for: windowRadio)
 		var seen = Set<String>()
 		var channels: [BeaconChannel] = []
 		for beacon in beacons {
 			guard let channel = BeaconChannel(
 				beacon: beacon,
 				radioRegion: radioRegion,
-				regionPresets: accessoryManager.loRaRegionPresets
+				regionPresets: regionPresets
 			) else { continue }
 			if !channel.name.isEmpty,
 			   joined.contains("\(beacon.offerChannelName)|\(beacon.offerChannelPSK.base64EncodedString())") { continue }

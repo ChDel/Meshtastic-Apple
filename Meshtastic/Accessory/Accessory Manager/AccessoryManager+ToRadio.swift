@@ -3455,7 +3455,7 @@ extension AccessoryManager {
 
 		let logString = "📊 Sent \(kind.rawValue) telemetry request from: \(fromNodeNum) to: \(destNum)"
 		// Before the send, so a fast routing error from the connected radio finds its request.
-		TelemetryRequestTracker.shared.sent(id: meshPacket.id, kind: kind, nodeName: nodeName)
+		TelemetryRequestTracker.shared.sent(id: meshPacket.id, kind: kind, nodeName: nodeName, radio: fromNodeNum)
 		do {
 			try await send(toRadio, via: session, debugDescription: logString)
 		} catch {

@@ -41,6 +41,14 @@ struct TelemetryRequestTests {
 		#expect(repeated == nil)
 	}
 
+	@Test func failureNamesTheRadioTheRequestWentThrough() throws {
+		var log = TelemetryRequestLog()
+		log.sent(id: 5, kind: .device, nodeName: "Ridge", radio: 0x0B, at: start)
+		let result = log.routing(requestID: 5, error: .noRoute, at: start.addingTimeInterval(3))
+		let failure = try #require(result)
+		#expect(failure.radio == 0x0B)
+	}
+
 	@Test func acknowledgementKeepsWaitingForTheReply() {
 		var log = TelemetryRequestLog()
 		log.sent(id: 7, kind: .device, nodeName: "Base", at: start)

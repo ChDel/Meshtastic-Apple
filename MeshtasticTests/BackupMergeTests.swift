@@ -202,6 +202,34 @@ struct BackupMergeTests {
 		#expect(stranger.userNode?.latestPositionCache?.latitudeI == 450_000_000)
 	}
 
+	@Test("A newer battery reading from the backup replaces the store's, an older one doesn't (T462)")
+	func newerBatteryWins() throws {
+		let peerNum = shared
+		let peer = FetchDescriptor<NodeInfoEntity>(predicate: #Predicate { $0.num == peerNum })
+		let earlier = Date(timeIntervalSince1970: 1_000_000)
+		let later = Date(timeIntervalSince1970: 1_100_000)
+		for (liveTime, backupTime) in [(earlier, later), (later, earlier)] {
+			let live = try makeLive()
+			let backup = try makeBackup()
+			let liveNode = try #require(try live.fetch(peer).first)
+			liveNode.batteryLevel = 40
+			liveNode.batteryLevelTime = liveTime
+			try live.save()
+			let backupNode = try #require(try backup.fetch(peer).first)
+			backupNode.batteryLevel = 90
+			backupNode.batteryLevelTime = backupTime
+			try backup.save()
+
+			try BackupMerge.merge(from: backup, radioNum: radioB, into: live)
+
+			let merged = try #require(try live.fetch(peer).first)
+			let expectedLevel: Int32 = backupTime > liveTime ? 90 : 40
+			let expectedTime = max(liveTime, backupTime)
+			#expect(merged.batteryLevel == expectedLevel)
+			#expect(merged.batteryLevelTime == expectedTime)
+		}
+	}
+
 	@Test("Merging twice adds nothing the second time")
 	func idempotent() throws {
 		let live = try makeLive()
@@ -212,6 +240,58 @@ struct BackupMergeTests {
 		#expect(again.total == 0)
 		#expect(try live.fetchCount(FetchDescriptor<MessageEntity>()) == 3)
 		#expect(try live.fetchCount(FetchDescriptor<PositionEntity>()) == 1)
+	}
+
+	private func radioNode(_ num: Int64, in context: ModelContext) throws -> NodeInfoEntity {
+		try #require(try context.fetch(FetchDescriptor<NodeInfoEntity>(predicate: #Predicate { $0.num == num })).first)
+	}
+
+	@Test("Each of a backup's radios keeps its LoRa settings when the store has none for it (T462)")
+	func mergeKeepsEachRadiosLoRaSettings() throws {
+		let radioC: Int64 = 0x0C0C_0C0C
+		let longFast = Int32(Config.LoRaConfig.ModemPreset.longFast.rawValue)
+		let mediumSlow = Int32(Config.LoRaConfig.ModemPreset.mediumSlow.rawValue)
+		let live = try makeLive()
+		// An old store holding two radios, filed as B's backup.
+		let backup = try makeBackup()
+		makeNode(radioC, name: "Radio C", lastHeard: Date(timeIntervalSince1970: 1_000_000), in: backup)
+		makeRadio(radioC, in: backup)
+		let backupRadioC = try radioNode(radioC, in: backup)
+		backupRadioC.loRaConfig?.modemPreset = mediumSlow
+		try backup.save()
+
+		try BackupMerge.merge(from: backup, radioNum: radioB, into: live)
+
+		#expect(try radioNode(radioB, in: live).loRaConfig?.modemPreset == longFast)
+		#expect(try radioNode(radioC, in: live).loRaConfig?.modemPreset == mediumSlow)
+		#expect(try live.fetchCount(FetchDescriptor<LoRaConfigEntity>()) == 3)
+		// So their channel keys and meshes are known before they connect again.
+		let networks = MultiRadioBackfill.savedNetworks(container: live.container)
+		#expect(networks[radioB] != nil)
+		#expect(networks[radioC] != nil)
+		let computed = MultiRadioBackfill.computedChannelKeys(for: radioC, container: live.container)
+		#expect(!computed.isEmpty)
+		#expect(computed == MultiRadioBackfill.storedChannelKeys(for: radioC, container: live.container))
+	}
+
+	@Test("LoRa settings the store has for the backup's radio stay (T462)")
+	func storesLoRaSettingsStay() throws {
+		let longTurbo = Int32(Config.LoRaConfig.ModemPreset.longTurbo.rawValue)
+		let live = try makeLive()
+		// The store knows radio B as a node, with LoRa settings, but not as one of the user's radios.
+		makeNode(radioB, name: "Radio B", lastHeard: Date(timeIntervalSince1970: 2_000_000), in: live)
+		let lora = LoRaConfigEntity()
+		lora.modemPreset = longTurbo
+		live.insert(lora)
+		let liveRadioB = try radioNode(radioB, in: live)
+		liveRadioB.loRaConfig = lora
+		try live.save()
+
+		try BackupMerge.merge(from: try makeBackup(), radioNum: radioB, into: live)
+
+		#expect(try radioNode(radioB, in: live).loRaConfig?.modemPreset == longTurbo)
+		#expect(try live.fetchCount(FetchDescriptor<LoRaConfigEntity>()) == 2)
+		#expect(Set(try live.fetch(FetchDescriptor<MyInfoEntity>()).map(\.myNodeNum)) == [radioA, radioB])
 	}
 }
 
@@ -358,6 +438,45 @@ extension BackupMergeTests {
 
 		#expect(manager.listBackups().count == 1)
 		#expect(manager.unmergedBackups.isEmpty)
+	}
+
+	@Test("A backup of another store, the one the app group move left, is merged at launch as its radio's (T462)")
+	@MainActor
+	func backupOfAnotherStoreIsMerged() async throws {
+		let base = FileManager.default.temporaryDirectory.appendingPathComponent("BackupMergeTests-\(UUID().uuidString)", isDirectory: true)
+		defer { try? FileManager.default.removeItem(at: base) }
+		// Radio B's store, left in Application Support.
+		let oldStore = base.appendingPathComponent("AppSupport", isDirectory: true).appendingPathComponent("Meshtastic.store")
+		try FileManager.default.createDirectory(at: oldStore.deletingLastPathComponent(), withIntermediateDirectories: true)
+		try {
+			let schema = Schema(versionedSchema: MeshtasticSchema.current)
+			let container = try ModelContainer(for: schema, configurations: ModelConfiguration(url: oldStore, allowsSave: true))
+			let context = ModelContext(container)
+			context.autosaveEnabled = false
+			try populateBackup(context)
+		}()
+		try settle(oldStore)
+		let liveContainer = try makeLiveContainer()
+		let manager = NodeBackupManager(
+			baseURL: base.appendingPathComponent("Backups", isDirectory: true),
+			activeStoreURL: base.appendingPathComponent("Group", isDirectory: true).appendingPathComponent("Meshtastic.store")
+		)
+
+		guard case .success = await manager.createBackup(forNode: radioB, deviceId: nil, nodeName: "Radio B", from: oldStore) else {
+			Issue.record("The old store wasn't filed as a backup")
+			return
+		}
+		#expect(manager.unmergedBackups.map(\.nodeNum) == [radioB])
+
+		let merged = await manager.mergePendingBackups(using: MeshPackets(modelContainer: liveContainer), ownRadio: radioA)
+
+		#expect(merged == 1)
+		#expect(manager.unmergedBackups.isEmpty)
+		let context = ModelContext(liveContainer)
+		#expect(Set(try context.fetch(FetchDescriptor<MyInfoEntity>()).map(\.myNodeNum)) == [radioA, radioB])
+		let directMessage = try #require(try context.fetch(FetchDescriptor<MessageEntity>()).first { $0.messageId == 2 })
+		#expect(directMessage.localNodeNum == radioB)
+		#expect(directMessage.receivedBy == ReceivedBy.token(radioB))
 	}
 
 	@Test("A backup whose checksum doesn't match is left alone and stays pending")

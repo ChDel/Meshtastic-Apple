@@ -152,7 +152,7 @@ extension AccessoryManager {
 		guard !isConnected, let preferredId = UUID(uuidString: PreferredRadio.peripheralId) else { return false }
 		return additionalRadios[preferredId] == nil && UserDefaults.autoconnectOnDiscovery
 			&& shouldAutomaticallyConnectToPreferredPeripheralAfterError && !userRequestedConnectionCancellation
-			&& !autoReconnectSuspendedForSession
+			&& !autoReconnectSuspendedForSession && !reconnectSuspendedRadios.contains(preferredId)
 	}
 
 	/// A Connect screen shows: discovery goes on while it does.

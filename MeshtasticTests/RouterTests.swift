@@ -478,26 +478,92 @@ struct WindowRoutersTests {
 	private let windowA = RadioWindow(deviceId: UUID())
 	private let windowB = RadioWindow(deviceId: UUID())
 
+	// The windows' radios, in the order they opened: A's then B's.
+	private let radiosAB: [Int64?] = [0x0A, 0x0B]
+
 	@Test("A direct message goes to the window of the radio that received it")
 	func directMessageGoesToItsRadio() {
-		let windows = [(window: windowA, radioNum: Int64?(0x0A)), (window: windowB, radioNum: Int64?(0x0B))]
-		#expect(WindowRouters.choose(windows: windows, radio: 0x0B, channelRadios: nil, lastActive: windowA) == windowB)
-		#expect(WindowRouters.choose(windows: windows, radio: 0x0A, channelRadios: nil, lastActive: windowB) == windowA)
+		#expect(WindowRouters.choose(windows: radiosAB, radio: 0x0B, channelRadios: nil, lastActive: 0) == 1)
+		#expect(WindowRouters.choose(windows: radiosAB, radio: 0x0A, channelRadios: nil, lastActive: 1) == 0)
 	}
 
 	@Test("A channel message goes to the first window, in the order they opened, whose radio has the channel")
 	func channelMessageGoesToTheFirstWindowWithIt() {
-		let windows = [(window: windowB, radioNum: Int64?(0x0B)), (window: windowA, radioNum: Int64?(0x0A))]
-		#expect(WindowRouters.choose(windows: windows, radio: 0x0A, channelRadios: [0x0A, 0x0B], lastActive: windowA) == windowB)
-		#expect(WindowRouters.choose(windows: windows, radio: 0x0A, channelRadios: [0x0A], lastActive: windowB) == windowA)
+		let radiosBA: [Int64?] = [0x0B, 0x0A]
+		#expect(WindowRouters.choose(windows: radiosBA, radio: 0x0A, channelRadios: [0x0A, 0x0B], lastActive: 1) == 0)
+		#expect(WindowRouters.choose(windows: radiosBA, radio: 0x0A, channelRadios: [0x0A], lastActive: 0) == 1)
 	}
 
 	@Test("With no window for its radio, a link goes to the window last used, then the first")
 	func fallsBackToTheLastWindow() {
-		let windows = [(window: windowA, radioNum: Int64?(0x0A)), (window: windowB, radioNum: Int64?(0x0B))]
-		#expect(WindowRouters.choose(windows: windows, radio: 0x0C, channelRadios: nil, lastActive: windowB) == windowB)
-		#expect(WindowRouters.choose(windows: windows, radio: nil, channelRadios: nil, lastActive: nil) == windowA)
+		#expect(WindowRouters.choose(windows: radiosAB, radio: 0x0C, channelRadios: nil, lastActive: 1) == 1)
+		#expect(WindowRouters.choose(windows: radiosAB, radio: nil, channelRadios: nil, lastActive: nil) == 0)
 		#expect(WindowRouters.choose(windows: [], radio: 0x0A, channelRadios: nil, lastActive: nil) == nil)
+	}
+
+	@Test("Of several windows on the link's radio, the one the user was last in takes it (T462)")
+	func sameRadioPrefersTheLastActive() {
+		let radios: [Int64?] = [0x0B, 0x0A, 0x0A]
+		#expect(WindowRouters.choose(windows: radios, radio: 0x0A, channelRadios: nil, lastActive: 2) == 2)
+		#expect(WindowRouters.choose(windows: radios, radio: 0x0A, channelRadios: [0x0A, 0x0B], lastActive: 2) == 0, "a window of another radio that has the channel opened first (W-05)")
+		#expect(WindowRouters.choose(windows: radios, radio: 0x0A, channelRadios: [0x0A], lastActive: 2) == 2)
+		#expect(WindowRouters.choose(windows: radios, radio: 0x0A, channelRadios: nil, lastActive: 0) == 1, "the last active window shows another radio")
+	}
+
+	@Test("iPad windows on the same radio: links go to the window the user was last in, not the first to open (T462)")
+	func sameRadioWindowsFollowTheLastActive() throws {
+		let registry = WindowRouters()
+		let manager = AccessoryManager(transports: [])
+		manager.activeDeviceNum = 10
+		let first = Router()
+		let second = Router()
+		registry.register(.firstRadio, router: first)
+		registry.register(.firstRadio, router: second)
+
+		// A window that just opened is the one the user is in.
+		let message = try #require(URL(string: "meshtastic:///messages?userNum=123&radio=10"))
+		registry.route(url: message, manager: manager)
+		#expect(second.selectedTab == .messages)
+		#expect(first.selectedTab != .messages)
+
+		// A Control Center control names no radio.
+		registry.activated(first)
+		let settings = try #require(URL(string: "meshtastic:///settings/lora"))
+		registry.route(url: settings, manager: manager)
+		#expect(first.selectedTab == .settings)
+		#expect(second.selectedTab == .messages)
+
+		// The other window's view coming back after a store reset isn't taken for a new window.
+		registry.unregister(router: second)
+		registry.register(.firstRadio, router: second)
+		#expect(registry.router(for: message, manager: manager) === first)
+		let nodes = try #require(URL(string: "meshtastic:///nodes?nodenum=111"))
+		registry.route(url: nodes, manager: manager)
+		#expect(first.selectedTab == .nodes)
+		#expect(second.selectedTab == .messages)
+
+		// Closed: the window still open takes it.
+		registry.unregister(router: first)
+		#expect(registry.router(for: message, manager: manager) === second)
+	}
+
+	@Test("A notice about one radio picks one window: that radio's, else the one the user was last in (T462)")
+	func noticeGoesToOneWindow() {
+		let registry = WindowRouters()
+		let manager = AccessoryManager(transports: [])
+		let radioA = UUID()
+		let radioB = UUID()
+		manager.knownNodeNums[radioA] = 0x0A
+		manager.knownNodeNums[radioB] = 0x0B
+		let windowOfA = Router()
+		let windowOfB = Router()
+		registry.register(RadioWindow(deviceId: radioA), router: windowOfA)
+		registry.register(RadioWindow(deviceId: radioB), router: windowOfB)
+		#expect(registry.router(forRadio: 0x0A, manager: manager) === windowOfA)
+		#expect(registry.router(forRadio: 0x0B, manager: manager) === windowOfB)
+		registry.activated(windowOfA)
+		#expect(registry.router(forRadio: 0x0C, manager: manager) === windowOfA, "no window of its radio")
+		#expect(registry.router(forRadio: nil, manager: manager) === windowOfA)
 	}
 
 	@Test("A link about a radio with no window open opens its window, and goes there once it's open")
@@ -574,6 +640,63 @@ struct WindowRoutersTests {
 		let second = Router()
 		registry.register(windowB, router: second)
 		#expect(second.selectedTab != .settings, "the link went to one window")
+	}
+
+	@Test("On the Mac, a connect link with no radio window open is asked about in the Connect window, once (T462)")
+	func connectLinkGoesToTheConnectWindow() throws {
+		let registry = WindowRouters()
+		let manager = AccessoryManager(transports: [])
+		var opened: [RadioWindow] = []
+		registry.openWindowHandler = { opened.append($0) }
+		let url = try #require(URL(string: "meshtastic://meshtastic/connections?address=t10.0.0.5"))
+
+		// It came before the Connect window appeared: the Connect window takes it.
+		registry.route(url: url, manager: manager)
+		#expect(registry.heldLink == url)
+		let connect = Router()
+		let token = registry.registerConnectWindow(connect)
+		#expect(connect.connectLinkRequest?.displayAddress == "10.0.0.5:4403")
+		#expect(registry.heldLink == nil)
+
+		// The next radio window to open doesn't ask again.
+		let radioRouter = Router()
+		registry.register(windowA, router: radioRouter)
+		#expect(radioRouter.connectLinkRequest == nil)
+		registry.unregister(router: radioRouter)
+
+		// With the Connect window open, it goes there rather than opening a connected radio's window.
+		connect.connectLinkRequest = nil
+		let device = Device(id: UUID(), name: "A", transportType: .tcp, identifier: "a.local:4403")
+		manager.activeConnection = RadioSession(device: device, connection: ScriptedRadio(nodeNum: 0x1234))
+		registry.route(url: url, manager: manager)
+		#expect(connect.connectLinkRequest?.displayAddress == "10.0.0.5:4403")
+		#expect(opened.isEmpty)
+
+		registry.unregisterConnectWindow(token)
+		connect.connectLinkRequest = nil
+		registry.route(url: url, manager: manager)
+		#expect(connect.connectLinkRequest == nil, "a closed Connect window gets nothing")
+		#expect(opened == [RadioWindow(deviceId: device.id)])
+	}
+
+	@Test("The Connect window takes only connect links, and only with no radio window open (T462)")
+	func connectWindowTakesOnlyConnectLinks() throws {
+		let registry = WindowRouters()
+		let manager = AccessoryManager(transports: [])
+		let connect = Router()
+		registry.registerConnectWindow(connect)
+		let settings = try #require(URL(string: "meshtastic:///settings/lora"))
+		registry.route(url: settings, manager: manager)
+		#expect(connect.selectedTab != .settings)
+		#expect(registry.heldLink == settings, "it waits for a radio window")
+
+		let radioRouter = Router()
+		registry.register(windowA, router: radioRouter)
+		#expect(radioRouter.selectedTab == .settings)
+		let link = try #require(URL(string: "meshtastic:///connections?address=t10.0.0.5:4403"))
+		registry.route(url: link, manager: manager)
+		#expect(radioRouter.connectLinkRequest != nil, "with a radio window open, that window asks, as before")
+		#expect(connect.connectLinkRequest == nil)
 	}
 }
 

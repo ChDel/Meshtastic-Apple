@@ -269,11 +269,14 @@ enum ConnectFlowSupport {
 		let preferredPeripheralId = UserDefaults.preferredPeripheralId
 		let preferredPeripheralNum = UserDefaults.preferredPeripheralNum
 		let lastFirmwareAPIUpdate = UserDefaults.lastFirmwareAPIUpdate
+		/// Two-radio connects set it (`reconcileChannelConversations`).
+		let channelConversationsKeptByKey = UserDefaults.channelConversationsKeptByKey
 
 		func restore() {
 			UserDefaults.preferredPeripheralId = preferredPeripheralId
 			UserDefaults.preferredPeripheralNum = preferredPeripheralNum
 			UserDefaults.lastFirmwareAPIUpdate = lastFirmwareAPIUpdate
+			UserDefaults.channelConversationsKeptByKey = channelConversationsKeptByKey
 		}
 	}
 

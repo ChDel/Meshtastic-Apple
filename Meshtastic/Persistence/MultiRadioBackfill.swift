@@ -82,8 +82,9 @@ enum MultiRadioBackfill {
 	// MARK: - Channels
 
 	/// Computes `channelKey` for every channel that lacks one, or has one in an earlier format, and
-	/// whose radio has LoRa settings. A radio only a merged backup knows has none here (T177): its
-	/// channels' keys in an earlier format are rewritten instead, as its messages' are.
+	/// whose radio has LoRa settings. A radio only a merged backup knows can have none here, when
+	/// its backup had none (T177): its channels' keys in an earlier format are rewritten instead,
+	/// as its messages' are.
 	static func backfillChannels(in context: ModelContext) throws -> Int {
 		// Channels are few, so the format test runs in Swift rather than as a string predicate.
 		let pending = try context.fetch(FetchDescriptor<ChannelEntity>()).filter { channel in
@@ -374,9 +375,17 @@ enum MultiRadioBackfill {
 		let routes = try context.fetch(routeDescriptor)
 		let radios = Set(try context.fetch(FetchDescriptor<MyInfoEntity>()).map(\.myNodeNum))
 		for route in routes {
-			// A route the app sent is its radio's; one heard on the mesh, the store's radio's.
-			let sender = route.sent && radios.contains(route.fromNum) ? route.fromNum : ownRadio
-			route.receivedBy = ReceivedBy.token(sender)
+			// A route the app sent is its radio's, and one traced to a radio that radio's; one
+			// heard on the mesh, the store's radio's.
+			let radio: Int64
+			if route.sent, radios.contains(route.fromNum) {
+				radio = route.fromNum
+			} else if route.tracedBy, radios.contains(route.toNum) {
+				radio = route.toNum
+			} else {
+				radio = ownRadio
+			}
+			route.receivedBy = ReceivedBy.token(radio)
 		}
 		filled += routes.count
 		return filled

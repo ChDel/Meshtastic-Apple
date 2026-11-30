@@ -163,6 +163,60 @@ struct MultiRadioConnectFlowTests {
 		#expect(manager.linkStatus(of: refusing.id).lastError == nil)
 	}
 
+	@Test("A radio alongside whose pairing is lost isn't tried again on its own, and the first radio's reconnect is untouched (T462)")
+	func lostPairingAlongsideIsItsOwn() async throws {
+		let saved = SavedDefaults()
+		defer { saved.restore() }
+		let transport = ScriptedTransport(radio: ScriptedRadio(nodeNum: uniqueNodeNum()), failure: AccessoryError.bondLost)
+		let manager = makeManager(transport)
+		manager.activeConnection = RadioSession(device: device(), connection: ScriptedRadio(nodeNum: uniqueNodeNum()))
+		let unpaired = device()
+		// Waiting to come back, as after a drop.
+		manager.scheduleAdditionalRadioReconnect(unpaired)
+		#expect(manager.additionalRadioReconnects[unpaired.id] != nil)
+
+		await #expect(throws: (any Error).self) {
+			try await manager.connectAdditionalRadio(unpaired)
+		}
+
+		#expect(transport.connectAttempts == 1, "not retried")
+		#expect(manager.additionalRadioReconnects[unpaired.id] == nil, "its wait to come back ends")
+		manager.scheduleAdditionalRadioReconnect(unpaired)
+		#expect(manager.additionalRadioReconnects[unpaired.id] == nil, "and doesn't start again")
+		#expect(manager.shouldAutomaticallyConnectToPreferredPeripheralAfterError)
+		#expect(!manager.autoReconnectSuspendedForSession)
+		#expect(manager.lastConnectionError == nil)
+		#expect(manager.activeConnection != nil)
+		// Its own window shows why.
+		if case AccessoryError.bondLost = manager.linkStatus(of: unpaired.id).lastError ?? AccessoryError.timeout {
+		} else {
+			Issue.record("its error is \(String(describing: manager.linkStatus(of: unpaired.id).lastError)), expected bondLost")
+		}
+	}
+
+	@Test("The preferred radio standing in for the first radio loses its pairing: discovery doesn't connect it again on its own (T462)")
+	func lostPairingStandInIsntAutoConnected() async throws {
+		let saved = SavedDefaults()
+		defer { saved.restore() }
+		let transport = ScriptedTransport(radio: ScriptedRadio(nodeNum: uniqueNodeNum()), failure: AccessoryError.bondLost)
+		let manager = makeManager(transport)
+		// Kept connected after Disconnect on the first radio, so the preferred radio, then dropped
+		// with no radio left to join.
+		let kept = device()
+		PreferredRadio.set(kept)
+		allowDiscovery(manager)
+
+		await manager.connectAsFirst(kept)
+		#expect(transport.connectAttempts == 1)
+		#expect(manager.reconnectSuspendedRadios.contains(kept.id))
+		#expect(!manager.autoReconnectSuspendedForSession, "a stand-in's pairing leaves the session flag alone")
+
+		manager.connectToPreferredDevice(device: kept)
+		try await waitUntil { transport.connectAttempts > 1 }
+		#expect(transport.connectAttempts == 1, "discovery's auto-connect leaves it alone")
+		endDiscovery(manager)
+	}
+
 	@Test("A window's radio finds its own session and number; the default window follows the first radio")
 	func windowRadioLookups() async throws {
 		let saved = SavedDefaults()

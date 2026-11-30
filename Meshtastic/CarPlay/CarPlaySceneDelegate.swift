@@ -125,8 +125,24 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 			}
 			.store(in: &cancellables)
 
+		// With several radios, CarPlay's radio connecting, or being chosen while connected, starts
+		// the Live Activity too; it needn't be the first radio. Another radio picked mid-drive moves
+		// the one CarPlay started to it (T462). With one radio this stays nil and `isConnected`
+		// starts it.
+		AccessoryManager.shared.objectWillChange
+			.receive(on: DispatchQueue.main)
+			.throttle(for: .seconds(1), scheduler: DispatchQueue.main, latest: true)
+			.map { [weak self] _ in self?.carPlayRadio }
+			.removeDuplicates()
+			.sink { [weak self] radio in
+				if radio != nil {
+					self?.startLiveActivityIfNeeded()
+				}
+			}
+			.store(in: &cancellables)
+
 		// Start Live Activity immediately if already connected
-		if AccessoryManager.shared.isConnected {
+		if AccessoryManager.shared.isConnected || carPlayRadio?.isConnected == true {
 			startLiveActivityIfNeeded()
 		}
 	}
@@ -799,11 +815,34 @@ class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPI
 
 	/// In the car, a mesh status Live Activity shows on the CarPlay Dashboard
 	/// (iOS 26). It starts only when none is running, so one the user started,
-	/// in either mode, is left alone.
+	/// in either mode, is left alone. With several radios it describes CarPlay's
+	/// radio, waits for one to be chosen, and moves to another one picked
+	/// mid-drive (T462).
 	private func startLiveActivityIfNeeded() {
 		let liveActivities = MeshLiveActivityManager.shared
-		guard liveActivities.currentMode == nil else { return }
-		liveActivities.start(mode: .meshStatus, startedByCarPlay: true)
+		let accessoryManager = AccessoryManager.shared
+		guard accessoryManager.hasSeveralRadios else {
+			guard liveActivities.currentMode == nil else { return }
+			liveActivities.start(mode: .meshStatus, startedByCarPlay: true)
+			return
+		}
+		guard let radio = accessoryManager.radioNum(for: .carPlay) else { return }
+		liveActivities.startForCarPlay(radio: radio)
+	}
+
+	/// CarPlay's radio with several radios (T462), the first radio or another, and whether it's
+	/// connected.
+	private struct CarPlayRadio: Equatable {
+		let num: Int64
+		let isConnected: Bool
+	}
+
+	/// With several radios, CarPlay's radio; nil while none is chosen. Nil with one radio, whose
+	/// connecting `isConnected` follows.
+	private var carPlayRadio: CarPlayRadio? {
+		let accessoryManager = AccessoryManager.shared
+		guard accessoryManager.hasSeveralRadios, let radio = accessoryManager.radioNum(for: .carPlay) else { return nil }
+		return CarPlayRadio(num: radio, isConnected: accessoryManager.linkState(ofRadio: radio).connected)
 	}
 
 	/// Ends only the activity CarPlay started.

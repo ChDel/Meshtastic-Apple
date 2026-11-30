@@ -125,4 +125,24 @@ struct MultiRadioAdminRoutingTests {
 		#expect(sent.first?.packet.to == UInt32(extraNum))
 		#expect(await fixture.first.sent.isEmpty)
 	}
+
+	@Test("Radio B's reply to a request sent on its connection is accepted (T462)")
+	func replyFromAnotherRadioIsAccepted() async throws {
+		let fixture = try makeFixture()
+		let manager = fixture.manager
+		manager.isConnected = true
+		let fromUser = UserEntity()
+		fromUser.num = firstNum
+		let toUser = UserEntity()
+		toUser.num = extraNum
+
+		let requestID = try await manager.requestDeviceMetadata(fromUser: fromUser, toUser: toUser)
+
+		var reply = MeshPacket()
+		reply.from = UInt32(extraNum)
+		reply.to = UInt32(extraNum)
+		reply.decoded.portnum = .adminApp
+		reply.decoded.requestID = UInt32(requestID)
+		#expect(AdminRequestTracker.consumeResponse(reply, connectedNodeNum: extraNum))
+	}
 }

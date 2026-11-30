@@ -232,13 +232,34 @@ Nothing below is committed: `.local/` and `MeshtasticSxS.xcodeproj/` are listed 
 - `generate.py` reads `project.yml` and writes `MeshtasticSxS.xcodeproj` with the pinned XcodeGen:
   - bundle ID `gvh.MeshtasticClientMulti` (extensions and the watch app follow), display name
     "Mesh Multi", Debug icon, signed with the owner's own team;
+  - its own app group, `group.gvh.MeshtasticClientMulti` (`SXS_APP_GROUP`). Since 2.7.25 SwiftData
+    opens the store in the container of the app group the app is signed with (the default group
+    container of `PersistenceController.storeConfiguration`), so a build signed with the App Store
+    app's group would open the App Store app's store. The identifiers come from
+    `Config/Signing.xcconfig` (`MESHTASTIC_BUNDLE_ID_PREFIX`, `MESHTASTIC_APP_GROUP`, the team),
+    which the entitlements and `Info.plist` (`MeshtasticAppGroup`) read, so the generator sets
+    them at the project level, where they win over the xcconfig and a `Local.xcconfig`; a group
+    written out as `group.gvh.MeshtasticClient` in an entitlements file or `Info.plist` is renamed
+    too. It refuses to write a project whose bundle IDs or app group resolve to the App Store
+    app's. It also sets `NO_SIRI`, as the Mac build has no Siri entitlement;
   - entitlements copied without CarPlay, critical alerts, custom-protocol, WeatherKit and
     associated domains (and, for Catalyst, Siri and NFC); keychain groups renamed to the new ID;
   - the TV targets and the test target are left out; `Package.resolved` is copied from the workspace.
-- `transfer.py mac` seeds it with the Mac App Store app's data, container to container: live
-  store, Documents (including every radio's backup, for the D-09 merge) and preferences. It only
-  reads the App Store app. Whatever the side-by-side app held before is moved to
+- `install-mac` regenerates the project every time, then checks the built app before installing
+  it (`verify_app.py`): every bundle ID, the `MeshtasticAppGroup` value and the signed app groups
+  must be the side-by-side ones.
+- `transfer.py mac` seeds it with the Mac App Store app's data, container to container: the live
+  store from the App Store app's group container into the side-by-side app's, a store still left
+  in the App Store app's Application Support into the side-by-side app's Application Support (its
+  first launch recovers it, as the App Store app would, `LegacyStoreRecovery`), Documents
+  (including every radio's backup, for the D-09 merge) and preferences. The side-by-side app's own
+  stores, in both places, are moved aside first, so none of its test data is merged into the copy.
+  It only reads the App Store app. Whatever the side-by-side app held before is moved to
   `.local/side-by-side/transfers/<time>/`. Run only when the owner asks.
+- Builds of the branch from before the merge of `main` (T459) kept the side-by-side app's store in
+  its own Application Support. The first launch of a later build recovers it into the group
+  container (`LegacyStoreRecovery`), with each radio's channels and LoRa settings when it holds
+  several radios (T462), as on testers' devices.
 - Not carried over: keychain items (TAK certificates, MQTT and other saved secrets).
 - The owner's main data is on the Mac: the radio that is always connected to it. The other radios
   were connected only now and then.
@@ -544,7 +565,17 @@ the slowest 0.36 s, in the background pass only.
   back in its conversation. `main`'s archives from before the second radio go back to their
   channel once a radio has it (`MeshPackets.restoreArchivedConversations`, from the multi-radio
   branch of `reconcileChannelConversations`). Conversation search follows the conversation's
-  query, and a notification's reply goes to the slot its radio has the channel in now.
+  query, and a notification's reply goes to the slot its radio has the channel in now. The
+  user's radios are `UserRadios` (connected with this version or with observations), so a stray
+  radio row from an older version doesn't count (T462); a radio only a merged backup knows counts
+  with its channels' saved keys. The Archived list is worked out off the main thread.
+- Back to one radio (T462): while several radios are known, the multi-radio branch marks the
+  store's conversations as kept by key (`UserDefaults.channelConversationsKeptByKey`). The next
+  one-radio reconcile, which Remove This Radio runs for the radio left, settles them first
+  (`MeshPackets.prepareChannelConversations`): messages to the slot with their key, a channel the
+  radio doesn't have archived with its key as the record's token, the records rewritten to the
+  radio's slots; then `main`'s reconcile runs as on `main`. Such an archive comes back by key with
+  several radios, and through `main`'s plan with one (its token rewritten to `main`'s).
 - What users see: several radios connected at once. One radio at a time: as on `main` (D-21).
 
 ### Layer 3: the Mac's windows (T449)

@@ -37,7 +37,6 @@ struct Connect: View {
 	@Environment(\.openRadioSetup) private var openRadioSetup
 	@State private var pendingNymeaDevice: NymeaDiscoveredDevice?
 	@State private var isSwitchingRadio = false
-	@State private var showingSwitchFailure = false
 	/// Why a connect link's radio couldn't connect (#2969).
 	@State private var connectLinkError: String?
 	@State private var showingShutdownConfirm = false
@@ -653,14 +652,6 @@ struct Connect: View {
 					}
 				}
 			}
-			.onChange(of: accessoryManager.radioSwitchFailure) { _, failure in
-				if failure != nil { showingSwitchFailure = true }
-			}
-			.hostedAlert("Radio Not Switched", isPresented: $showingSwitchFailure) {
-				Button("OK", role: .cancel) { accessoryManager.radioSwitchFailure = nil }
-			} message: {
-				Text(accessoryManager.radioSwitchFailure ?? "")
-			}
 			.navigationTitle("Connect")
 			.toolbar {
 				ToolbarItem(placement: .topBarLeading) {
@@ -1007,7 +998,7 @@ struct ManualConnectionMenu: View {
 
 	var body: some View {
 		menu
-			.alert("Couldn't Connect", isPresented: Binding(get: { connectError != nil }, set: { if !$0 { connectError = nil } })) {
+			.hostedAlert("Couldn't Connect", isPresented: Binding(get: { connectError != nil }, set: { if !$0 { connectError = nil } })) {
 				Button("OK", role: .cancel) {}
 			} message: {
 				Text(connectError ?? "")
@@ -1093,7 +1084,7 @@ struct DeviceConnectRow: View {
 					Text(device.name).font(.callout)
 				}
 				.disabled(isAtRadioLimit)
-				.alert("Couldn't Connect", isPresented: Binding(get: { connectError != nil }, set: { if !$0 { connectError = nil } })) {
+				.hostedAlert("Couldn't Connect", isPresented: Binding(get: { connectError != nil }, set: { if !$0 { connectError = nil } })) {
 					Button("OK", role: .cancel) {}
 				} message: {
 					Text(connectError ?? "")
@@ -1255,6 +1246,9 @@ struct RadioSwitchBackupError: LocalizedError {
 	}
 }
 
+/// With `holdingHandshakeGate`, takes the handshake gate before the store work and returns still
+/// holding it (a throw comes before that, without it), so the caller's work on the restored store
+/// comes before any radio's handshake. The caller releases it (T462).
 @MainActor
 func backupCurrentAndRestoreDatabase(
 	forNode targetNodeNum: Int64?,
@@ -1263,7 +1257,8 @@ func backupCurrentAndRestoreDatabase(
 	appState: AppState,
 	router: Router,
 	selectedTab: NavigationState.Tab,
-	disconnectCurrentDevice: Bool = false
+	disconnectCurrentDevice: Bool = false,
+	holdingHandshakeGate: Bool = false
 ) async throws -> NodeBackupResult {
 	guard await backupCurrentDatabase(forTargetNode: targetNodeNum, currentNodeNum: currentNodeNum, accessoryManager: accessoryManager) else {
 		throw RadioSwitchBackupError()
@@ -1308,6 +1303,14 @@ func backupCurrentAndRestoreDatabase(
 	}
 	await Task.yield()
 	try? await Task.sleep(for: .milliseconds(300))
+
+	// Held through the clear and the restore and handed to the caller, so no radio's handshake
+	// writes into the store meanwhile, nor before the caller's checks once the reset gate drops
+	// (T462). Every radio was disconnected above, so this waits only for work holding it now: a
+	// connect being cancelled, or the launch's backup merge.
+	if holdingHandshakeGate {
+		await accessoryManager.handshakeGate.acquire()
+	}
 
 	await MeshPackets.shared.flushDebouncedSaves()
 

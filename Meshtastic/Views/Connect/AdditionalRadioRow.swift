@@ -18,7 +18,8 @@ struct AdditionalRadioRow: View {
 	@Environment(\.modelContext) private var context
 	let device: Device
 	@Binding var isSwitchingRadio: Bool
-	@State private var batteryLevel: Int32?
+	/// The radio's own node, for its battery.
+	@State private var radioNode: NodeInfoEntity?
 	@State private var unreadDirectMessages = 0
 	/// Remove Radio asks through the Connect tab's confirmation, which outlives this row.
 	@Environment(\.askToRemoveRadio) private var askToRemoveRadio
@@ -41,17 +42,22 @@ struct AdditionalRadioRow: View {
 		accessoryManager.linkStatus(of: device.id).attention
 	}
 
-	/// The radio's latest battery reading and its unread direct messages. On an interval rather
-	/// than in `body`, for the same reason as the first radio's battery on the Connect tab.
+	/// The radio's battery, as its node keeps it: read the way the first radio's is on the
+	/// Connect tab, not searched for in its telemetry (T462).
+	private var batteryLevel: Int32? {
+		guard let level = Connect.liveNode(radioNode)?.batteryLevel, level > 0 else { return nil }
+		return level
+	}
+
+	/// The radio's node, until it has one, and its unread direct messages. On an interval rather
+	/// than in `body`.
 	private func refreshStatus() {
 		guard let radioNum = device.num else { return }
-		var latest = FetchDescriptor<TelemetryEntity>(
-			predicate: TelemetryEntity.predicate(forNode: radioNum, metricsType: 0),
-			sortBy: [SortDescriptor(\TelemetryEntity.time, order: .reverse)]
-		)
-		latest.fetchLimit = 1
-		let level = (try? context.fetch(latest).first)?.batteryLevel ?? 0
-		batteryLevel = level > 0 ? level : nil
+		if Connect.liveNode(radioNode)?.num != radioNum {
+			var node = FetchDescriptor<NodeInfoEntity>(predicate: #Predicate<NodeInfoEntity> { $0.num == radioNum })
+			node.fetchLimit = 1
+			radioNode = try? context.fetch(node).first
+		}
 		// Addressed to this radio: a direct message it received.
 		let unread = FetchDescriptor<MessageEntity>(predicate: #Predicate<MessageEntity> {
 			$0.toNum == radioNum && $0.read == false && $0.isEmoji == false

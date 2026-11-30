@@ -330,9 +330,13 @@ private struct ToolbarLayoutNudge: UIViewRepresentable {
 struct RadioListWindow: View {
 	@EnvironmentObject private var accessoryManager: AccessoryManager
 	@EnvironmentObject private var appState: AppState
+	/// This window's router: connect links come to it while no radio's window is open (T462).
+	@EnvironmentObject private var router: Router
 	@ObservedObject private var manualConnections = ManualConnectionList.shared
 	@Environment(\.openWindow) private var openWindow
 	@Environment(\.dismissWindow) private var dismissWindow
+	@Environment(\.windowRadio) private var windowRadio
+	@Environment(\.selectWindowRadio) private var selectWindowRadio
 	/// The radio windows on screen when this window opened. One that opens later, for a radio
 	/// added or connected at launch, closes this window (`closeIfDone`); a radio reconnecting into
 	/// its existing window doesn't.
@@ -347,6 +351,11 @@ struct RadioListWindow: View {
 	@State private var radioToRemove: RadioToRemove?
 	/// Why a radio that's off didn't connect; its row is gone by then.
 	@State private var connectError: String?
+	/// The connect link being asked about, as the one window asks on `main` (T462).
+	@State private var connectLink: ConnectLink?
+	@State private var isShowingConnectLink = false
+	/// This window as the one connect links come to (`WindowRouters.registerConnectWindow`).
+	@State private var connectWindowToken: UUID?
 
 	/// Neither connected nor one of the user's radios that's off, which are listed above, nor one
 	/// being removed.
@@ -371,8 +380,15 @@ struct RadioListWindow: View {
 	}
 
 	/// Nothing in this window waits for the user: first-launch setup, the Choose Radios sheet
-	/// (W-15, which on the Mac shows here), a connect error or a Remove confirmation.
+	/// (W-15, which on the Mac shows here), a connect error, a Remove confirmation or a connect
+	/// link.
 	private var isFree: Bool {
+		canAsk && !isShowingConnectLink && router.connectLinkRequest == nil
+	}
+
+	/// Nothing is up that a connect link's prompt waits for. First-launch setup also asks for
+	/// Bluetooth, so a link waits for it, as on `main`.
+	private var canAsk: Bool {
 		!isShowingDeviceOnboardingFlow && radioToRemove == nil && connectError == nil
 			&& accessoryManager.servicesNeedingRadio().isEmpty
 	}
@@ -451,9 +467,11 @@ struct RadioListWindow: View {
 		.onAppear {
 			// Opened with no radio window on screen, as from the Dock, while a radio is connected:
 			// a radio's window instead (W-16). This window is for adding radios, and for when none
-			// is connected; Radios › Add Radio… opens it as it is.
+			// is connected; Radios › Add Radio… opens it as it is. Not with a connect link to ask
+			// about (T462).
 			let request = appState.radioWindowTracker.takeConnectWindowRequest()
-			if request == nil, let radio = appState.radioWindowTracker.windowToReopen(connected: accessoryManager.radioIDsWithWindows) {
+			if request == nil, router.connectLinkRequest == nil,
+			   let radio = appState.radioWindowTracker.windowToReopen(connected: accessoryManager.radioIDsWithWindows) {
 				openWindow(id: RadioWindows.radioWindowID, value: RadioWindow(deviceId: radio))
 				dismissWindow()
 				return
@@ -466,6 +484,16 @@ struct RadioListWindow: View {
 			if UserDefaults.firstLaunch && UIApplication.shared.isProtectedDataAvailable {
 				isShowingDeviceOnboardingFlow = true
 			}
+			if connectWindowToken == nil {
+				connectWindowToken = appState.windows.registerConnectWindow(router)
+			}
+			presentConnectLinkIfReady()
+		}
+		.onDisappear {
+			if let connectWindowToken {
+				appState.windows.unregisterConnectWindow(connectWindowToken)
+			}
+			connectWindowToken = nil
 		}
 		.sheet(isPresented: $isShowingDeviceOnboardingFlow, onDismiss: {
 			UserDefaults.firstLaunch = false
@@ -481,8 +509,56 @@ struct RadioListWindow: View {
 		.onChange(of: isFree) { _, free in
 			if free { closeIfDone() }
 		}
+		// Connect links, asked about as the one window asks on `main` (T462).
+		.onChange(of: router.connectLinkRequest?.id) { _, _ in presentConnectLinkIfReady() }
+		.onChange(of: canAsk) { _, can in
+			if can { presentConnectLinkIfReady() }
+		}
+		// A link that came in while another was being asked about.
+		.onChange(of: isShowingConnectLink) { _, showing in
+			if !showing { presentConnectLinkIfReady() }
+		}
+		.hostedAlert("Connect to this device?", isPresented: $isShowingConnectLink, presenting: connectLink) { link in
+			Button("Connect") { confirmConnectLink(link) }
+			Button("Cancel", role: .cancel) { connectLink = nil }
+		} message: { link in
+			Text(ContentView.connectLinkMessage(link))
+		}
 		// Scanning is for this window: it stops with it, unless something else needs it (review V39).
 		.onDisappear { accessoryManager.connectScreenDisappeared(connectScreenID) }
+	}
+
+	// MARK: Connect links (T462)
+
+	/// Asks about a connect link once nothing else in this window is up. The link waits in the
+	/// router until then.
+	private func presentConnectLinkIfReady() {
+		guard canAsk, !isShowingConnectLink, let link = router.connectLinkRequest else { return }
+		router.connectLinkRequest = nil
+		connectLink = link
+		isShowingConnectLink = true
+	}
+
+	/// As `ContentView` does: Bluetooth copies the PIN, and the radio is picked from the list in
+	/// this window; TCP connects to it, as a radio added here.
+	private func confirmConnectLink(_ link: ConnectLink) {
+		connectLink = nil
+		switch link.address {
+		case .bluetooth:
+			if let pin = link.pin { ConnectLink.copyPIN(pin) }
+		case .tcp:
+			Task {
+				connectError = await connectManually(
+					link.displayAddress,
+					transportType: .tcp,
+					isSwitchingRadio: $isSwitchingRadio,
+					accessoryManager: accessoryManager,
+					router: router,
+					windowRadio: windowRadio,
+					selectWindowRadio: selectWindowRadio
+				)
+			}
+		}
 	}
 }
 

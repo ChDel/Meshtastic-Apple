@@ -236,8 +236,6 @@ class AccessoryManager: ObservableObject {
 	@Published var activeDeviceNum: Int64?
 	@Published var allowDisconnect = false
 	@Published var lastConnectionError: Error?
-	/// Why the last radio switch stopped before clearing the store, for the Connect screen's alert.
-	@Published var radioSwitchFailure: String?
 	/// True while the connected radio's firmware is below `minimumVersion`. ContentView
 	/// presents the firmware update gate over the whole app while this is set.
 	@Published var firmwareUpdateRequired = false
@@ -289,12 +287,6 @@ class AccessoryManager: ObservableObject {
 			activeConnection?.loRaRegionPresets = newValue
 		}
 	}
-	/// The first radio's LoRa region as last reported or saved, by raw `RegionCode` value (kept on
-	/// its `RadioSession`, feature 022). Nil until the radio sends its LoRa config, and after it
-	/// disconnects. The radio setup trigger reads it; a window reads its own radio's
-	/// (`loRaRegionCode(for:)`).
-	var connectedLoRaRegionCode: Int? { activeConnection?.loRaRegionCode }
-
 	/// The live connection, if any. A `RadioSession` rather than a bare (device, connection) pair
 	/// so every event and handler can carry which connection it belongs to (feature 022).
 	var activeConnection: RadioSession? {
@@ -417,7 +409,12 @@ class AccessoryManager: ObservableObject {
 	/// session — reconnecting can never fix a lost bond, and any later transient error would
 	/// otherwise re-arm it and restart the loop. Manual connects are always allowed; only a
 	/// fresh app launch clears this.
+	/// The first radio's (T462); `reconnectSuspendedRadios` has every radio's, the first included.
 	var autoReconnectSuspendedForSession = false
+	/// Radios whose connect ended with a lost bond or a PIN this platform can't enter, by device
+	/// id: none is brought back on its own for the rest of the app session, as
+	/// `autoReconnectSuspendedForSession` does for the first radio (T462). Manual connects still work.
+	var reconnectSuspendedRadios: Set<UUID> = []
 	var userRequestedConnectionCancellation = false
 	/// The first radio's link was closed for a firmware update, not by the user (review V12 Y2):
 	/// the one window keeps showing it rather than another radio. Cleared when it connects again
@@ -597,7 +594,10 @@ class AccessoryManager: ObservableObject {
 		   let preferredDevice = device
 			?? self.devices.first(where: { $0.id.uuidString == PreferredRadio.peripheralId }),
 		   // Connected alongside already (the first radio dropped and this one stayed).
-		   !isRadioConnected(preferredDevice.id) {
+		   !isRadioConnected(preferredDevice.id),
+		   // Its pairing was lost, connecting alongside or standing in for the first radio (T462).
+		   // With one radio `autoReconnectSuspendedForSession` already stops discovery calling this.
+		   !reconnectSuspendedRadios.contains(preferredDevice.id) {
 			Task {
 				try await self.connect(to: preferredDevice)
 			}
@@ -1654,11 +1654,15 @@ class AccessoryManager: ObservableObject {
 							nodeDatabaseSavedAt[radioNum] = Date()
 						}
 						Logger.data.info("💾 [Database] Batch saved all node info after database retrieval")
+						// The Messages snapshot is the CarPlay & Siri radio's; the widgets describe the
+						// first radio (T462). With one radio both are it, as on main.
 						if session === self.session(for: .carPlay), let completedNodeNum = session.nodeNum {
 							MeshShareSnapshotBuilder.refresh(
 								nodeNum: completedNodeNum,
 								context: context
 							)
+						}
+						if session === activeConnection, session.nodeNum != nil {
 							WidgetDataBroker.shared.refresh(.config)
 						}
 

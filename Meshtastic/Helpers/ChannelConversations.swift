@@ -330,35 +330,130 @@ extension MeshPackets {
 	}
 }
 
-extension AccessoryManager {
+extension ChannelConversations {
 
-	/// Reconciles conversations against connected radio `radioNum`'s stored channel set. Pass
-	/// `loRaConfig` when a LoRa save has not reached the store's copy yet.
+	/// `main`'s reconcile for the store's one radio, `radioNum` (T462). While the store had
+	/// several radios its conversations were kept by key (`channelConversationsKeptByKey` in
+	/// `defaults`), so they're settled per channel first (`MeshPackets.prepareChannelConversations`)
+	/// and the mark is cleared. A user who never had several radios never has the mark, so
+	/// `main`'s reconcile runs as on `main`. Returns the ids of the messages archived; nil when
+	/// settling failed, and then `main`'s reconcile doesn't run either: its records would describe
+	/// the slots from before the second radio.
+	static func reconcileOneRadio(_ radioNum: Int64, slots: [ChannelConversationSlot], keys: [Int32: String], packets: MeshPackets, defaults: UserDefaults = .standard) async -> [Int64]? {
+		let settles = defaults.channelConversationsKeptByKey
+		let prepared = await packets.prepareChannelConversations(radioNum: radioNum, slots: slots, keys: keys, settleByKey: settles)
+		if settles {
+			guard prepared != nil else { return nil }
+			defaults.channelConversationsKeptByKey = false
+		}
+		let archived = await packets.reconcileChannelConversations(slots: slots)
+		return (prepared ?? []) + archived
+	}
+
+	/// Only the settle (T462), for the store's one radio `radioNum` when `main`'s slots for it
+	/// can't be read in the caller's context yet: its LoRa settings aren't saved (a radio only a
+	/// merged backup knows may have none) or aren't in that context yet. Settling by key needs only each slot's
+	/// key, so it reads the radio's channels as saved (`ChannelArchive.settleSlots`), and the
+	/// records get `main`'s tokens. `main`'s reconcile waits for the settings, as on `main`. The
+	/// mark is cleared only when the settle ran. Returns the ids of the messages archived; nil when
+	/// there's nothing to settle, the saved channels can't tell the channel set yet, or settling
+	/// failed.
+	static func settleOneRadio(_ radioNum: Int64, container: ModelContainer, loRaConfig: Config.LoRaConfig? = nil, packets: MeshPackets, defaults: UserDefaults = .standard) async -> [Int64]? {
+		guard defaults.channelConversationsKeptByKey else { return nil }
+		guard let saved = ChannelArchive.settleSlots(ofRadio: radioNum, container: container, loRaConfig: loRaConfig) else {
+			Logger.data.info("💬 Not settling channel conversations by key yet: \(radioNum.toHex(), privacy: .public)'s channels aren't all saved")
+			return nil
+		}
+		guard let archived = await packets.prepareChannelConversations(radioNum: radioNum, slots: saved.slots, keys: saved.keys, settleByKey: true) else { return nil }
+		defaults.channelConversationsKeptByKey = false
+		return archived
+	}
+}
+
+extension ChannelConversations {
+
+	/// Reconciles conversations against radio `radioNum`'s stored channel set, in `context`'s store
+	/// through `packets` (`AccessoryManager.reconcileChannelConversations`). Pass `loRaConfig` when
+	/// a LoRa save has not reached the store's copy yet.
 	///
 	/// Feature 022: the conversation records are one set for the store and the reconcile moves
 	/// every message in a slot, whichever radio stored it, so it runs only while the store knows
 	/// one radio. With more, a channel's messages follow its key instead (`ChannelMessageQuery`),
 	/// and a channel none of the radios has is archived without moving anything (`ChannelArchive`,
-	/// T461); this moves `main`'s archives back once one of the radios has their channel again.
+	/// T461); this moves `main`'s archives back once one of the radios has their channel again,
+	/// and marks the conversations as kept by key, so they're settled per channel once the store
+	/// is back to one radio (T462). `radioNum` counts as one of the user's radios even before its
+	/// first connect since the update has finished, and so does the store's own radio `owner`
+	/// (`BackfillOwner` when nil) while it has a row (`UserRadios`): a new radio's first connect to
+	/// a store from `main` doesn't move that store's conversations to the new radio's slots. Back to
+	/// one radio, the settle doesn't wait for the LoRa settings `main`'s reconcile needs
+	/// (`settleOneRadio`).
+	///
+	/// Returns the ids of the messages archived; nil when nothing could run or settling failed.
 	@MainActor
-	func reconcileChannelConversations(radioNum: Int64, loRaConfig: Config.LoRaConfig? = nil) async {
-		guard !ChannelMessageQuery.isMultiRadio(in: context) else {
-			let slots = ChannelArchive.radioSlots(container: context.container, radioNum: radioNum, loRaConfig: loRaConfig)
-			await MeshPackets.shared.restoreArchivedConversations(slots: slots, preferredRadio: PreferredRadio.nodeNum)
-			// The Archived list is worked out from the radios' channels, which may have changed.
-			NotificationCenter.default.post(name: .meshMessagesDidChange, object: nil)
-			return
+	static func reconcile(
+		radioNum: Int64,
+		loRaConfig: Config.LoRaConfig?,
+		in context: ModelContext,
+		packets: MeshPackets,
+		owner: Int64? = nil,
+		preferredRadio: Int64 = PreferredRadio.nodeNum,
+		defaults: UserDefaults = .standard
+	) async -> [Int64]? {
+		guard !UserRadios.areSeveral(in: context, counting: radioNum, owner: owner) else {
+			defaults.channelConversationsKeptByKey = true
+			await restoreArchives(radioNum: radioNum, loRaConfig: loRaConfig, container: context.container, packets: packets, preferredRadio: preferredRadio, owner: owner)
+			return []
 		}
+		if let computed = mainSlots(ofRadio: radioNum, loRaConfig: loRaConfig, in: context) {
+			return await reconcileOneRadio(radioNum, slots: computed.slots, keys: computed.keys, packets: packets, defaults: defaults)
+		}
+		return await settleOneRadio(radioNum, container: context.container, loRaConfig: loRaConfig, packets: packets, defaults: defaults)
+	}
+
+	/// Radio `radioNum`'s slots as `main`'s reconcile reads them, from `context`, and each slot's
+	/// channel key; nil until its channels and LoRa settings are there.
+	private static func mainSlots(ofRadio radioNum: Int64, loRaConfig: Config.LoRaConfig?, in context: ModelContext) -> (slots: [ChannelConversationSlot], keys: [Int32: String])? {
 		guard let node = getNodeInfo(id: radioNum, context: context),
-			  let myInfo = node.myInfo else { return }
+			  let myInfo = node.myInfo else { return nil }
 		let usePreset = loRaConfig?.usePreset ?? node.loRaConfig?.usePreset
 		let modemPreset = loRaConfig.map { Int32($0.modemPreset.rawValue) } ?? node.loRaConfig?.modemPreset ?? 0
-		guard let slots = ChannelConversations.slots(channels: myInfo.channels, usePreset: usePreset, modemPreset: modemPreset) else { return }
-		let archivedMessageIDs = await MeshPackets.shared.reconcileChannelConversations(slots: slots)
-		if !archivedMessageIDs.isEmpty {
-			// A notification for a message that is now archived would offer a reply onto
-			// whatever channel holds its old slot.
-			LocalNotificationManager().cancelNotificationsForMessageIds(archivedMessageIDs)
-		}
+		guard let usePreset,
+			  let slots = ChannelConversations.slots(channels: myInfo.channels, usePreset: usePreset, modemPreset: modemPreset) else { return nil }
+		return (slots, ChannelArchive.slotKeys(channels: myInfo.channels, usePreset: usePreset, modemPreset: modemPreset))
+	}
+
+	/// `main`'s archives whose channel one of the user's radios has go back into it. The Archived
+	/// list is worked out from the radios' channels, which may have changed, so it's posted for.
+	@MainActor
+	static func restoreArchives(radioNum: Int64?, loRaConfig: Config.LoRaConfig?, container: ModelContainer, packets: MeshPackets, preferredRadio: Int64, owner: Int64? = nil) async {
+		let slots = ChannelArchive.radioSlots(container: container, radioNum: radioNum, loRaConfig: loRaConfig, owner: owner)
+		await packets.restoreArchivedConversations(slots: slots, preferredRadio: preferredRadio)
+		NotificationCenter.default.post(name: .meshMessagesDidChange, object: nil)
+	}
+}
+
+extension AccessoryManager {
+
+	/// Reconciles conversations against connected radio `radioNum`'s stored channel set
+	/// (`ChannelConversations.reconcile`). Pass `loRaConfig` when a LoRa save has not reached the
+	/// store's copy yet.
+	@MainActor
+	func reconcileChannelConversations(radioNum: Int64, loRaConfig: Config.LoRaConfig? = nil) async {
+		guard let archivedMessageIDs = await ChannelConversations.reconcile(radioNum: radioNum, loRaConfig: loRaConfig, in: context, packets: MeshPackets.shared),
+			  !archivedMessageIDs.isEmpty else { return }
+		// A notification for a message that is now archived would offer a reply onto
+		// whatever channel holds its old slot.
+		LocalNotificationManager().cancelNotificationsForMessageIds(archivedMessageIDs)
+	}
+
+	/// With several radios, at launch after the backup merge (T461, T462): a merged backup can
+	/// bring a radio that has the channel of one of `main`'s archives, and no radio may connect
+	/// for a while. Nothing with one radio.
+	@MainActor
+	func restoreArchivedConversationsIfSeveralRadios() async {
+		guard UserRadios.areSeveral(in: context) else { return }
+		UserDefaults.channelConversationsKeptByKey = true
+		await ChannelConversations.restoreArchives(radioNum: nil, loRaConfig: nil, container: context.container, packets: MeshPackets.shared, preferredRadio: PreferredRadio.nodeNum)
 	}
 }

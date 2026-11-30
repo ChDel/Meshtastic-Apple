@@ -82,7 +82,8 @@ final class RadioSession: Identifiable {
 	/// The region → legal preset map it advertised in the config handshake (2.8+).
 	var loRaRegionPresets: [Config.LoRaConfig.RegionCode: RegionPresetInfo] = [:]
 	/// Its LoRa region as last reported or saved, by raw `RegionCode` value; nil until its LoRa
-	/// config arrives. `AccessoryManager.connectedLoRaRegionCode` is the first radio's.
+	/// config arrives. Radio setup and Connect read a window's radio's through
+	/// `AccessoryManager.loRaRegionCode(for:)`.
 	var loRaRegionCode: Int?
 
 	// MARK: - Node database downloads (feature 022)

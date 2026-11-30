@@ -41,6 +41,8 @@ When you change one radio's channel, that radio shows the new channel's conversa
 
 A channel's conversation is archived when none of your radios has the channel any more, counting the radios that aren't connected right now. It's listed under **Archived** in each radio's channel list, and works like an archived conversation with one radio. As soon as one of your radios has the channel again, the conversation is back in that channel. Conversations archived while you had one radio come back the same way.
 
+When you remove your other radios and are back to one, each channel's messages move into the slot where that radio keeps the channel. Messages on channels the radio doesn't have go under **Archived**, with the channel's name, and come back when you add the channel again. From then on, conversations work as they do with one radio.
+
 When more than one connected radio has the channel, a **Via** control above the message field picks the radio that sends. A number after a radio's name is that radio's slot for the channel, when it differs. Your own messages show **via** and the radio that sent them. Only radios that have the channel are offered. A radio on another preset or region sends on its own mesh.
 
 Deleting a channel's messages also removes them from your other radios' conversations that show them. The confirmation says so when that's the case.

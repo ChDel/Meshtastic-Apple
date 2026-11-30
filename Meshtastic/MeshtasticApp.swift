@@ -119,7 +119,7 @@ struct MeshtasticAppleApp: App {
 		self.appDelegate.windows = appState.windows
 #endif
 		// Control Center controls open a screen the way a notification tap does: in the window
-		// of the radio it's about, or the first window to open (T308).
+		// of the radio it's about, else the window the user was last in (T308, T462).
 		MeshScreenOpener.handler = { url in
 			appState.windows.route(url: url, manager: AccessoryManager.shared)
 		}
@@ -163,55 +163,44 @@ struct MeshtasticAppleApp: App {
 				try? Tips.resetDatastore()
 			}
 #endif
-			// Feature 022 (D-09): bring each radio's old backup into the shared store, once. It holds
-			// the handshake gate, so a radio connecting meanwhile waits rather than timing out behind
-			// the ingest actor, and the actor isn't recycled mid-merge.
-			// The merge drains the store's own backfill first. Without backups to merge, a store
-			// that already holds several radios and still has rows waiting is backfilled now too,
-			// attributed to the radio it belongs to, rather than only in background passes a Mac in
-			// front may never get (T162). A single-radio store isn't: the old rows only matter once
-			// another radio's data joins them, and the backfill runs then (T186), so a single-radio
-			// user's launch doesn't wait, as on `main`.
-			// Before anything connects: the radio the store's old rows belong to (T193).
-			BackfillOwner.recordIfNeeded()
 			let manager = accessoryManager
-			// With nothing connected yet, the app shows the last radio's data, as `main` (D-21).
 			// Not in a test host: a test's radios would set it for every other test.
 			if !Self.isRunningTests {
 				ShownRadio.followsConnections = true
-				manager.updateShownRadio()
 			}
-			// Each radio's node number, for a window whose radio isn't connected yet (review V11 W7).
+			// The launch work on the store waits for the upgrade, as connecting does (T462). On the
+			// first launch with the app group the old store is recovered then, so the radios, rows
+			// and backups below are only there once it's done, and the recovery and a merge would
+			// otherwise write the same rows from two contexts. Without an upgrade it doesn't wait.
 			Task { @MainActor in
+				// The handshake gate is taken first, while it's free. A connect waiting for the
+				// upgrade too would otherwise take it as the upgrade ends and recycle the ingest
+				// actor under the merge (T462). With nothing to merge it's held for a few reads.
+				await manager.handshakeGate.acquire()
+				await StoreUpgrade.waitUntilFinished()
+				// Before anything connects, and before anything here reads it: the radio the store's
+				// rows from before feature 022 belong to (T193), the preferred radio. A connect moves
+				// that only under the gate, and the upgrade's placeholder keeps the Connect screen's
+				// switch away. Only while such rows wait for it, once the upgrade has brought them in:
+				// the owner counts as one of the user's radios, and a preferred radio whose first
+				// connect failed has none (T462).
+				if !BackfillOwner.isRecorded() {
+					let rowsWaiting = await MeshPackets.shared.hasRowsForBackfillOwner()
+					BackfillOwner.recordAtLaunch(rowsWaiting: rowsWaiting)
+				}
+				// With nothing connected yet, the app shows the last radio's data, as `main` (D-21).
+				if !Self.isRunningTests {
+					manager.updateShownRadio()
+				}
+				// Each radio's node number, for a window whose radio isn't connected yet (review V11 W7).
 				await manager.seedKnownNodeNums()
 				await manager.refreshKnownRadios()
-			}
-			let mergesBackups = NodeBackupManager.shared.unmergedBackups.contains(where: { ($0.mergeAttempts ?? 0) < NodeBackupManager.maxMergeAttempts })
-			Task { @MainActor in
-				let packets = MeshPackets.shared
-				// Channel keys and rows from an earlier build first: they decide what each
-				// conversation shows, and need no radio to attribute anything to.
-				await packets.upgradeChannelData()
-				var pendingBackfill = await packets.hasPendingBackfill()
-				if !pendingBackfill { pendingBackfill = await packets.hasPendingReceivedBy() }
-				let severalRadios = await packets.storedRadios().count > 1
-				let backfills = pendingBackfill && severalRadios
-				guard mergesBackups || backfills else { return }
-				await manager.handshakeGate.acquire()
-				defer { manager.handshakeGate.release() }
-				// The merge and the backfill add observations and tags: rewrite the nodes for the
-				// shown radio once they're in (D-21).
-				defer { Task { await packets.showRadio(ShownRadio.nodeNum) } }
-				if mergesBackups {
-					await NodeBackupManager.shared.mergePendingBackups(using: packets, ownRadio: BackfillOwner.current().nodeNum)
-				} else {
-					do {
-						let filled = try await packets.drainMultiRadioBackfill(ownRadio: BackfillOwner.current().nodeNum)
-						Logger.data.info("🧭 [MultiRadio] Backfilled \(filled) rows at launch")
-					} catch {
-						Logger.data.error("💥 [MultiRadio] Launch backfill failed: \(error.localizedDescription, privacy: .public)")
-					}
-				}
+				await Self.mergeBackupsAndBackfill(manager: manager)
+				// `main`'s archives whose channel one of several radios has go back into it, also
+				// when a radio only a merged backup knows has it (T461). Under the gate, so a
+				// connect's recycle can't land while it moves messages.
+				await manager.restoreArchivedConversationsIfSeveralRadios()
+				manager.handshakeGate.release()
 			}
 			if !UserDefaults.firstLaunch {
 				// If this is first launch, we will show onboarding screens which
@@ -300,6 +289,55 @@ struct MeshtasticAppleApp: App {
 			#endif
 #endif
 		}
+	}
+
+	/// Feature 022 (D-09): brings each radio's old backup into the shared store, once. Called holding
+	/// the handshake gate, taken before the store upgrade ends: a radio connecting meanwhile waits
+	/// rather than timing out behind the ingest actor, and the actor isn't recycled mid-merge, so
+	/// no packet write on another instance can race it (T462).
+	///
+	/// The merge drains the store's own backfill first. Without backups to merge, a store that
+	/// already holds several radios and still has rows waiting is backfilled now too, attributed to
+	/// the radio it belongs to, rather than only in background passes a Mac in front may never get
+	/// (T162). A single-radio store isn't: the old rows only matter once another radio's data joins
+	/// them, and the backfill runs then (T186), so a single-radio user's launch doesn't wait, as on
+	/// `main`.
+	@MainActor
+	private static func mergeBackupsAndBackfill(manager: AccessoryManager) async {
+		// Read under the gate, so it's the instance every packet goes through until the gate is
+		// released: a connect's last step recycles it.
+		let packets = MeshPackets.shared
+		let mergesBackups = NodeBackupManager.shared.unmergedBackups.contains { ($0.mergeAttempts ?? 0) < NodeBackupManager.maxMergeAttempts }
+		// Channel keys and rows from an earlier build first: they decide what each conversation
+		// shows, and need no radio to attribute anything to. The once-ever key check waits for the
+		// real store: before the first unlock this is an empty stand-in (T462).
+		await packets.upgradeChannelData(checksKeys: !PersistenceController.shared.isProvisionalPendingFirstUnlock)
+		// Several radios first: a single-radio store isn't backfilled here, so its launch holds the
+		// gate for no more than this.
+		var backfills = false
+		if !mergesBackups {
+			let severalRadios = await packets.storedRadios().count > 1
+			if severalRadios {
+				backfills = await packets.hasPendingBackfill()
+				if !backfills { backfills = await packets.hasPendingReceivedBy() }
+			}
+		}
+		guard mergesBackups || backfills else { return }
+		if mergesBackups {
+			await NodeBackupManager.shared.mergePendingBackups(using: packets, ownRadio: BackfillOwner.current().nodeNum)
+		} else {
+			do {
+				let filled = try await packets.drainMultiRadioBackfill(ownRadio: BackfillOwner.current().nodeNum)
+				Logger.data.info("🧭 [MultiRadio] Backfilled \(filled) rows at launch")
+			} catch {
+				Logger.data.error("💥 [MultiRadio] Launch backfill failed: \(error.localizedDescription, privacy: .public)")
+			}
+		}
+		// The merge and the backfill add radios, observations and tags: rewrite the nodes for the
+		// shown radio, and show the radio for them, as a merged radio makes the store hold several
+		// (D-21, T462).
+		await packets.showRadio(ShownRadio.nodeNum)
+		manager.updateShownRadio()
 	}
 
 	/// Runs the work the app owes at backgrounding — the main-context save, then the

@@ -608,6 +608,9 @@ extension MultiRadioIngestTests {
 			let myInfo = MyInfoEntity()
 			myInfo.myNodeNum = radio
 			myInfo.channels = [channel]
+			// Connected with this version, as two connected radios are: a row without it or
+			// observations is a stray from an older version (`UserRadios`, T462).
+			myInfo.lastConnected = .now
 			context.insert(myInfo)
 		}
 		try context.save()

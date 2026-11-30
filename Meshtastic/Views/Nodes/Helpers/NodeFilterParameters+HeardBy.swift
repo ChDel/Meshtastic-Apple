@@ -25,12 +25,14 @@ extension NodeFilterParameters {
 	}
 
 	/// The radio whose nodes the lists and the map show: with one radio shown and the store
-	/// holding several, that radio's (D-21), as `main` shows the connected radio's store.
-	/// Otherwise the Heard By choice, 0 for every node. A store with one radio shows every node,
-	/// as on `main`: nodes stored before feature 022 have no observation until the backfill runs,
-	/// which it does once a second radio joins.
+	/// holding several of the user's radios (`UserRadios`, counting the shown one), that radio's
+	/// (D-21), as `main` shows the connected radio's store. Otherwise the Heard By choice, 0 for
+	/// every node. A store with one radio shows every node, as on `main`: nodes stored before
+	/// feature 022 have no observation until the backfill runs, which it does once a second radio
+	/// joins. A stray radio row from an older version doesn't make it several (T462). With one row
+	/// or none it's one count.
 	static func listedRadio(chosen: Int64, in context: ModelContext) -> Int64 {
-		if let shown = ShownRadio.nodeNum, ((try? context.fetchCount(FetchDescriptor<MyInfoEntity>())) ?? 0) > 1 {
+		if let shown = ShownRadio.nodeNum, UserRadios.areSeveral(in: context, counting: shown) {
 			return shown
 		}
 		return chosen
@@ -75,15 +77,21 @@ extension View {
 }
 
 /// "Heard By" picker for the node, map and contact filters. Only shown with several radios
-/// connected: with one radio at a time the lists show that radio's nodes (D-21).
+/// connected: with one radio at a time the lists show that radio's nodes (D-21). It lists the
+/// user's radios: a stray radio row from an older version isn't one (`UserRadios`, T462).
 struct NodeHeardByFilterPicker: View {
 	@EnvironmentObject var accessoryManager: AccessoryManager
+	@Environment(\.modelContext) private var context
 	@ObservedObject var filters: NodeFilterParameters
 	@ObservedObject private var shownRadio = ShownRadio.shared
 	@Query(sort: \MyInfoEntity.myNodeNum) private var radios: [MyInfoEntity]
+	/// The user's radios (`UserRadios`), looked up by the picker's task rather than while it
+	/// renders. It adds the radios only a merged backup knows, which have observations only.
+	@State private var userRadios: Set<Int64> = []
 
 	var body: some View {
-		let radioNums = radios.map(\.myNodeNum).filter { $0 != 0 }
+		let stored = radios.map(\.myNodeNum).filter { $0 != 0 }
+		let radioNums = radios.filter { isListed($0) }.map(\.myNodeNum)
 		if radioNums.count > 1 && shownRadio.radio == nil {
 			Picker(selection: $filters.heardByRadio) {
 				Text("Any Radio").tag(Int64(0))
@@ -96,11 +104,28 @@ struct NodeHeardByFilterPicker: View {
 			.listRowSeparator(.visible)
 			.onAppear {
 				// A radio the user has since removed would otherwise stay selected, unlisted.
-				if filters.heardByRadio != 0 && !radioNums.contains(filters.heardByRadio) {
+				if filters.heardByRadio != 0 && !stored.contains(filters.heardByRadio) {
+					filters.heardByRadio = 0
+				}
+			}
+			.task(id: stored) {
+				guard let found = try? UserRadios.nodeNums(in: context) else { return }
+				userRadios = found
+				// Nor a stray radio row chosen before it stopped being listed.
+				let chosen = filters.heardByRadio
+				if chosen != 0, !found.contains(chosen), accessoryManager.connectedSession(forRadio: chosen) == nil {
 					filters.heardByRadio = 0
 				}
 			}
 		}
+	}
+
+	/// One of the user's radios, without a fetch: connected with this version or now, or one
+	/// `UserRadios` counts (a merged backup's radio, with observations).
+	private func isListed(_ radio: MyInfoEntity) -> Bool {
+		let num = radio.myNodeNum
+		guard num != 0 else { return false }
+		return radio.lastConnected != nil || userRadios.contains(num) || accessoryManager.connectedSession(forRadio: num) != nil
 	}
 
 	/// From the queried radios' relationships, not a fetch: this runs while the picker renders.

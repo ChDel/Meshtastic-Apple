@@ -130,6 +130,31 @@ extension NodeBackupManager {
 		return dst
 	}
 
+	/// Every stored field of `src` except its relationships, on a new, uninserted row. For a radio
+	/// that isn't connected: an old store's several radios (`LegacyStoreRecovery`) and a merged
+	/// backup's radio (`BackupMerge`); a connected radio sends its own.
+	nonisolated static func copied(_ src: LoRaConfigEntity) -> LoRaConfigEntity {
+		let dst = LoRaConfigEntity()
+		dst.bandwidth = src.bandwidth
+		dst.channelNum = src.channelNum
+		dst.codingRate = src.codingRate
+		dst.frequencyOffset = src.frequencyOffset
+		dst.hopLimit = src.hopLimit
+		dst.ignoreMqtt = src.ignoreMqtt
+		dst.modemPreset = src.modemPreset
+		dst.okToMqtt = src.okToMqtt
+		dst.overrideDutyCycle = src.overrideDutyCycle
+		dst.paFanDisabled = src.paFanDisabled
+		dst.overrideFrequency = src.overrideFrequency
+		dst.regionCode = src.regionCode
+		dst.spreadFactor = src.spreadFactor
+		dst.sx126xRxBoostedGain = src.sx126xRxBoostedGain
+		dst.txEnabled = src.txEnabled
+		dst.txPower = src.txPower
+		dst.usePreset = src.usePreset
+		return dst
+	}
+
 	/// Every stored field of `src` except its relationships, on a new, uninserted row.
 	nonisolated static func copied(_ src: DeviceMetadataEntity) -> DeviceMetadataEntity {
 		let dst = DeviceMetadataEntity()

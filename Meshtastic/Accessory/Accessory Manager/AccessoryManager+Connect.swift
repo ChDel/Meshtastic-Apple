@@ -345,10 +345,18 @@ extension AccessoryManager {
 					// raw CBError, but the transport maps that into AccessoryError.bondLost before
 					// throwing, so the mapped error fell through to retryAll and looped. Kill
 					// auto-reconnect before cancelling or discovery immediately starts the loop again.
-					self.shouldAutomaticallyConnectToPreferredPeripheralAfterError = false
-					self.autoReconnectSuspendedForSession = true
 					let terminal = error as? AccessoryError ?? AccessoryError.bondLost
-					self.lastConnectionError = terminal
+					self.suspendAutomaticReconnect(of: device.id)
+					// The first radio's lost pairing also stops discovery bringing it back, as on `main`
+					// (T462). Another radio's, or a stand-in's for the first, leaves that flag alone:
+					// it's the preferred radio's, and `reconnectSuspendedRadios` already keeps this one
+					// from being connected on its own. Its error shows as any failed connect's does
+					// (another radio's in `radioConnectErrors`).
+					if attempt.isFirst, self.standIn(for: device.id) == nil {
+						self.shouldAutomaticallyConnectToPreferredPeripheralAfterError = false
+						self.autoReconnectSuspendedForSession = true
+						self.lastConnectionError = terminal
+					}
 					await attempt.stepper?.cancelCurrentlyExecutingStep(withError: terminal, cancelFullProcess: true)
 				}
 			}

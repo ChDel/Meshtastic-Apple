@@ -16,7 +16,8 @@ import SwiftData
 /// screen. A large store took longer than the 20 seconds iOS allows an app to launch, iOS killed
 /// the app, and the work started over on the next launch and never finished (#2891). They now run
 /// off the main thread once the app is up. Until they finish, the app shows the database-reset
-/// placeholder, so no view holds the store, and `AccessoryManager.connect` waits.
+/// placeholder, so no view holds the store, and `AccessoryManager.connect` and the launch work on
+/// the store (`MeshtasticAppleApp`: known radios, backup merge, backfill) wait.
 @MainActor
 enum StoreUpgrade {
 

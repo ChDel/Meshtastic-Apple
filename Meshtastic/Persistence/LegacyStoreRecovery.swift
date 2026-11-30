@@ -16,7 +16,9 @@ import SwiftData
 ///
 /// Once, after launch and before any radio connects (see `StoreUpgrade`): the old store is merged
 /// into the live one when they belong to the same radio (or the live one has no radio yet), and
-/// otherwise filed as that radio's backup. Backups copied from it under other radios are removed.
+/// otherwise filed as that radio's backup, which the launch merge then brings into the shared
+/// store (`NodeBackupManager.mergePendingBackups`). Backups copied from it under other radios are
+/// removed.
 /// The old file is then renamed so this does not run again; it is kept, not deleted. A failed
 /// attempt is retried on the next launch, up to `maxAttempts` times.
 enum LegacyStoreRecovery {
@@ -124,8 +126,8 @@ enum LegacyStoreRecovery {
 			return .merged
 		}
 
-		// A different radio: the old store becomes that radio's backup, restored when the
-		// user switches to it.
+		// A different radio: the old store becomes that radio's backup. It isn't marked merged, so
+		// the launch merge, which waits for this, adds it to the shared store as that radio's (T462).
 		guard let radio = inspection.radio else {
 			parkLegacyStore(at: legacyStoreURL)
 			return .nothingToDo
@@ -172,12 +174,22 @@ enum LegacyStoreRecovery {
 	}
 
 	/// Adds what the old store has and the live one doesn't, linked to the live nodes and users.
+	///
+	/// An old store holding several of the user's radios (`UserRadios`) was written by an earlier
+	/// build of the multi-radio branch, which also kept the store in Application Support (T462).
+	/// Each of its radios keeps its channels and LoRa settings (`importRadios`). A store with one
+	/// radio is merged as on `main`, without them: its radio sends them again when it connects.
 	nonisolated static func merge(from legacyContext: ModelContext, into liveContext: ModelContext) throws {
 		let existing = try StoreMergeIndex(liveContext)
+		let severalRadios = try UserRadios.nodeNums(in: legacyContext).count > 1
 		let nodesByNum = try NodeBackupManager.importNodes(from: legacyContext, into: liveContext, existing: existing)
 		let usersByNum = try NodeBackupManager.importUsers(from: legacyContext, into: liveContext, nodesByNum: nodesByNum, existing: existing)
-		let myInfosByNodeNum = try NodeBackupManager.importMyInfo(from: legacyContext, into: liveContext, nodesByNum: nodesByNum, existing: existing)
-		try NodeBackupManager.importChannels(from: legacyContext, into: liveContext, myInfosByNodeNum: myInfosByNodeNum, existing: existing)
+		if severalRadios {
+			try importRadios(from: legacyContext, into: liveContext, nodesByNum: nodesByNum, existing: existing)
+		} else {
+			let myInfosByNodeNum = try NodeBackupManager.importMyInfo(from: legacyContext, into: liveContext, nodesByNum: nodesByNum, existing: existing)
+			try NodeBackupManager.importChannels(from: legacyContext, into: liveContext, myInfosByNodeNum: myInfosByNodeNum, existing: existing)
+		}
 		try NodeBackupManager.importMetadata(from: legacyContext, into: liveContext, nodesByNum: nodesByNum, existing: existing)
 		try NodeBackupManager.importPositions(from: legacyContext, into: liveContext, nodesByNum: nodesByNum, existing: existing)
 		try NodeBackupManager.importTelemetry(from: legacyContext, into: liveContext, nodesByNum: nodesByNum, existing: existing)
@@ -189,6 +201,30 @@ enum LegacyStoreRecovery {
 		try NodeBackupManager.importNodeObservations(from: legacyContext, into: liveContext, skippingExisting: true)
 		try NodeBackupManager.importPacketReceptions(from: legacyContext, into: liveContext, skippingExisting: true)
 		try liveContext.save()
+	}
+
+	/// The old store's radio records the live store doesn't have (a radio it has keeps its own),
+	/// each with its channels, also when it has no node row, and with its node's LoRa settings
+	/// unless the live node has some. Until a radio connects again they're what its channel keys,
+	/// its mesh and the remove and reset decisions are worked out from
+	/// (`MultiRadioBackfill.computedChannelKeys`, `savedNetworks`, T462).
+	private nonisolated static func importRadios(from legacyContext: ModelContext, into liveContext: ModelContext, nodesByNum: [Int64: NodeInfoEntity], existing: StoreMergeIndex) throws {
+		for src in try legacyContext.fetch(FetchDescriptor<MyInfoEntity>()) where !existing.myInfoNodeNums.contains(src.myNodeNum) {
+			let dst = NodeBackupManager.copied(src)
+			let liveNode = src.myInfoNode.flatMap { nodesByNum[$0.num] }
+			dst.myInfoNode = liveNode
+			liveContext.insert(dst)
+			for srcChannel in src.channels {
+				let channel = NodeBackupManager.copied(srcChannel)
+				channel.myInfoChannel = dst
+				liveContext.insert(channel)
+			}
+			if let liveNode, liveNode.loRaConfig == nil, let lora = src.myInfoNode?.loRaConfig {
+				let copy = NodeBackupManager.copied(lora)
+				copy.loRaConfigNode = liveNode
+				liveContext.insert(copy)
+			}
+		}
 	}
 
 	/// Renamed rather than deleted: nothing opens it again, and the data stays on the device.
@@ -224,7 +260,9 @@ struct StoreMergeIndex {
 	let metadataNodeNums: Set<Int64>
 	let positionKeys: Set<RowKey>
 	let telemetryKeys: Set<RowKey>
-	let messageIds: Set<Int64>
+	/// Each message's sender and packet id (`MessageEntity.listID`), its `messageKey` or the key
+	/// the backfill will give it.
+	let messageKeys: Set<String>
 	let waypointIds: Set<Int64>
 	let traceRouteIds: Set<Int64>
 	let paxKeys: Set<RowKey>
@@ -240,7 +278,7 @@ struct StoreMergeIndex {
 		telemetryKeys = Set(try context.fetch(FetchDescriptor<TelemetryEntity>()).map {
 			RowKey(num: $0.ownerNodeNum ?? 0, kind: $0.metricsType, time: $0.time)
 		})
-		messageIds = Set(try context.fetch(FetchDescriptor<MessageEntity>()).map(\.messageId))
+		messageKeys = Set(try context.fetch(FetchDescriptor<MessageEntity>()).map(\.listID))
 		waypointIds = Set(try context.fetch(FetchDescriptor<WaypointEntity>()).map(\.id))
 		traceRouteIds = Set(try context.fetch(FetchDescriptor<TraceRouteEntity>()).map(\.id))
 		paxKeys = Set(try context.fetch(FetchDescriptor<PaxCounterEntity>()).map {

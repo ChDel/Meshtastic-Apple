@@ -33,7 +33,7 @@ struct RemoveRadioConfirmation: ViewModifier {
 	func body(content: Content) -> some View {
 		content
 			.environment(\.askToRemoveRadio, AskToRemoveRadioAction { radio = $0 })
-			.confirmationDialog(
+			.hostedConfirmation(
 				"Remove \(radio?.name ?? "")?",
 				isPresented: Binding(get: { radio != nil }, set: { if !$0 { radio = nil } }),
 				titleVisibility: .visible,

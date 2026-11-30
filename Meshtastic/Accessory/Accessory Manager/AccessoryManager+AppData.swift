@@ -30,6 +30,8 @@ extension AccessoryManager {
 		await MeshPackets.shared.flushDebouncedSaves()
 		let cleared = await MeshPackets.shared.clearDatabase(includeRoutes: true)
 		await resetDatabaseAfterClear()
+		// It describes the store that's gone (T462).
+		UserDefaults.channelConversationsKeptByKey = false
 		for service in RadioService.allCases {
 			UserDefaults.setServiceRadio(0, for: service)
 		}

@@ -868,6 +868,8 @@ extension AccessoryManager {
 		traceRoute.response = false
 		traceRoute.fromNum = requesterNum
 		traceRoute.toNum = deviceNum
+		// The radio that was traced, so with several radios it shows for that one (T462).
+		traceRoute.receivedBy = ReceivedBy.adding(deviceNum, to: traceRoute.receivedBy)
 		traceRoute.node = getNodeInfo(id: requesterNum, context: context)
 		traceRoute.hopsTowards = Int32(routingMessage.route.count)
 		traceRoute.hopsBack = -1

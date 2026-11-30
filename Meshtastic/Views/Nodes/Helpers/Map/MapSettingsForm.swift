@@ -526,13 +526,34 @@ private struct DirectLinksToggle: View {
 	/// The radio this window works with (feature 022, D-19).
 	@Environment(\.windowRadio) private var windowRadio
 
-	/// The window's radio has sent its Neighbor Info settings and the module is off. Its radio
-	/// then drops other nodes' reports, so only its own direct links can be drawn.
-	private var neighborInfoOff: Bool {
-		guard let num = accessoryManager.nodeNum(for: windowRadio),
-			  let config = getNodeInfo(id: num, context: context)?.neighborInfoConfig
-		else { return false }
-		return !config.enabled
+	/// Why links between other nodes can't all be shown, when a radio the map draws from has
+	/// sent its Neighbor Info settings and the module is off: that radio drops other nodes'
+	/// reports, so only its own direct links come from it.
+	private enum NeighborInfoHint {
+		/// The window's radio, the only one connected.
+		case radioOff
+		/// Every connected radio, with several connected.
+		case allRadiosOff
+		/// Some of the connected radios: the others' reports are still drawn.
+		case someRadiosOff
+	}
+
+	/// With several radios connected the map draws every one's links and reports (MeshMapMK), so
+	/// they all count (T462). Otherwise the window's radio, as with one radio.
+	private var neighborInfoHint: NeighborInfoHint? {
+		let connected = accessoryManager.connectedRadioNums.filter { $0 != 0 && accessoryManager.isRadioConnected(nodeNum: $0) }
+		if connected.count > 1 {
+			let off = connected.filter { neighborInfoEnabled(on: $0) == false }
+			if off.isEmpty { return nil }
+			return off.count == connected.count ? .allRadiosOff : .someRadiosOff
+		}
+		guard let num = accessoryManager.nodeNum(for: windowRadio), neighborInfoEnabled(on: num) == false else { return nil }
+		return .radioOff
+	}
+
+	/// Whether radio `radioNum`'s Neighbor Info module is on; nil until it has sent the setting.
+	private func neighborInfoEnabled(on radioNum: Int64) -> Bool? {
+		getNodeInfo(id: radioNum, context: context)?.neighborInfoConfig?.enabled
 	}
 
 	var body: some View {
@@ -543,10 +564,21 @@ private struct DirectLinksToggle: View {
 					Text("Lines between nodes that hear each other directly, colored by signal quality. Links from your radio come from the nodes it hears; links between other nodes come from their Neighbor Info reports.")
 						.font(.caption)
 						.foregroundColor(.secondary)
-					if neighborInfoOff {
+					switch neighborInfoHint {
+					case .radioOff:
 						Text("Your radio's Neighbor Info module is off, so links between other nodes can't be shown.")
 							.font(.caption)
 							.foregroundColor(.secondary)
+					case .allRadiosOff:
+						Text("Neighbor Info is off on all of your connected radios, so links between other nodes can't be shown.")
+							.font(.caption)
+							.foregroundColor(.secondary)
+					case .someRadiosOff:
+						Text("Neighbor Info is off on some of your connected radios, so links from reports only they receive can't be shown.")
+							.font(.caption)
+							.foregroundColor(.secondary)
+					case nil:
+						EmptyView()
 					}
 				}
 			} icon: {

@@ -49,16 +49,19 @@ extension ChannelEntity {
 	}
 
 	/// True when deleting this channel's conversation also removes messages another of the
-	/// user's radios shows: another radio has the same channel.
+	/// user's radios shows: another radio has the same channel. A stray radio row from an older
+	/// version isn't one of them (`UserRadios`, T462).
 	@MainActor
 	func sharesMessagesWithOtherRadios(context: ModelContext) -> Bool {
 		let query = messageQuery(context: context)
 		guard query.multiRadio, let key = query.channelKey else { return false }
 		let radio = query.radioNum
 		// As saved, like the query's own key.
-		let channels = (try? ModelContext(context.container).fetch(FetchDescriptor<ChannelEntity>())) ?? []
+		let saved = ModelContext(context.container)
+		let radios = (try? UserRadios.nodeNums(in: saved)) ?? []
+		let channels = (try? saved.fetch(FetchDescriptor<ChannelEntity>())) ?? []
 		return channels.contains { channel in
-			guard let other = channel.myInfoChannel?.myNodeNum, other != radio else { return false }
+			guard let other = channel.myInfoChannel?.myNodeNum, other != radio, radios.contains(other) else { return false }
 			return channel.channelKey == key
 		}
 	}

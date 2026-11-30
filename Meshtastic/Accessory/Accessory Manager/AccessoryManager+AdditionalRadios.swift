@@ -293,7 +293,7 @@ extension AccessoryManager {
 		var pending = await packets.hasPendingBackfill()
 		if !pending { pending = await packets.hasPendingReceivedBy() }
 		guard pending else {
-			BackfillOwner.clear()
+			await clearBackfillOwnerIfDone(using: packets)
 			return
 		}
 		let owner = BackfillOwner.current()
@@ -302,11 +302,28 @@ extension AccessoryManager {
 			let filled = try await packets.drainMultiRadioBackfill(ownRadio: owner.nodeNum, othersObserved: othersObserved)
 			Logger.data.info("🧭 [MultiRadio] Backfilled \(filled) rows for \(owner.nodeNum.toHex(), privacy: .public) before \(name, privacy: .public) joined")
 			if await !packets.hasPendingBackfill(), await !packets.hasPendingReceivedBy() {
-				BackfillOwner.clear()
+				await clearBackfillOwnerIfDone(using: packets)
+			}
+			// The store's own radio has its observations and tags now, and may no longer be the
+			// recorded owner: the radio shown is worked out again, as after the launch backfill (T462).
+			if filled > 0 {
+				updateShownRadio()
 			}
 		} catch {
 			Logger.data.error("💥 [MultiRadio] Backfill before \(name, privacy: .public) joined failed: \(error.localizedDescription, privacy: .public)")
 		}
+	}
+
+	/// Forgets the store's own radio once nothing is left to backfill, unless it's one of the
+	/// user's radios only as the owner and holds rows (`MeshPackets.keepsBackfillOwner`): a store
+	/// from `main` whose backfill found no remote nodes gives its radio no observations, and before
+	/// that radio's first connect since the update it would then count as a stray row, showing its
+	/// rows with the new radio's and settling its channels away (T462). It's forgotten at a later
+	/// join, once it has connected with this version. A radio recorded as the owner that never got
+	/// data is forgotten now.
+	private func clearBackfillOwnerIfDone(using packets: MeshPackets) async {
+		guard await !packets.keepsBackfillOwner(BackfillOwner.recordedNodeNum()) else { return }
+		BackfillOwner.clear()
 	}
 
 	/// A BLE restore (T190, review V45-4): the radios restored alongside the first one are
@@ -402,9 +419,14 @@ extension AccessoryManager {
 	/// until it's back or the user disconnects it. Discovery goes on while it waits
 	/// (`stopDiscoveryWhenUnneeded`). A connect that fails tries again a moment later while discovery
 	/// still lists it, as `main`'s restarted discovery reports the radios it knows again. Nothing
-	/// connects while automatic connecting is off, as on `main`.
+	/// connects while automatic connecting is off, as on `main`, nor once its pairing is lost
+	/// (`reconnectSuspendedRadios`).
 	func scheduleAdditionalRadioReconnect(_ device: Device) {
 		guard additionalRadioReconnects[device.id] == nil else { return }
+		guard !reconnectSuspendedRadios.contains(device.id) else {
+			Logger.transport.info("🔗🔁 [Additional] Not bringing back \(device.name, privacy: .public): its pairing was lost")
+			return
+		}
 		// A wake-up left from an earlier wait for it ends that wait (review V46-3).
 		radioSightings.removeValue(forKey: device.id)?.finish()
 		Logger.transport.info("🔗🔁 [Additional] Will reconnect \(device.name, privacy: .public) when discovery sees it")
@@ -440,8 +462,12 @@ extension AccessoryManager {
 						if self.canConnectAnotherRadio {
 							do {
 								try await self.connectAdditionalRadio(target, connectTimeout: Self.additionalReconnectTimeout)
-								Logger.transport.info("🔗🔁 [Additional] Reconnected \(device.name, privacy: .public)")
-								return
+								// A drop as its connect was ending disconnected it again, and left
+								// bringing it back to this loop (T462).
+								if self.additionalRadios[device.id] != nil {
+									Logger.transport.info("🔗🔁 [Additional] Reconnected \(device.name, privacy: .public)")
+									return
+								}
 							} catch {
 								Logger.transport.info("🔗🔁 [Additional] Reconnect to \(device.name, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
 							}
@@ -469,6 +495,18 @@ extension AccessoryManager {
 	/// Discovery saw radio `deviceId`: one waiting to come back connects now (review V45-2).
 	func radioSeen(_ deviceId: UUID) {
 		radioSightings[deviceId]?.yield()
+	}
+
+	/// After a connect of radio `deviceId` ended with a lost bond or a PIN this platform can't
+	/// enter, which no retry fixes: nothing brings it back on its own for the rest of the app
+	/// session (T462). Its reconnect loop ends: its entry goes, not cancelled, since the loop may
+	/// be the task running that connect. The user can still connect it.
+	func suspendAutomaticReconnect(of deviceId: UUID) {
+		reconnectSuspendedRadios.insert(deviceId)
+		if additionalRadioReconnects[deviceId] != nil {
+			additionalRadioReconnects.removeValue(forKey: deviceId)
+		}
+		radioSightings.removeValue(forKey: deviceId)?.finish()
 	}
 
 	/// The stand-in record for `deviceId`, while it's connecting as the first radio in the
@@ -596,7 +634,8 @@ extension AccessoryManager {
 	/// same path as the first radio's (`processFromRadio`, scoped to the session). An error or a
 	/// disconnect ends only this radio: a connect in progress retries or gives up as the first
 	/// radio's would, and a connected radio is disconnected and, unless told otherwise,
-	/// reconnected when it's back.
+	/// reconnected when it's back. So is one whose connect had finished its steps but not yet
+	/// ended, as the first radio's is (T462).
 	func didReceiveAdditional(_ event: ConnectionEvent, session: RadioSession) async {
 		switch event {
 		case .data(let fromRadio):
@@ -618,8 +657,7 @@ extension AccessoryManager {
 			Logger.transport.error("🔗➕ [Additional] \(session.device.name, privacy: .public) reported: \(error.localizedDescription, privacy: .public)")
 			let reconnect: Bool
 			if case .errorWithoutReconnect = event { reconnect = false } else { reconnect = true }
-			if let attempt = connectAttempts[session.device.id], attempt.session === session, let stepper = attempt.stepper {
-				await stepper.cancelCurrentlyExecutingStep(withError: error, cancelFullProcess: !reconnect)
+			if await handOverToConnect(error, session: session, cancelFullProcess: !reconnect) {
 				return
 			}
 			await disconnectAdditionalRadio(session.device.id)
@@ -627,8 +665,7 @@ extension AccessoryManager {
 				scheduleAdditionalRadioReconnect(session.device)
 			}
 		case .disconnected(let shouldReconnect):
-			if let attempt = connectAttempts[session.device.id], attempt.session === session, let stepper = attempt.stepper {
-				await stepper.cancelCurrentlyExecutingStep(withError: AccessoryError.disconnected("Radio disconnected"), cancelFullProcess: !shouldReconnect)
+			if await handOverToConnect(AccessoryError.disconnected("Radio disconnected"), session: session, cancelFullProcess: !shouldReconnect) {
 				return
 			}
 			await disconnectAdditionalRadio(session.device.id)
@@ -636,5 +673,19 @@ extension AccessoryManager {
 				scheduleAdditionalRadioReconnect(session.device)
 			}
 		}
+	}
+
+	/// Hands a link error to `session`'s connect while its steps run, which retries or gives up.
+	/// False when there's no connect, or its steps have finished and it won't act on the error
+	/// (main #3034): the caller ends the radio's link itself.
+	private func handOverToConnect(_ error: Error, session: RadioSession, cancelFullProcess: Bool) async -> Bool {
+		guard let attempt = connectAttempts[session.device.id], attempt.session === session, let stepper = attempt.stepper else {
+			return false
+		}
+		if await stepper.cancelCurrentlyExecutingStep(withError: error, cancelFullProcess: cancelFullProcess) {
+			return true
+		}
+		Logger.transport.error("🔗➕ [Additional] \(session.device.name, privacy: .public)'s connect had already finished its steps; disconnecting it here")
+		return false
 	}
 }

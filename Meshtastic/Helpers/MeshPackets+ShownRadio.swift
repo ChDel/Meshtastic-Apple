@@ -7,6 +7,7 @@
 
 import Foundation
 import MeshtasticProtobufs
+import os
 import OSLog
 import SwiftData
 
@@ -14,12 +15,30 @@ import SwiftData
 
 extension MeshPackets {
 
+	private static let rowsShowRadio = OSAllocatedUnfairLock<Int64?>(initialState: nil)
+
+	/// The radio whose view `showRadio` last wrote onto the node rows, nil for none or every
+	/// radio's, in this process. Kept off the actor, which is recycled between a radio being shown
+	/// and every radio's data showing again (T462).
+	static var nodeRowsShowRadio: Int64? {
+		get { rowsShowRadio.withLock { $0 } }
+		set { rowsShowRadio.withLock { $0 = newValue } }
+	}
+
 	/// The radio to show for `present` (the connected radios, and the ones coming back after a
 	/// drop) and `preferred` (`ShownRadio.radio`). Nil while the store holds one radio: its rows
 	/// are that radio's, and nothing filters them, as on `main` (review V56-1). A radio not stored
 	/// yet (before its MyInfo) keeps what's shown now.
-	func radioToShow(present: [Int64], preferred: Int64) -> Int64? {
-		let stored = localRadioNums()
+	///
+	/// The store's radios are the user's radios (`UserRadios`, with the store's own radio `owner`,
+	/// `BackfillOwner` when nil), and the present and preferred ones with a row, which count before
+	/// their first connect since the update has finished. A store upgraded from `main` that a new
+	/// radio connects to holds two, so the new radio's data shows alone, as after a switch on
+	/// `main`. A stray radio row from an older version doesn't count, so a single-radio user sees
+	/// `main`'s data (T462).
+	func radioToShow(present: [Int64], preferred: Int64, owner: Int64? = nil) -> Int64? {
+		let rows = localRadioNums()
+		let stored = ((try? UserRadios.nodeNums(in: modelContext, owner: owner)) ?? []).union(([preferred] + present).filter { rows.contains($0) })
 		guard stored.count > 1 else { return nil }
 		let radio = ShownRadio.radio(connected: present.filter { stored.contains($0) }, preferred: preferred)
 		if let radio, !stored.contains(radio) { return ShownRadio.nodeNum }
@@ -29,7 +48,9 @@ extension MeshPackets {
 	/// Before `radio` is shown, while rows from before the `receivedBy` field remain: they belong
 	/// to the store's own radio, so they're tagged with it first, or they'd show for `radio` too
 	/// (review V56-2). The owner is the one the backfill recorded (`recordedOwner`), or the only
-	/// other radio stored. Nothing when it's `radio` itself or unknown. Every writer tags its rows,
+	/// other one of the user's radios (`UserRadios`; a stray radio row from an older version never
+	/// is, T462). `recordedOwner` can be `radio` when none was recorded, as `BackfillOwner` then
+	/// answers the preferred radio. Nothing when the owner is unknown. Every writer tags its rows,
 	/// so once none is left this isn't looked at again (review V57-3).
 	func tagRowsBeforeShowing(_ radio: Int64, recordedOwner: Int64) async {
 		guard !invalidated, !receivedByTagged else { return }
@@ -37,9 +58,9 @@ extension MeshPackets {
 			receivedByTagged = true
 			return
 		}
-		let others = localRadioNums().subtracting([radio])
+		let others = ((try? UserRadios.nodeNums(in: modelContext, owner: recordedOwner)) ?? []).subtracting([radio])
 		let owner: Int64
-		if recordedOwner != 0, recordedOwner != radio, others.contains(recordedOwner) {
+		if recordedOwner != 0, recordedOwner != radio, localRadioNums().contains(recordedOwner) {
 			owner = recordedOwner
 		} else if others.count == 1, let only = others.first {
 			owner = only
@@ -75,13 +96,23 @@ extension MeshPackets {
 	/// from before feature 022 that the backfill hasn't reached) are left as they are.
 	///
 	/// Each node's latest position becomes the newest one the radio received, so the map and the
-	/// distance filter, which read the `latest` flag, show that radio's. A store with one radio is
-	/// left alone: its rows are that radio's already, as on `main`.
-	func showRadio(_ radio: Int64?) {
+	/// distance filter, which read the `latest` flag, show that radio's. A store with one of the
+	/// user's radios is left alone, also with a stray radio row from an older version (T462): its
+	/// rows are that radio's already, as on `main`. The radio shown, or with every radio the
+	/// preferred one, counts before its first connect since the update has finished, as in
+	/// `radioToShow`.
+	///
+	/// Except back from a radio's view (`previous`, the radio the rows show now): then the rows get
+	/// their observations back even with one of the user's radios left, as the radio shown reset
+	/// the nodes it hadn't observed (a radio whose first connect failed, shown until the store's
+	/// radio connects; or the shown radio removed). A single-radio store never shows a radio, so
+	/// it's left alone, as on `main` (T462).
+	func showRadio(_ radio: Int64?, replacing previous: Int64? = MeshPackets.nodeRowsShowRadio) {
 		guard !invalidated else { return }
 		savePendingChanges(caller: "showRadio")
 		do {
-			guard try modelContext.fetchCount(FetchDescriptor<MyInfoEntity>()) > 1 else { return }
+			let restoresRows = radio == nil && previous != nil
+			guard restoresRows || UserRadios.areSeveral(in: modelContext, counting: radio ?? PreferredRadio.nodeNum) else { return }
 			let observations = try modelContext.fetch(FetchDescriptor<NodeObservationEntity>())
 			let flagged = Dictionary(grouping: try modelContext.fetch(FetchDescriptor<PositionEntity>(predicate: #Predicate { $0.latest == true }))) {
 				$0.nodePosition?.num ?? 0
@@ -103,6 +134,7 @@ extension MeshPackets {
 				}
 			}
 			try modelContext.save()
+			Self.nodeRowsShowRadio = radio
 			noteMessageChange()
 			Logger.data.info("🗄️ [MultiRadio] Showing \(radio.map { $0.toHex() } ?? "every radio", privacy: .public): \(rewritten) nodes rewritten")
 		} catch {

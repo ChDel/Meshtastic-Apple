@@ -142,6 +142,9 @@ extension AccessoryManager {
 		guard additionalRadio(for: session) != nil, await session.connection.isConnected else {
 			throw AccessoryError.connectionFailed("That radio is no longer connected")
 		}
+		// Recorded as on the first radio's path, so this radio's reply to a settings request is
+		// accepted (T462).
+		AdminRequestTracker.recordIfAdminRequest(data.packet)
 		try await session.connection.send(data)
 		if let debugDescription {
 			Logger.transport.info("📻 [\(session.device.shortName ?? session.device.name, privacy: .public)] \(debugDescription, privacy: .public)")

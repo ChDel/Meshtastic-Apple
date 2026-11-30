@@ -18,6 +18,7 @@
 import Combine
 import Foundation
 import OSLog
+import SwiftData
 #if os(iOS) && !targetEnvironment(macCatalyst) && canImport(ActivityKit)
 import ActivityKit
 #endif
@@ -67,6 +68,22 @@ final class MeshLiveActivityManager: ObservableObject {
 	/// asks for then would land before the packet's writes.
 	private var trackedReadIsDelayed = false
 	private var packetSubscription: AnyCancellable?
+	/// The radio the running activity describes when it isn't the first radio: the
+	/// one CarPlay started it for, CarPlay's radio (feature 022, T462). The widget
+	/// snapshot and `connection` describe the first radio, so this one's readings
+	/// and link are its own. Nil for an activity of the first radio, as on main.
+	private var otherRadio: Int64?
+	private var otherRadioReadTask: Task<Void, Never>?
+	private var otherRadioSubscriptions = Set<AnyCancellable>()
+	/// The start in progress: the radio it's for and whether CarPlay asked for it
+	/// (T462). Nil once it has started or given up.
+	private var pendingStart: PendingStart?
+
+	private struct PendingStart {
+		let id: UUID
+		let radioNum: Int64
+		let byCarPlay: Bool
+	}
 #endif
 
 	private init() {}
@@ -106,14 +123,37 @@ final class MeshLiveActivityManager: ObservableObject {
 					self?.packetHeard(from: event.from)
 				}
 			}
+
+		// An activity of a radio other than the first follows that radio's link,
+		// which the manager changes with (T462).
+		AccessoryManager.shared.objectWillChange
+			.receive(on: DispatchQueue.main)
+			.throttle(for: .seconds(1), scheduler: DispatchQueue.main, latest: true)
+			.sink { [weak self] _ in
+				MainActor.assumeIsolated {
+					self?.otherRadioLinkChanged()
+				}
+			}
+			.store(in: &otherRadioSubscriptions)
+		// Sent before the radio's link closes.
+		AccessoryManager.shared.radioDisconnectedByUser
+			.sink { [weak self] deviceId in
+				MainActor.assumeIsolated {
+					self?.otherRadioDisconnectedByUser(deviceId)
+				}
+			}
+			.store(in: &otherRadioSubscriptions)
 #endif
 	}
 
 	/// Starts a Live Activity in `mode`, replacing any that's running. Starts
 	/// run one at a time; a newer one cancels an older one still in progress.
-	func start(mode: LiveActivityMode, startedByCarPlay: Bool = false) {
+	/// `radio` is the radio it describes; nil is the first radio. CarPlay names
+	/// its own radio, which needn't be the first one (T462).
+	func start(mode: LiveActivityMode, startedByCarPlay: Bool = false, radio: Int64? = nil) {
 #if os(iOS) && !targetEnvironment(macCatalyst) && canImport(ActivityKit)
-		guard let radioNum = canStart(mode) else { return }
+		guard let radioNum = canStart(mode, radio: radio) else { return }
+		let other: Int64? = radioNum == AccessoryManager.shared.activeDeviceNum ? nil : radioNum
 
 		let context = PersistenceController.shared.context
 		let radioUser = getNodeInfo(id: radioNum, context: context)?.user
@@ -136,20 +176,32 @@ final class MeshLiveActivityManager: ObservableObject {
 
 		let previous = startTask
 		previous?.cancel()
+		let startId = UUID()
+		pendingStart = PendingStart(id: startId, radioNum: radioNum, byCarPlay: startedByCarPlay)
 		startTask = Task {
+			defer {
+				if pendingStart?.id == startId { pendingStart = nil }
+			}
 			_ = await previous?.value
 			guard !Task.isCancelled else { return }
 			await endAll()
 			var content = Content(connection: connection, updatedAt: Date())
-			if mode == .meshStatus {
+			if mode == .meshStatus, let other {
+				let reading = await MeshPackets.shared.liveActivityRadioReading(radioNum: other)
+				content = otherRadioContent(reading, snapshot: WidgetSnapshotStore.load(), radioNum: other, base: nil)
+			} else if mode == .meshStatus {
 				content = meshStatusContent(from: WidgetSnapshotStore.load(), radioNum: radioNum)
 			} else if let num = mode.trackedNodeNum,
 					  case .found(let reading) = await MeshPackets.shared.liveActivityNodeReading(num: num, radioNum: radioNum) {
 				content = trackedContent(from: reading)
 			}
 			// The link, the radio or the user may have moved on while this waited.
-			guard !Task.isCancelled, canStart(mode) == radioNum else { return }
-			content.connection = connection
+			guard !Task.isCancelled, canStart(mode, radio: radio) == radioNum else { return }
+			if let other {
+				content.connection = radioConnection(other)
+			} else {
+				content.connection = connection
+			}
 			let staleDate = staleDate(for: mode, content: content)
 			do {
 				let started = try Activity.request(
@@ -159,6 +211,7 @@ final class MeshLiveActivityManager: ObservableObject {
 				)
 				UserDefaults.standard.set(startedByCarPlay ? started.id : nil, forKey: Self.carPlayActivityKey)
 				adopt(started)
+				otherRadio = other
 				lastContent = content
 				lastStaleDate = staleDate
 			} catch {
@@ -172,6 +225,7 @@ final class MeshLiveActivityManager: ObservableObject {
 	func stop() {
 #if os(iOS) && !targetEnvironment(macCatalyst) && canImport(ActivityKit)
 		startTask?.cancel()
+		pendingStart = nil
 		Task { await endAll() }
 #endif
 	}
@@ -186,6 +240,29 @@ final class MeshLiveActivityManager: ObservableObject {
 #endif
 	}
 
+	/// CarPlay with several radios (T462): a mesh status activity for CarPlay's
+	/// radio, `radio`, while none is running or starting. When the user picks
+	/// another radio for CarPlay mid-drive, the activity CarPlay started, or is
+	/// starting, for the old one ends, and one for `radio` takes its place, now
+	/// if it's connected, else once it connects. One the user started, or is
+	/// starting, is left alone.
+	func startForCarPlay(radio: Int64) {
+#if os(iOS) && !targetEnvironment(macCatalyst) && canImport(ActivityKit)
+		if let current = carPlayActivityRadio {
+			guard current != radio else { return }
+			if canStart(.meshStatus, radio: radio) == radio {
+				// Ends the old one before it starts.
+				start(mode: .meshStatus, startedByCarPlay: true, radio: radio)
+			} else {
+				stop()
+			}
+			return
+		}
+		guard currentMode == nil, pendingStart == nil else { return }
+		start(mode: .meshStatus, startedByCarPlay: true, radio: radio)
+#endif
+	}
+
 	// MARK: - Updates
 
 	/// Called by the widget broker after each snapshot write.
@@ -194,7 +271,12 @@ final class MeshLiveActivityManager: ObservableObject {
 		guard let activity else { return }
 		switch activity.attributes.mode {
 		case .meshStatus:
-			pushContent(meshStatusContent(from: snapshot, radioNum: activity.attributes.radioNum))
+			if let otherRadio {
+				// The snapshot describes the first radio (T462).
+				readOtherRadio(otherRadio, snapshot: snapshot)
+			} else {
+				pushContent(meshStatusContent(from: snapshot, radioNum: activity.attributes.radioNum))
+			}
 		case .trackNode:
 			// The broker also runs after a node is deleted, ignored or the
 			// database is cleared; a fresh read catches all three.
@@ -226,6 +308,13 @@ final class MeshLiveActivityManager: ObservableObject {
 		connection = newConnection
 		guard let activity else { return }
 
+		// Another radio's activity follows that radio's link, not the first radio's (T462). A switch
+		// of the first radio leaves it connected; a switch to it disconnects it by the user, which
+		// ends the activity (`otherRadioDisconnectedByUser`).
+		if otherRadio != nil {
+			pushCurrent()
+			return
+		}
 		let accessoryManager = AccessoryManager.shared
 		switch newConnection {
 		case .disconnected:
@@ -252,9 +341,17 @@ final class MeshLiveActivityManager: ObservableObject {
 	}
 
 #if os(iOS) && !targetEnvironment(macCatalyst) && canImport(ActivityKit)
-	/// The radio to start for, or nil when an activity can't start now.
-	private func canStart(_ mode: LiveActivityMode) -> Int64? {
+	/// The radio to start for, or nil when an activity can't start now. `radio`
+	/// other than the first radio is started for while it's connected (T462).
+	private func canStart(_ mode: LiveActivityMode, radio: Int64? = nil) -> Int64? {
 		let accessoryManager = AccessoryManager.shared
+		if let radio, radio != accessoryManager.activeDeviceNum {
+			guard isAvailable,
+				  accessoryManager.linkState(ofRadio: radio).connected,
+				  accessoryManager.connectedSession(forRadio: radio)?.lockdown.isBlockingSession != true,
+				  mode.trackedNodeNum != radio else { return nil }
+			return radio
+		}
 		guard isAvailable,
 			  accessoryManager.isConnected,
 			  let radioNum = accessoryManager.activeDeviceNum,
@@ -358,8 +455,8 @@ final class MeshLiveActivityManager: ObservableObject {
 	/// Re-sends the last content with the current connection.
 	private func pushCurrent() {
 		guard activity != nil else { return }
-		var content = lastContent ?? Content(connection: connection, updatedAt: Date())
-		content.connection = connection
+		var content = lastContent ?? Content(connection: activityConnection, updatedAt: Date())
+		content.connection = activityConnection
 		pushContent(content)
 	}
 
@@ -370,7 +467,7 @@ final class MeshLiveActivityManager: ObservableObject {
 	private func pushContent(_ newContent: Content) {
 		guard let activity else { return }
 		var content = newContent
-		content.connection = connection
+		content.connection = activityConnection
 		let staleDate = staleDate(for: activity.attributes.mode, content: content)
 		if let lastContent, content.sameReadings(as: lastContent), let lastStaleDate {
 			let sameStaleDate = abs(staleDate.timeIntervalSince(lastStaleDate)) < 1
@@ -412,6 +509,8 @@ final class MeshLiveActivityManager: ObservableObject {
 		lastStaleDate = nil
 		trackedReadTask?.cancel()
 		trackedReadIsDelayed = false
+		otherRadio = nil
+		otherRadioReadTask?.cancel()
 		stateTask?.cancel()
 		if UserDefaults.standard.string(forKey: Self.carPlayActivityKey) == id {
 			UserDefaults.standard.removeObject(forKey: Self.carPlayActivityKey)
@@ -421,14 +520,162 @@ final class MeshLiveActivityManager: ObservableObject {
 	/// Ends every activity of ours with its last content.
 	private func endAll() async {
 		let ending = Activity<Attributes>.activities
+		// Read before `clear` forgets another radio's activity's radio.
+		let finalConnection = activityConnection
 		if let activity {
 			clear(activity.id)
 		}
 		for running in ending {
 			var final = running.content.state
-			final.connection = connection
+			final.connection = finalConnection
 			await running.end(ActivityContent(state: final, staleDate: nil), dismissalPolicy: .immediate)
 		}
 	}
 #endif
 }
+
+#if os(iOS) && !targetEnvironment(macCatalyst) && canImport(ActivityKit)
+// MARK: - Another radio (T462)
+
+extension MeshLiveActivityManager {
+	/// `radioNum`'s link as the activity shows it: the first radio's is
+	/// `connection`, another's comes from its own connect and session.
+	private func radioConnection(_ radioNum: Int64) -> WidgetConnectionState {
+		let accessoryManager = AccessoryManager.shared
+		if radioNum == accessoryManager.activeDeviceNum {
+			return connection
+		}
+		guard let deviceId = accessoryManager.deviceId(ofRadio: radioNum) else { return .disconnected }
+		return Self.connection(for: accessoryManager.linkStatus(of: deviceId).state)
+	}
+
+	/// The connection the running activity shows: its radio's.
+	private var activityConnection: WidgetConnectionState {
+		guard let otherRadio else { return connection }
+		return radioConnection(otherRadio)
+	}
+
+	/// The radio of the activity CarPlay started, running or starting; nil when
+	/// there's none, or while a start the user asked for is about to replace it.
+	private var carPlayActivityRadio: Int64? {
+		if let pendingStart {
+			return pendingStart.byCarPlay ? pendingStart.radioNum : nil
+		}
+		guard let activity, UserDefaults.standard.string(forKey: Self.carPlayActivityKey) == activity.id else { return nil }
+		return activity.attributes.radioNum
+	}
+
+	/// The manager changed: another radio's activity shows that radio's link,
+	/// reads it again when it's back, and ends while it's being removed.
+	private func otherRadioLinkChanged() {
+		guard activity != nil, let otherRadio else { return }
+		if AccessoryManager.shared.radiosBeingRemoved.contains(otherRadio) {
+			stop()
+			return
+		}
+		let link = radioConnection(otherRadio)
+		guard link != lastContent?.connection else { return }
+		if link == .connected {
+			readOtherRadio(otherRadio, snapshot: WidgetSnapshotStore.load())
+		} else {
+			pushCurrent()
+		}
+	}
+
+	/// The user disconnected a radio: another radio's activity ends with its
+	/// radio, as the first radio's does.
+	private func otherRadioDisconnectedByUser(_ deviceId: UUID) {
+		guard activity != nil, let otherRadio else { return }
+		let accessoryManager = AccessoryManager.shared
+		guard accessoryManager.knownNodeNums[deviceId] == otherRadio
+			|| accessoryManager.deviceId(ofRadio: otherRadio) == deviceId else { return }
+		stop()
+	}
+
+	/// Reads another radio's node counts and battery, then shows them with the
+	/// snapshot's unread count.
+	private func readOtherRadio(_ radioNum: Int64, snapshot: WidgetSnapshot?) {
+		guard !PersistenceController.shared.isProvisionalPendingFirstUnlock else { return }
+		otherRadioReadTask?.cancel()
+		otherRadioReadTask = Task { [weak self] in
+			let reading = await MeshPackets.shared.liveActivityRadioReading(radioNum: radioNum)
+			guard !Task.isCancelled, let self, self.otherRadio == radioNum else { return }
+			self.pushContent(self.otherRadioContent(reading, snapshot: snapshot, radioNum: radioNum, base: self.lastContent))
+		}
+	}
+
+	/// Mesh status for a radio other than the first, which the widget snapshot
+	/// doesn't describe: its own node counts and battery. The unread count is the
+	/// snapshot's, which with several radios connected counts every radio's
+	/// messages, as the app's badge does. What a failed read leaves out stays as
+	/// it was in `base`.
+	private func otherRadioContent(
+		_ reading: MeshPackets.LiveActivityRadioReading?,
+		snapshot: WidgetSnapshot?,
+		radioNum: Int64,
+		base: MeshLiveActivityAttributes.ContentState?
+	) -> MeshLiveActivityAttributes.ContentState {
+		var content = base ?? MeshLiveActivityAttributes.ContentState(connection: radioConnection(radioNum), updatedAt: Date())
+		content.connection = radioConnection(radioNum)
+		content.updatedAt = Date()
+		if let reading {
+			content.nodesOnline = reading.nodesOnline
+			content.nodesTotal = reading.nodesTotal
+			content.statsAt = reading.statsAt
+			content.radioBattery = reading.battery
+		}
+		// The handed-over reading is newer than the store's.
+		if let radioBattery, radioBattery.num == radioNum {
+			content.radioBattery = radioBattery.level
+		}
+		if let snapshot {
+			content.unreadCount = snapshot.unreadChannelMessages + snapshot.unreadDirectMessages
+		}
+		return content
+	}
+}
+#endif
+
+#if os(iOS) && !targetEnvironment(macCatalyst) && canImport(ActivityKit)
+// MARK: - Another radio's reading (T462)
+
+extension MeshPackets {
+	/// What the Live Activity shows of a radio other than the first: its newest
+	/// LocalStats and its battery. Read on this actor, as `LiveActivityNodeReading`
+	/// is, so a reading taken right after its LocalStats isn't a debounced save behind.
+	struct LiveActivityRadioReading: Sendable {
+		let nodesOnline: Int32?
+		let nodesTotal: Int32?
+		/// When the LocalStats behind the counts were taken.
+		let statsAt: Date?
+		let battery: Int32?
+	}
+
+	/// Nil when this instance was retired or the fetch failed.
+	func liveActivityRadioReading(radioNum: Int64) -> LiveActivityRadioReading? {
+		guard !invalidated else { return nil }
+		var statsDescriptor = FetchDescriptor<TelemetryEntity>(
+			predicate: TelemetryEntity.predicate(forNode: radioNum, metricsType: 4),
+			sortBy: [SortDescriptor(\.time, order: .reverse)]
+		)
+		statsDescriptor.fetchLimit = 1
+		var radioDescriptor = FetchDescriptor<NodeInfoEntity>(predicate: #Predicate { $0.num == radioNum })
+		radioDescriptor.fetchLimit = 1
+		do {
+			// Rows with no timestamp are left out, as the widget snapshot leaves them out.
+			let newest = try modelContext.fetch(statsDescriptor).first
+			let stats = newest?.time == nil ? nil : newest
+			let battery = try modelContext.fetch(radioDescriptor).first?.batteryLevel
+			return LiveActivityRadioReading(
+				nodesOnline: stats?.numOnlineNodes,
+				nodesTotal: stats?.numTotalNodes,
+				statsAt: stats?.time,
+				battery: battery
+			)
+		} catch {
+			Logger.data.error("🛰️ Live Activity radio fetch failed: \(error.localizedDescription, privacy: .public)")
+			return nil
+		}
+	}
+}
+#endif

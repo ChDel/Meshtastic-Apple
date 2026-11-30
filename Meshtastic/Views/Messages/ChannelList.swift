@@ -22,6 +22,9 @@ struct ChannelList: View {
 	@State private var archivedConversations: [ChannelConversationRecord] = []
 	/// With several radios, the channels none of them has (`ChannelArchive`, T461).
 	@State private var archivedChannels: [ChannelArchive.Entry] = []
+	/// Bumped by every reload, so a worked-out Archived list that finishes after a newer reload
+	/// started doesn't replace its result (T462).
+	@State private var archiveGeneration = 0
 	@State private var severalRadios = false
 
 	private var visibleChannels: [ChannelEntity] {
@@ -215,8 +218,25 @@ struct ChannelList: View {
 
 	private func reloadArchive() {
 		archivedConversations = ChannelConversations.archivedConversations(in: context)
-		archivedChannels = ChannelArchive.entries(in: context)
-		severalRadios = ChannelMessageQuery.isMultiRadio(in: context)
+		let several = ChannelMessageQuery.isMultiRadio(in: context)
+		severalRadios = several
+		let generation = archiveGeneration &+ 1
+		archiveGeneration = generation
+		// With one radio `main`'s reconcile archives, so there's nothing to work out.
+		guard several else {
+			if !archivedChannels.isEmpty { archivedChannels = [] }
+			return
+		}
+		let container = context.container
+		Task { @MainActor in
+			// One fetch per key over the messages, after every new message: off the main thread,
+			// in a context of its own.
+			let entries = await Task.detached(priority: .utility) {
+				ChannelArchive.entries(in: ModelContext(container))
+			}.value
+			guard generation == archiveGeneration, entries != archivedChannels else { return }
+			archivedChannels = entries
+		}
 	}
 
 	var body: some View {

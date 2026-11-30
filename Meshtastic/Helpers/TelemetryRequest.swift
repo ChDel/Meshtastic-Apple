@@ -72,6 +72,8 @@ struct TelemetryRequestLog {
 	struct Request: Equatable {
 		let kind: TelemetryRequestKind
 		let nodeName: String
+		/// The radio the request went out through (feature 022, T462).
+		var radio: Int64?
 		let sentAt: Date
 	}
 
@@ -80,6 +82,8 @@ struct TelemetryRequestLog {
 		let kind: TelemetryRequestKind
 		let nodeName: String
 		let reason: String
+		/// The radio the request went out through: with several radios, its window says so (T462).
+		var radio: Int64?
 	}
 
 	/// Long enough for a multi-hop request to run out of retries on the slowest presets.
@@ -87,9 +91,9 @@ struct TelemetryRequestLog {
 
 	private(set) var requests: [UInt32: Request] = [:]
 
-	mutating func sent(id: UInt32, kind: TelemetryRequestKind, nodeName: String, at now: Date) {
+	mutating func sent(id: UInt32, kind: TelemetryRequestKind, nodeName: String, radio: Int64? = nil, at now: Date) {
 		prune(now: now)
-		requests[id] = Request(kind: kind, nodeName: nodeName, sentAt: now)
+		requests[id] = Request(kind: kind, nodeName: nodeName, radio: radio, sentAt: now)
 	}
 
 	/// A routing packet answering `requestID`. An error ends the request as a failure; an
@@ -98,7 +102,7 @@ struct TelemetryRequestLog {
 		prune(now: now)
 		guard error != .none, let request = requests.removeValue(forKey: requestID) else { return nil }
 		let reason = RoutingError(rawValue: error.rawValue)?.display ?? String(localized: "Unknown")
-		return Failure(kind: request.kind, nodeName: request.nodeName, reason: reason)
+		return Failure(kind: request.kind, nodeName: request.nodeName, reason: reason, radio: request.radio)
 	}
 
 	/// The node's reply arrived; nothing more to watch for.
@@ -120,8 +124,8 @@ final class TelemetryRequestTracker: ObservableObject {
 	@Published var failure: TelemetryRequestLog.Failure?
 	private var log = TelemetryRequestLog()
 
-	func sent(id: UInt32, kind: TelemetryRequestKind, nodeName: String) {
-		log.sent(id: id, kind: kind, nodeName: nodeName, at: .now)
+	func sent(id: UInt32, kind: TelemetryRequestKind, nodeName: String, radio: Int64? = nil) {
+		log.sent(id: id, kind: kind, nodeName: nodeName, radio: radio, at: .now)
 	}
 
 	/// A request that never went out.

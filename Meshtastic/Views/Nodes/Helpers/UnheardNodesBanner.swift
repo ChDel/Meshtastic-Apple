@@ -55,7 +55,7 @@ enum UnheardNodesStrings {
 /// On `main` the store is one radio's, so a node with no answer after its node database is one
 /// the radio dropped. Here the store holds every radio's nodes, and each radio answers only for
 /// the nodes it has, so the other radios' nodes would all look like nodes this radio dropped.
-/// Remove Them itself runs on the packet actor (`MeshPackets.removeUnheardNode`): a node another
+/// Delete itself runs on the packet actor (`MeshPackets.removeUnheardNode`): a node another
 /// of the user's radios still has stays in the app (D-18, T403).
 enum UnheardNodesRemoval {
 	/// Nodes that aren't favorites, the window's radio or another of the user's radios. Once
@@ -108,7 +108,7 @@ struct UnheardNodesBanner: View {
 	@State private var isConfirming = false
 	@State private var isRemoving = false
 	@State private var removalResult: String?
-	/// Another of the user's radios has nodes in the app, so Remove Them keeps the ones it heard
+	/// Another of the user's radios has nodes in the app, so Delete keeps the ones it heard
 	/// (D-18) and the confirmation says so.
 	@State private var otherRadiosKeepNodes = false
 	/// The window's radio's answers, by node (feature 022: each radio answers for its own

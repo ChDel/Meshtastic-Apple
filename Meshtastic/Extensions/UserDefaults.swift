@@ -323,6 +323,43 @@ extension UserDefaults {
 	/// event info sheet. Standard navigation backgrounds remain unchanged.
 	@UserDefault(.useEventTheme, defaultValue: true)
 	static var useEventTheme: Bool
+
+	/// Feature 022 (T462): set while the store's channel conversations are kept by key, with
+	/// several radios, when `main`'s reconcile and its records stand still. Cleared once the store
+	/// is back to one radio and its conversations are settled per channel
+	/// (`ChannelConversations.reconcileOneRadio`, or `settleOneRadio` while the radio's LoRa
+	/// settings aren't saved), and only once a settle has saved. It describes the store, not a
+	/// setting, so it isn't in `Keys` and Reset App Settings leaves it; a full backup restore,
+	/// which replaces the store, clears it and checks the restored store again
+	/// (`NodeBackupManager.recheckChannelKeys(using:defaults:)`).
+	var channelConversationsKeptByKey: Bool {
+		get { bool(forKey: Self.channelConversationsKeptByKeyName) }
+		set { self.set(newValue, forKey: Self.channelConversationsKeptByKeyName) }
+	}
+
+	/// `channelConversationsKeptByKey` in the app's defaults.
+	static var channelConversationsKeptByKey: Bool {
+		get { standard.channelConversationsKeptByKey }
+		set { standard.channelConversationsKeptByKey = newValue }
+	}
+
+	private static let channelConversationsKeptByKeyName = "channelConversationsKeptByKey"
+
+	/// Feature 022 (T462): whether the store has been checked, once ever at launch, for channel keys
+	/// that a build of this branch from before `channelConversationsKeptByKey` wrote
+	/// (`MeshPackets.upgradeChannelData`; on a launch before the first unlock, once the store is
+	/// reopened, `PersistenceController.observeFirstUnlockToReopenStore`). Cleared only by a full
+	/// backup restore, which replaces the store and checks the restored one before its backfill
+	/// (`NodeBackupManager.recheckChannelKeys(using:defaults:)`, from `BackupManagement` under the
+	/// handshake gate): a store cleared since has no keys, and one radio's keys written from then
+	/// on aren't a reason to settle. The background backfill, which writes keys, waits for it
+	/// (`MeshPackets.runMultiRadioMaintenance`).
+	var channelConversationsKeyCheckDone: Bool {
+		get { bool(forKey: Self.channelConversationsKeyCheckDoneName) }
+		set { self.set(newValue, forKey: Self.channelConversationsKeyCheckDoneName) }
+	}
+
+	private static let channelConversationsKeyCheckDoneName = "channelConversationsKeyCheckDone"
 }
 
 enum TestIntEnum: Int, Decodable {

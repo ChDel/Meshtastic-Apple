@@ -73,6 +73,13 @@ class PersistenceController {
 	/// us — so nothing in the UI holds entities from the provisional container, and the scene
 	/// re-reads `container` on its next body evaluation (the same eventual-consistency the
 	/// data-clear flow's `recreateContainer()` relies on).
+	///
+	/// Feature 022 (T462): the launch skipped the once-ever channel key check on the stand-in, so
+	/// it runs on the real store here, in the same main-actor turn as the reopen. Nothing has
+	/// written to the real store yet: the ingest actor stays on the stand-in until its next
+	/// recycle, and every message it writes from then on carries a channel key, which the check
+	/// would read as a store an earlier build of the branch wrote. A store still waiting for its
+	/// upgrade (`StoreUpgrade`, not run on the stand-in) is checked at the next launch, after it.
 	private func observeFirstUnlockToReopenStore() {
 		NotificationCenter.default.addObserver(
 			forName: UIApplication.protectedDataDidBecomeAvailableNotification,
@@ -83,7 +90,13 @@ class PersistenceController {
 				guard let self, self.isProvisionalPendingFirstUnlock else { return }
 				Logger.data.info("💾 Protected data is now available — reopening the on-disk store in place of the provisional container")
 				self.isProvisionalPendingFirstUnlock = false
+				let generation = self.containerGeneration
 				self.recreateContainer()
+				// Only once the real store is open: the stand-in would answer for it.
+				if self.containerGeneration != generation,
+				   !StoreUpgrade.isNeeded(liveStoreURL: PersistenceController.storeURL) {
+					MeshPackets.checkStoreForChannelKeysOnce(in: ModelContext(self.container))
+				}
 			}
 		}
 	}

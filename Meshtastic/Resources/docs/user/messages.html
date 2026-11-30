@@ -40,10 +40,12 @@
 <li>Adding the same channel again brings its archived messages back.</li>
 <li>Direct messages are never archived.</li>
 </ul>
-<p>Conversations that were already mixed together before this version stay as they are. With more than one radio, conversations are not archived: they work as described in the next section.</p>
+<p>Conversations that were already mixed together before this version stay as they are. With more than one radio, a channel is archived only when none of your radios has it, as described in the next section.</p>
 <h3 id="channels-on-more-than-one-radio">Channels on More Than One Radio</h3>
 <p>A channel is the same channel on two radios when its name and key match, even if the radios keep it in different slots or use different presets. With more than one radio, a channel's conversation shows its messages from every radio, stored once.</p>
-<p>When you change one radio's channel, that radio shows the new channel's conversation. The old channel's messages stay in the conversation of any other radio that still has it, and come back when you change back. Conversations archived while you had one radio stay under <strong>Archived</strong>.</p>
+<p>When you change one radio's channel, that radio shows the new channel's conversation. The old channel's messages stay in the conversation of any other radio that still has it, and come back when you change back.</p>
+<p>A channel's conversation is archived when none of your radios has the channel any more, counting the radios that aren't connected right now. It's listed under <strong>Archived</strong> in each radio's channel list, and works like an archived conversation with one radio. As soon as one of your radios has the channel again, the conversation is back in that channel. Conversations archived while you had one radio come back the same way.</p>
+<p>When you remove your other radios and are back to one, each channel's messages move into the slot where that radio keeps the channel. Messages on channels the radio doesn't have go under <strong>Archived</strong>, with the channel's name, and come back when you add the channel again. From then on, conversations work as they do with one radio.</p>
 <p>When more than one connected radio has the channel, a <strong>Via</strong> control above the message field picks the radio that sends. A number after a radio's name is that radio's slot for the channel, when it differs. Your own messages show <strong>via</strong> and the radio that sent them. Only radios that have the channel are offered. A radio on another preset or region sends on its own mesh.</p>
 <p>Deleting a channel's messages also removes them from your other radios' conversations that show them. The confirmation says so when that's the case.</p>
 <h3 id="channel-configuration">Channel Configuration</h3>
@@ -119,7 +121,7 @@ existing thread is never hidden.</p>
 <li><strong>Offline</strong> means the radio isn't connected. You can read its messages, but you need to connect it to reply from it.</li>
 </ul>
 <p>With one radio, the control doesn't appear and conversations work as before. Retrying a message that failed always uses the radio that sent it.</p>
-<p>With more than one radio, a message notification ends with <strong>on</strong> and the radio it came in on, and the Messages badge counts unread direct messages to all of your radios.</p>
+<p>With more than one radio, a message notification ends with <strong>on</strong> and the radio it came in on, and the Messages badge counts unread direct messages to all of your radios. A reply or reaction from a channel message's notification goes out on that channel, wherever the radio keeps it now. Nothing is sent when the radio no longer has the channel.</p>
 <div class="tips-callout"><strong>Tip — Sharing your position</strong>
 The position button in the message field sends your phone's position through the same radio as the message.</div>
 <h3 id="encryption">Encryption</h3>

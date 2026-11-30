@@ -108,7 +108,7 @@ When most of the list is in that state, the Nodes tab shows a notice such as **8
 
 Older firmware doesn't report this, so the marker and the notice don't appear.
 
-Each radio answers for its own settings, and each window shows its own radio's answers. If two of your radios heard a node on LongFast and one of them moves to LongTurbo, only that radio's window marks the node. When the app holds nodes from several of your radios, the notice only counts nodes the radio in that window has heard, and never your other radios themselves. **Remove Them** keeps a node another of your radios still has: the radio in that window drops it, and the node stays in the app for the others, as when you remove a radio. Once the last radio that had it removes it too, it leaves the app.
+Each radio answers for its own settings, and each window shows its own radio's answers. If two of your radios heard a node on LongFast and one of them moves to LongTurbo, only that radio's window marks the node. When the app holds nodes from several of your radios, the notice only counts nodes the radio in that window has heard, and never your other radios themselves. **Delete** keeps a node another of your radios still has: the radio in that window drops it, and the node stays in the app for the others, as when you remove a radio. Once the last radio that had it removes it too, it leaves the app.
 
 ## Context Menu Actions
 
@@ -174,7 +174,7 @@ Tap a node and scroll to the Logs section for detailed metrics:
 
 ### Requesting Telemetry
 
-Since firmware 2.7.13 nodes don't broadcast telemetry by default, so asking is often the only way to see a node's readings. For another node, while you're connected, the Device Metrics, Environment Metrics, Air Quality Metrics, Power Metrics and Local Stats logs each have a request button (`arrow.clockwise`) beside them. Tapping it asks the node for that kind of reading and says the request was sent; each kind can be asked again after 30 seconds. The reply shows in node details and in that log, and a log with nothing in it yet opens once the reply arrives. If the mesh reports that the request failed, for example because the node has no such sensor or couldn't be reached, the app says so with the node, the kind of reading and the reason, even if you've left the node.
+Since firmware 2.7.13 nodes don't broadcast telemetry by default, so asking is often the only way to see a node's readings. For another node, while you're connected, the Device Metrics, Environment Metrics, Air Quality Metrics, Power Metrics and Local Stats logs each have a request button (`arrow.clockwise`) beside them. Tapping it asks the node for that kind of reading and says the request was sent; each kind can be asked again after 30 seconds. The reply shows in node details and in that log, and a log with nothing in it yet opens once the reply arrives. If the mesh reports that the request failed, for example because the node has no such sensor or couldn't be reached, the app says so with the node, the kind of reading and the reason, even if you've left the node. With more than one radio, it says so in the window of the radio the request went through.
 
 Linux nodes running `meshtasticd` also have a **Host Metrics Log** (`server.rack`) with its own request button. Host metrics are the computer's uptime, free memory, load average (1, 5 and 15 minutes), free disk space and an optional note set on the node. The newest reading also shows in a **Host** section in node details.
 
@@ -263,7 +263,7 @@ For many radios, the hardware image can turn into a 3D model of the device: tap 
 
 ### Device Screen
 
-When the radio you're connected to has a screen and its firmware can share it, the connected node's detail view shows **Device Screen** under **Administration**. Open it to see the radio's screen live in the app, drawn pixel for pixel. The radio only sends its screen while this view is open and the app is in front; it stops when you leave. **Refresh** asks for the current picture right away, which helps on e-ink screens that redraw slowly.
+When the radio you're connected to has a screen and its firmware can share it, the connected node's detail view shows **Device Screen** under **Administration**. Open it to see the radio's screen live in the app, drawn pixel for pixel. The radio only sends its screen while this view is open and the app is in front; it stops when you leave. **Refresh** asks for the current picture right away, which helps on e-ink screens that redraw slowly. With several radios connected, only the radio that connected first shows **Device Screen**, and only its 3D model shows its screen live.
 
 Below the screen are the radio's buttons: four directions around **OK**, with **Back** underneath. Hold a direction to repeat it, or hold **OK** for a long press. You can also swipe on the screen to move in that direction. On radios with a touch screen, tapping the picture touches the same spot on the radio, and holding it long-presses there. With a keyboard attached, including on a Mac, **Use Keyboard** sends the arrow keys, Return and Esc to the radio until you turn it off; an outline around the screen shows when it's on.
 

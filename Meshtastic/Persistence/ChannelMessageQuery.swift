@@ -155,9 +155,10 @@ struct ChannelMessageQuery {
 		})
 	}
 
-	/// True when the store knows more than one of the user's radios.
+	/// True when the store knows more than one of the user's radios (`UserRadios`): a stray radio
+	/// row from an older version doesn't count (T462).
 	static func isMultiRadio(in context: ModelContext) -> Bool {
-		((try? context.fetchCount(FetchDescriptor<MyInfoEntity>())) ?? 0) > 1
+		UserRadios.areSeveral(in: context)
 	}
 
 	/// Newest first, then by id.

@@ -25,6 +25,9 @@ struct ContentView: View {
 	/// The radio setup flow, up while this holds a node. Real @State for the same reason as
 	/// the gates below: a computed presentation binding does not converge on iOS 17.
 	@State private var radioSetupRequest: RadioSetupRequest?
+	/// With several radios, the radio the setup flow was asked for on its own, until it's on
+	/// screen (T462).
+	@State private var unshownRadioSetup: Int64?
 
 	/// True when the connected device's lockdown state requires the user to act
 	/// (provision a passphrase, unlock, or wait out a backoff). The sheet is
@@ -50,8 +53,9 @@ struct ContentView: View {
 	///
 	/// This view presents one thing at a time, and one asked for while another is up can be lost
 	/// (T359). So with several radios they take turns: the gates first, then the Choose Radios
-	/// sheet, then another radio's attention alert or passphrase sheet. Each comes up once what
-	/// it waits for has closed. With one radio only the gates and onboarding are used, as before.
+	/// sheet, then another radio's attention alert or passphrase sheet, then the radio setup flow
+	/// (T462). Each comes up once what it waits for has closed. With one radio only the gates and
+	/// onboarding are used, as before.
 	@State private var isGateUp = false
 	/// Whether this window presents nothing, a sheet the app opened further in included, while
 	/// something of its own waits to be asked for (review V13 R13-1).
@@ -85,12 +89,12 @@ struct ContentView: View {
 
 	/// Something waits to be asked for once the window is free, so the window is checked
 	/// meanwhile (`checkTurns`): the Choose Radios sheet, another radio's prompt or passphrase
-	/// sheet, or a gate held back for them.
+	/// sheet, a gate held back for them, or the radio setup flow (T462).
 	private var watchesWindow: Bool {
 		takesTurns && (!accessoryManager.servicesNeedingRadio().isEmpty
 			|| accessoryManager.radioAttentionPrompt != nil || accessoryManager.radioUnlockRequest != nil
 			|| (isLockdownGateActive && !isShowingLockdownGate)
-			|| (accessoryManager.firmwareUpdateRequired(for: windowRadio) && !isShowingFirmwareGate))
+			|| (accessoryManager.firmwareUpdateRequired(for: windowRadio) && !isShowingFirmwareGate) || isRadioSetupDue)
 	}
 
 	/// Whether the window is free, and what waited for it now that it is (review V13 R13-1, V14 P3).
@@ -107,6 +111,8 @@ struct ContentView: View {
 			now: .now
 		)
 		if next != otherRadio { otherRadio = next }
+		// Last, once nothing else is up or waiting (T462).
+		if isRadioSetupDue { presentRadioSetupIfNeeded() }
 	}
 
 	/// One of the gates, onboarding or the Choose Radios sheet is asked for (T359).
@@ -166,7 +172,8 @@ struct ContentView: View {
 			.onDisappear { appState.windows.unregister(router: router) }
 			.onChange(of: windowRadio) { _, window in appState.windows.register(window, router: router) }
 			.onChange(of: scenePhase) { _, phase in
-				if phase == .active { appState.windows.activated(windowRadio) }
+				// The window, not its radio: several iPad windows can show the same radio (T462).
+				if phase == .active { appState.windows.activated(router) }
 			}
 			// Every toggle in the app uses the accent color, not the system green. A toggle
 			// style rather than .tint, which would also turn destructive buttons blue.
@@ -182,8 +189,7 @@ struct ContentView: View {
 				}
 			)
 			.hostedSheet(item: $radioSetupRequest) { request in
-				RadioSetupFlow(nodeNum: request.nodeNum)
-					.environmentObject(accessoryManager)
+				radioSetupSheet(for: request)
 			}
 			.environment(\.openRadioSetup) { nodeNum in
 				openRadioSetup(nodeNum: nodeNum)
@@ -241,6 +247,8 @@ struct ContentView: View {
 				// Present the gate if the device is already in a blocking state when
 				// this view appears.
 				updateGates()
+				// A window that opens on a radio already connected (T462).
+				presentRadioSetupIfNeeded()
 			}
 			.onChange(of: isLockdownGateActive) { _, _ in
 				// Follow the coordinator's blocking state. The gate never closes from
@@ -269,12 +277,16 @@ struct ContentView: View {
 			.onChange(of: accessoryManager.loRaRegionCode(for: windowRadio)) { _, _ in presentRadioSetupIfNeeded() }
 			.onChange(of: accessoryManager.nodeNum(for: windowRadio)) { _, _ in presentRadioSetupIfNeeded() }
 			.onChange(of: accessoryManager.state) { _, _ in presentRadioSetupIfNeeded() }
+			// The window's radio finishing its connect, which `state` follows only for the first
+			// radio, and the Choose Radios sheet closing (T462).
+			.onChange(of: windowRadioHasConnected) { _, _ in presentRadioSetupIfNeeded() }
+			.onChange(of: isChoosingServiceRadios) { _, _ in presentRadioSetupIfNeeded() }
 			.onChange(of: isShowingDeviceOnboardingFlow) { _, _ in presentRadioSetupIfNeeded() }
 			.onChange(of: isShowingLockdownGate) { _, _ in presentRadioSetupIfNeeded() }
 			.onChange(of: isShowingFirmwareGate) { _, _ in presentRadioSetupIfNeeded() }
 			.onChange(of: appState.isDatabaseResetting) { _, _ in presentRadioSetupIfNeeded() }
 			.onReceive(TelemetryRequestTracker.shared.$failure) { failure in
-				guard let failure else { return }
+				guard let failure, showsTelemetryRequestFailure(failure) else { return }
 				telemetryRequestFailure = failure
 				isShowingTelemetryRequestFailure = true
 			}
@@ -604,25 +616,88 @@ extension ContentView {
 
 	// MARK: - Radio setup
 
+	/// Whether the window's radio is connected and its connect has finished. For the first radio
+	/// that's `state == .subscribed`; another radio's node number and region arrive before then.
+	private var windowRadioHasConnected: Bool {
+		guard let nodeNum = accessoryManager.nodeNum(for: windowRadio) else { return false }
+		return accessoryManager.linkState(ofRadio: nodeNum).subscribed
+	}
+
 	/// Opens the radio setup flow on its own, once per radio, when the connected radio has no
 	/// LoRa region and nothing else is in the way. The radio is marked as offered before the
 	/// flow opens, so one the user closes, or the app loses, never comes back by itself; the
-	/// Set Up Radio rows on Connect and Settings open it any time.
+	/// Set Up Radio rows on Connect and Settings open it any time. With several radios it takes
+	/// its turn instead (`offerRadioSetupInTurn`).
 	private func presentRadioSetupIfNeeded() {
-		// The window's radio (feature 022): each window offers its own radio's setup.
-		guard radioSetupRequest == nil, let nodeNum = accessoryManager.nodeNum(for: windowRadio) else { return }
-		let trigger = RadioSetupTrigger(
+		// The window's radio (feature 022): each window offers its own radio's setup. With several
+		// radios it waits for the Choose Radios sheet, which connecting another radio can bring up
+		// (T462).
+		guard radioSetupRequest == nil, !isChoosingServiceRadios, let nodeNum = accessoryManager.nodeNum(for: windowRadio) else { return }
+		guard radioSetupTrigger(nodeNum: nodeNum).shouldPresent else { return }
+		if takesTurns {
+			offerRadioSetupInTurn(nodeNum: nodeNum)
+			return
+		}
+		UserDefaults.markRadioSetupOffered(nodeNum: nodeNum)
+		radioSetupRequest = RadioSetupRequest(nodeNum: nodeNum)
+	}
+
+	/// When the flow opens on its own for `nodeNum`, the window's radio. With several radios a
+	/// gate waiting its turn counts as up (T359, T462).
+	private func radioSetupTrigger(nodeNum: Int64) -> RadioSetupTrigger {
+		RadioSetupTrigger(
 			nodeNum: nodeNum,
 			regionCode: accessoryManager.loRaRegionCode(for: windowRadio),
 			offered: UserDefaults.radioSetupOfferedNodeNumSet,
-			isSubscribed: accessoryManager.linkState(ofRadio: nodeNum).subscribed,
+			isSubscribed: windowRadioHasConnected,
 			isFirstLaunchFlowShowing: isShowingDeviceOnboardingFlow,
-			isLockdownBlocking: isShowingLockdownGate,
-			isFirmwareGateActive: isShowingFirmwareGate,
+			isLockdownBlocking: isShowingLockdownGate || (takesTurns && isLockdownGateActive),
+			isFirmwareGateActive: isShowingFirmwareGate || (takesTurns && accessoryManager.firmwareUpdateRequired(for: windowRadio)),
 			isDatabaseResetting: appState.isDatabaseResetting)
-		guard trigger.shouldPresent else { return }
+	}
+
+	/// With several radios, the flow is due to open on its own, and waits its turn: `checkTurns`
+	/// keeps asking until it's up (T462).
+	private var isRadioSetupDue: Bool {
+		guard takesTurns, radioSetupRequest == nil, !isChoosingServiceRadios,
+			  let nodeNum = accessoryManager.nodeNum(for: windowRadio) else { return false }
+		return radioSetupTrigger(nodeNum: nodeNum).shouldPresent
+	}
+
+	/// With several radios the flow comes last (T359, T462): after the gates, the Choose Radios
+	/// sheet, another radio's prompt or passphrase sheet, and anything else the window shows.
+	private var radioSetupWaitsItsTurn: Bool {
+		!accessoryManager.servicesNeedingRadio().isEmpty || isAskingAboutAnotherRadio
+			|| isGateUp || isShowingGate || windowProbe.isPresenting
+	}
+
+	/// With several radios (T462): the flow opens once the window is free. One that doesn't come
+	/// up, because something else came up first, stops counting as offered, so it's asked for
+	/// again once the way is clear.
+	private func offerRadioSetupInTurn(nodeNum: Int64) {
+		guard !radioSetupWaitsItsTurn else { return }
 		UserDefaults.markRadioSetupOffered(nodeNum: nodeNum)
+		unshownRadioSetup = nodeNum
 		radioSetupRequest = RadioSetupRequest(nodeNum: nodeNum)
+		Task { @MainActor in
+			try? await Task.sleep(for: .seconds(2))
+			guard unshownRadioSetup == nodeNum, radioSetupRequest?.nodeNum == nodeNum else { return }
+			unshownRadioSetup = nil
+			radioSetupRequest = nil
+			UserDefaults.radioSetupOfferedNodeNums.removeAll { Int64($0) == nodeNum }
+		}
+	}
+
+	/// The flow, as the sheet shows it.
+	private func radioSetupSheet(for request: RadioSetupRequest) -> some View {
+		RadioSetupFlow(nodeNum: request.nodeNum)
+			.environmentObject(accessoryManager)
+			.onAppear { radioSetupAppeared(nodeNum: request.nodeNum) }
+	}
+
+	/// The flow is on screen (T462).
+	private func radioSetupAppeared(nodeNum: Int64) {
+		if unshownRadioSetup == nodeNum { unshownRadioSetup = nil }
 	}
 
 	/// Opens the flow from a row on Connect or Settings. The gates win: a locked-down or
@@ -630,6 +705,17 @@ extension ContentView {
 	private func openRadioSetup(nodeNum: Int64) {
 		guard !isShowingLockdownGate, !isShowingFirmwareGate, !isShowingDeviceOnboardingFlow else { return }
 		radioSetupRequest = RadioSetupRequest(nodeNum: nodeNum)
+	}
+
+	// MARK: - Telemetry requests
+
+	/// With several radios, or a window per radio on the Mac, one window tells of a failed
+	/// telemetry request: the one of the radio it went out through, chosen as for a direct
+	/// message's link, else the window the user was last in (T462). With one radio every window
+	/// does, as before.
+	private func showsTelemetryRequestFailure(_ failure: TelemetryRequestLog.Failure) -> Bool {
+		guard RadioWindows.areEnabled || accessoryManager.hasSeveralRadios else { return true }
+		return appState.windows.router(forRadio: failure.radio, manager: accessoryManager) === router
 	}
 
 	// MARK: - Tab Reselection

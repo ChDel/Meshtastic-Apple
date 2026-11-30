@@ -43153,12 +43153,6 @@
             "value" : "Horodatage"
           }
         },
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "שעה/תאריך"
-          }
-        },
         "it" : {
           "stringUnit" : {
             "state" : "machine_translated",
@@ -43193,12 +43187,6 @@
           "stringUnit" : {
             "state" : "machine_translated",
             "value" : "Метка времени"
-          }
-        },
-        "se" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tidsstämpel"
           }
         },
         "sr" : {
@@ -46561,12 +46549,6 @@
             "value" : "Par défaut"
           }
         },
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ברירת מחדל"
-          }
-        },
         "it" : {
           "stringUnit" : {
             "state" : "machine_translated",
@@ -46601,12 +46583,6 @@
           "stringUnit" : {
             "state" : "machine_translated",
             "value" : "По умолчанию"
-          }
-        },
-        "se" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Standard"
           }
         },
         "sr" : {
@@ -50749,12 +50725,6 @@
             "value" : "Fréquence d’envoi du nombre d’appareils au réseau mesh."
           }
         },
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "How often we can send a message to the mesh when people are detected."
-          }
-        },
         "it" : {
           "stringUnit" : {
             "state" : "machine_translated",
@@ -50789,12 +50759,6 @@
           "stringUnit" : {
             "state" : "machine_translated",
             "value" : "Как часто отправлять количество устройств в сеть."
-          }
-        },
-        "se" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hur ofta vi kan skicka ett meddelande till mesh-nätverket när personer upptäcks."
           }
         },
         "sr" : {
@@ -51649,12 +51613,6 @@
             "value" : "Par défaut"
           }
         },
-        "he" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ברירת מחדל"
-          }
-        },
         "it" : {
           "stringUnit" : {
             "state" : "machine_translated",
@@ -51689,12 +51647,6 @@
           "stringUnit" : {
             "state" : "machine_translated",
             "value" : "По умолчанию"
-          }
-        },
-        "se" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Standard"
           }
         },
         "sr" : {
@@ -242801,6 +242753,12 @@
           }
         }
       }
+    },
+    "Neighbor Info is off on all of your connected radios, so links between other nodes can't be shown." : {
+
+    },
+    "Neighbor Info is off on some of your connected radios, so links from reports only they receive can't be shown." : {
+
     },
     "Neighbor Info Config" : {
       "comment" : "The title of the Neighbor Info configuration screen.",

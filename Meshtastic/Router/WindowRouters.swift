@@ -10,13 +10,15 @@ import OSLog
 import SwiftData
 
 /// The open windows and their routers (feature 022, D-19, T308). Each window navigates on its
-/// own, so opening a node in one doesn't move another. A deep link or a notification tap goes to
-/// the window whose radio it's about (W-05).
+/// own, so opening a node in one doesn't move another. A deep link, a notification tap or a
+/// Control Center control goes to the window whose radio it's about (W-05), of several such
+/// windows the one the user was last in, and else to the window the user was last in (T462).
 ///
 /// A node switch pops the detail views in every window before it touches the store, and that pop
 /// has to happen in the call, not on a later `onChange`: the views are still mounted, holding
 /// model objects the reset is about to destroy (`popAllStacks()`). Windows that show no radio's
-/// app, such as the Mesh Map window, register only for that.
+/// app, such as the Mesh Map window, register only for that. The Mac's Connect window registers
+/// only for connect links (`registerConnectWindow`).
 @MainActor
 final class WindowRouters {
 	struct Entry {
@@ -26,16 +28,24 @@ final class WindowRouters {
 
 	/// Open windows, in the order they opened.
 	private(set) var entries: [Entry] = []
-	/// The window the user was last in.
-	private(set) var lastActive: RadioWindow?
+	/// The router of the window the user was last in: the one that last became active, or opened
+	/// last. Kept by window rather than by radio, since several iPad windows can show the same
+	/// radio (T462).
+	private(set) weak var lastActiveRouter: Router?
+	/// Every router that has registered, so a window whose view comes back with the same router
+	/// after a store reset isn't taken for one that just opened.
+	private let seenRouters = NSHashTable<Router>.weakObjects()
 	/// Routers of windows that links don't go to (the Mesh Map window), popped with the rest.
 	private var popOnly: [UUID: Router] = [:]
 	/// Stacks that aren't a router's: the page stack of a panel in the visionOS immersive space,
 	/// whose pages hold the same model objects a detail view does.
 	private var stacks: [UUID: @MainActor () -> Void] = [:]
 	/// A link that came with no window open (a notification tap that launched the app). The next
-	/// window to open takes it.
+	/// window to open takes it; a connect link, also the Mac's Connect window.
 	private(set) var heldLink: URL?
+	/// The Mac's Connect windows' routers, in the order they opened (T462). It shows no radio's
+	/// app, so it takes only connect links, and only while no radio's window is open.
+	private var connectWindows: [(id: UUID, router: Router)] = []
 
 	nonisolated init() {}
 
@@ -45,9 +55,14 @@ final class WindowRouters {
 	/// Links waiting for a radio's window to open, by device id.
 	private(set) var pendingLinks: [UUID: URL] = [:]
 
+	/// A window opening is the one the user is in, until another becomes active.
 	func register(_ window: RadioWindow, router: Router) {
 		entries.removeAll { $0.router === router }
 		entries.append(Entry(window: window, router: router))
+		if !seenRouters.contains(router) {
+			seenRouters.add(router)
+			lastActiveRouter = router
+		}
 		if let deviceId = window.deviceId, let url = pendingLinks.removeValue(forKey: deviceId) {
 			router.route(url: url)
 		} else if let url = heldLink {
@@ -58,6 +73,25 @@ final class WindowRouters {
 
 	func unregister(router: Router) {
 		entries.removeAll { $0.router === router }
+	}
+
+	/// The Connect window on the Mac (T462): a connect link with no radio's window open is asked
+	/// about there, as the one window asks on `main`, rather than in the next radio window to open.
+	/// It takes a held connect link. Returns the token `unregisterConnectWindow(_:)` takes: a store
+	/// reset brings up its new view before the old one goes.
+	@discardableResult
+	func registerConnectWindow(_ router: Router) -> UUID {
+		let id = UUID()
+		connectWindows.append((id: id, router: router))
+		if let url = heldLink, ConnectLink.canHandle(url) {
+			heldLink = nil
+			router.route(url: url)
+		}
+		return id
+	}
+
+	func unregisterConnectWindow(_ id: UUID) {
+		connectWindows.removeAll { $0.id == id }
 	}
 
 	/// A window that links don't go to, popped with the rest on a store reset.
@@ -81,8 +115,15 @@ final class WindowRouters {
 		return id
 	}
 
-	func activated(_ window: RadioWindow) {
-		lastActive = window
+	/// The window with `router` became active.
+	func activated(_ router: Router) {
+		lastActiveRouter = router
+	}
+
+	/// Where the last active window is among `entries`; nil when it's closed.
+	private var lastActiveIndex: Int? {
+		guard let lastActiveRouter else { return nil }
+		return entries.firstIndex { $0.router === lastActiveRouter }
 	}
 
 	/// Every open window's router, for what applies to all of them.
@@ -101,51 +142,66 @@ final class WindowRouters {
 		}
 	}
 
-	/// The window whose radio a link is about (W-05), or nil when none is open:
+	/// The window whose radio a link is about (W-05), as its index in `windows`, or nil when none
+	/// is open:
 	/// - a direct message: the window of the radio that received it (`radio`);
 	/// - a channel message: the first window, in the order they opened, whose radio has the
 	///   channel (`channelRadios`, which includes `radio`).
-	/// `windows` pairs each open window with its radio's node number.
+	/// Of several windows on that radio (iPad), the one the user was last in (`lastActive`, T462).
+	/// `windows` holds each open window's radio, by node number, in the order they opened.
 	static func matching(
-		windows: [(window: RadioWindow, radioNum: Int64?)],
+		windows: [Int64?],
 		radio: Int64?,
-		channelRadios: Set<Int64>?
-	) -> RadioWindow? {
+		channelRadios: Set<Int64>?,
+		lastActive: Int?
+	) -> Int? {
+		let first: Int?
 		if let channelRadios {
-			return windows.first(where: { $0.radioNum.map(channelRadios.contains) ?? false })?.window
+			first = windows.firstIndex { $0.map(channelRadios.contains) ?? false }
+		} else if let radio {
+			first = windows.firstIndex { $0 == radio }
+		} else {
+			first = nil
 		}
-		guard let radio else { return nil }
-		return windows.first(where: { $0.radioNum == radio })?.window
+		guard let first else { return nil }
+		if let lastActive, windows.indices.contains(lastActive), windows[lastActive] == windows[first] {
+			return lastActive
+		}
+		return first
 	}
 
 	/// Where a link goes with no window of its radio open: the window the user was last in, then
 	/// the first.
-	static func fallback(windows: [RadioWindow], lastActive: RadioWindow?) -> RadioWindow? {
-		if let lastActive, windows.contains(lastActive) {
+	static func fallback(windowCount: Int, lastActive: Int?) -> Int? {
+		if let lastActive, (0..<windowCount).contains(lastActive) {
 			return lastActive
 		}
-		return windows.first
+		return windowCount > 0 ? 0 : nil
 	}
 
 	/// `matching`, else `fallback`.
 	static func choose(
-		windows: [(window: RadioWindow, radioNum: Int64?)],
+		windows: [Int64?],
 		radio: Int64?,
 		channelRadios: Set<Int64>?,
-		lastActive: RadioWindow?
-	) -> RadioWindow? {
-		matching(windows: windows, radio: radio, channelRadios: channelRadios)
-			?? fallback(windows: windows.map(\.window), lastActive: lastActive)
+		lastActive: Int?
+	) -> Int? {
+		matching(windows: windows, radio: radio, channelRadios: channelRadios, lastActive: lastActive)
+			?? fallback(windowCount: windows.count, lastActive: lastActive)
 	}
 
 	/// Routes a `meshtastic://` link on the window it's about. On the Mac, when that radio's
 	/// window is hidden or closed, it's opened and the link waits for it (review V11 W4).
 	func route(url: URL, manager: AccessoryManager) {
 		let (radio, channelRadios) = Self.radios(of: url, manager: manager)
-		let windows = entries.map { (window: $0.window, radioNum: Self.radioNum(of: $0.window, manager: manager)) }
-		if let match = Self.matching(windows: windows, radio: radio, channelRadios: channelRadios),
-		   let router = entries.first(where: { $0.window == match })?.router {
-			router.route(url: url)
+		let windows = entries.map { Self.radioNum(of: $0.window, manager: manager) }
+		if let match = Self.matching(windows: windows, radio: radio, channelRadios: channelRadios, lastActive: lastActiveIndex) {
+			entries[match].router.route(url: url)
+			return
+		}
+		// A connect link with no radio's window open, on the Mac: the Connect window asks (T462).
+		if entries.isEmpty, ConnectLink.canHandle(url), let connectWindow = connectWindows.last {
+			connectWindow.router.route(url: url)
 			return
 		}
 		// The radio it came in on, or for a channel another connected radio that has it.
@@ -162,22 +218,32 @@ final class WindowRouters {
 			openWindowHandler(RadioWindow(deviceId: deviceId))
 			return
 		}
-		let chosen = Self.fallback(windows: windows.map(\.window), lastActive: lastActive)
-		guard let router = entries.first(where: { $0.window == chosen })?.router else {
+		guard let chosen = Self.fallback(windowCount: entries.count, lastActive: lastActiveIndex) else {
 			// No window open yet: the first one to open takes it.
 			heldLink = url
 			return
 		}
-		router.route(url: url)
+		entries[chosen].router.route(url: url)
 	}
 
 	/// The router `route(url:manager:)` would use now, without opening anything; nil with no
 	/// window open.
 	func router(for url: URL, manager: AccessoryManager) -> Router? {
 		let (radio, channelRadios) = Self.radios(of: url, manager: manager)
-		let windows = entries.map { (window: $0.window, radioNum: Self.radioNum(of: $0.window, manager: manager)) }
-		let chosen = Self.choose(windows: windows, radio: radio, channelRadios: channelRadios, lastActive: lastActive)
-		return entries.first { $0.window == chosen }?.router
+		return chosenRouter(radio: radio, channelRadios: channelRadios, manager: manager)
+	}
+
+	/// The one window to tell about something of radio `radio`, as a direct message's link
+	/// chooses it: the window of that radio, else the window the user was last in, else the
+	/// first; nil with no window open (T462).
+	func router(forRadio radio: Int64?, manager: AccessoryManager) -> Router? {
+		chosenRouter(radio: radio, channelRadios: nil, manager: manager)
+	}
+
+	private func chosenRouter(radio: Int64?, channelRadios: Set<Int64>?, manager: AccessoryManager) -> Router? {
+		let windows = entries.map { Self.radioNum(of: $0.window, manager: manager) }
+		let chosen = Self.choose(windows: windows, radio: radio, channelRadios: channelRadios, lastActive: lastActiveIndex)
+		return chosen.map { entries[$0].router }
 	}
 
 	/// A messages link names the radio it came in on (`radio=`); a channel's also counts every

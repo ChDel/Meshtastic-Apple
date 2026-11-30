@@ -17,14 +17,14 @@
 <li>Tap your device name in the list to connect.</li>
 </ol>
 <p>The app remembers your preferred device and reconnects automatically when the radio is in range.</p>
-<p>A radio that connects with no LoRa region set opens the radio setup flow (region, preset and name, and on firmware 2.8 status and nearby meshes). <strong>Set Up Radio</strong> on the Connect screen opens it again any time; see <a href="getting-started.html#step-3-set-up-your-radio">Getting Started</a>.</p>
+<p>The first time a radio connects with no LoRa region set, the radio setup flow opens (region, preset and name, and on firmware 2.8 status and nearby meshes). With several radios, it opens in the window showing that radio: on iPhone and iPad when the window shows it, and on the Mac in the radio's own window. On iPhone and iPad it waits its turn: while the <strong>Choose Radios</strong> sheet, another radio's prompt or passphrase sheet, or anything else is open, it opens once they have closed. <strong>Set Up Radio</strong> on the Connect screen opens it again any time; see <a href="getting-started.html#step-3-set-up-your-radio">Getting Started</a>.</p>
 <h2 id="connecting-from-a-qr-code-or-nfc-tag">Connecting from a QR Code or NFC Tag</h2>
 <p>Some radios show a connect code on their screen, and provisioning tools print one on a label. Scan it with the Camera app, or read an NFC tag with <strong>Settings → Tools → Scan NFC Tag</strong>, and the app asks <strong>Connect to this device?</strong> with the radio's address. Nothing happens until you tap <strong>Connect</strong>, and <strong>Cancel</strong> leaves your current connection alone.</p>
 <ul>
 <li><strong>Bluetooth radio:</strong> iOS doesn't let apps pick a radio by its Bluetooth address, so the Connect screen opens and you tap the radio in the list. If the code has a pairing PIN, the prompt shows it and the app copies it when you tap <strong>Connect</strong>; paste it when iOS asks to pair. The copied PIN stays on this device and clears after five minutes.</li>
 <li><strong>Network radio:</strong> the app connects to it over TCP, the same as a manual connection.</li>
 </ul>
-<p>A code with an address the app can't read opens the Connect screen without connecting. A code scanned before you finish first-time setup waits until setup is done.</p>
+<p>A code with an address the app can't read opens the Connect screen without connecting. A code scanned before you finish first-time setup waits until setup is done. On the Mac, the radio window you used last asks, or the Connect window when no radio's window is open.</p>
 <h2 id="disconnecting-a-radio">Disconnecting a Radio</h2>
 <p>Swipe left on a connected radio in the Connect view and tap <strong>Disconnect</strong>. The radio continues operating on the mesh — it just stops syncing with the app.</p>
 <p>With other radios connected, they stay connected, and the radio you disconnected isn't reconnected automatically.</p>
@@ -37,7 +37,7 @@
 <li><strong>Mesh status</strong> — the connection, nodes online, unread messages and the radio's battery.</li>
 <li><strong>One node</strong> — its battery, signal, when it was last heard and how far away it is.</li>
 </ul>
-<p>Tap <strong>Widgets</strong> on the Connect screen while a radio is connected, choose what to show (for a node, tap <strong>Node</strong> and pick it from the list; favorites come first), and tap <strong>Start Live Activity</strong>. You can also open a node and choose <strong>Track in Live Activity</strong>.</p>
+<p>Tap <strong>Widgets</strong> on the Connect screen while a radio is connected (with several radios, the radio that connected first), choose what to show (for a node, tap <strong>Node</strong> and pick it from the list; favorites come first), and tap <strong>Start Live Activity</strong>. You can also open a node and choose <strong>Track in Live Activity</strong>.</p>
 <p>Only one runs at a time; starting the other kind switches it. Stop it from the same <strong>Widgets</strong> sheet, or from the node's detail screen.</p>
 <p>If the radio's link drops, the Live Activity shows <strong>Disconnected</strong> and picks up again when the app reconnects. Disconnecting the radio yourself, or switching to a different radio, ends it. iOS stops updating a Live Activity after 8 hours, and the Connect screen shows when that will be.</p>
 <p>On iOS 18 and later, a running Live Activity also appears in the Smart Stack on a paired Apple Watch, and on iOS 26 on the CarPlay Dashboard.</p>
@@ -63,6 +63,7 @@
 </ul>
 <p><img src="../assets/screenshots/additionalRadioRow_connected.png" alt="A radio listed under Also Connected" /></p>
 <p>Radios connect one at a time: while one downloads its settings and node list, another waits its turn, so connecting several at once takes a little longer than one.</p>
+<p>A few things show only the radio that connected first: the Home Screen and Lock Screen widgets, the Live Activity, <strong>Device Screen</strong>, and the <a href="showcase.html">Hardware Showcase</a> and <a href="cinema.html">Cinema</a> on Apple Vision Pro. The Live Activity that CarPlay starts shows the radio chosen for CarPlay instead (see <a href="carplay.html#live-activity">CarPlay</a>).</p>
 <h3 id="adding-a-radio">Adding a Radio</h3>
 <p>While a radio is connected, the Connect tab lists nearby radios and your saved manual connections under <strong>Add a Radio</strong>. Tap one to connect it, or use <strong>Manual</strong> in the section header to enter a TCP radio's address. Adding a radio never disconnects another: the new radio connects alongside the ones you have. On iPhone and iPad the window then shows the new radio. On the Mac it opens in its own window, and <strong>Radios › Add Radio…</strong> (⇧⌘N) opens the Connect window to add one. With four radios connected, the section says so; disconnect one to add another.</p>
 <h3 id="showing-another-radio">Showing Another Radio</h3>

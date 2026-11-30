@@ -234,24 +234,38 @@ struct BackupManagement: View {
 				appState: accessoryManager.appState,
 				router: router,
 				selectedTab: .settings,
-				disconnectCurrentDevice: true
+				disconnectCurrentDevice: true,
+				holdingHandshakeGate: true
 			)
 		} catch {
 			restoreErrorMessage = error.localizedDescription
 			return
 		}
 
-		switch restoreResult {
-		case .success:
+		// Every outcome here replaced the store; a failed restore left it cleared. The handshake
+		// gate, taken before the clear, is still held: no radio's handshake has written into the
+		// store or recycled the ingest actor since, so the instance read here is the one in use (T462).
+		let packets = MeshPackets.shared
+		if case .success = restoreResult {
+			// The store is the restored radio's now, for the backfill below and later ones, and
+			// for which of the store's radios are the user's.
+			await NodeBackupManager.recordRestoredRadio(entry.nodeNum, using: packets)
+		}
+		// The channel key check runs again, on this store, before the backfill writes keys.
+		await NodeBackupManager.recheckChannelKeys(using: packets)
+		if case .success = restoreResult {
 			// The restored rows are that radio's; attribute them now, before a background pass
 			// could credit them to whichever radio is preferred then (T162).
-			await accessoryManager.handshakeGate.acquire()
 			do {
-				try await MeshPackets.shared.drainMultiRadioBackfill(ownRadio: entry.nodeNum)
+				try await packets.drainMultiRadioBackfill(ownRadio: entry.nodeNum)
 			} catch {
 				Logger.data.error("💥 [MultiRadio] Backfill after restore failed: \(error.localizedDescription, privacy: .public)")
 			}
-			accessoryManager.handshakeGate.release()
+		}
+		accessoryManager.handshakeGate.release()
+
+		switch restoreResult {
+		case .success:
 			refreshBackups()
 		case .skipped(let reason):
 			restoreErrorMessage = reason

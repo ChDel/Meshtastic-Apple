@@ -18,8 +18,9 @@ import SwiftData
 ///    that copy with the backup's radio as owner. Its messages then carry `messageKey` and
 ///    `localNodeNum`, and its nodes an observation for that radio.
 /// 2. Rows are merged by key. What the shared store already has wins; only missing rows are
-///    added, linked to the shared store's nodes and users. `lastHeard`/`firstHeard` widen, and a
-///    user with no public key or names takes them from the backup.
+///    added, linked to the shared store's nodes and users. `lastHeard`/`firstHeard` widen, a newer
+///    battery reading replaces an older one, and a user with no public key or names takes them
+///    from the backup.
 ///
 /// Merging is idempotent: a second run adds nothing, so an interrupted merge resumes by running
 /// again. The backup file itself is never changed.
@@ -82,6 +83,11 @@ enum BackupMerge {
 			if let existing = byNum[src.num] {
 				existing.firstHeard = earliest(existing.firstHeard, src.firstHeard)
 				existing.lastHeard = latest(existing.lastHeard, src.lastHeard)
+				// A newer battery reading from the backup, as the legacy store merge takes one
+				// (`NodeBackupManager.importNodes`, T462).
+				if let level = src.batteryLevel, let time = src.batteryLevelTime {
+					existing.updateBatteryLevel(level, at: time)
+				}
 				continue
 			}
 			let dst = NodeBackupManager.copied(src)
@@ -116,12 +122,16 @@ enum BackupMerge {
 		return byNum
 	}
 
-	/// The backup's radio (its `MyInfoEntity` and channels), unless the shared store knows it.
+	/// The backup's radio (its `MyInfoEntity` and channels), unless the shared store knows it, with
+	/// its LoRa settings when the store's node for it has none (T462): until it connects again,
+	/// they're what its channel keys, its mesh and the remove and reset decisions are worked out
+	/// from (`MultiRadioBackfill.computedChannelKeys`, `savedNetworks`).
 	private static func mergeRadios(from backup: ModelContext, into live: ModelContext, nodes: [Int64: NodeInfoEntity], result: inout Result) throws {
 		let known = Set(try live.fetch(FetchDescriptor<MyInfoEntity>()).map(\.myNodeNum))
 		for src in try backup.fetch(FetchDescriptor<MyInfoEntity>()) where !known.contains(src.myNodeNum) {
+			let node = nodes[src.myNodeNum]
 			let dst = NodeBackupManager.copied(src)
-			dst.myInfoNode = nodes[src.myNodeNum]
+			dst.myInfoNode = node
 			live.insert(dst)
 			result.radios += 1
 			for srcChannel in src.channels {
@@ -129,6 +139,11 @@ enum BackupMerge {
 				channel.myInfoChannel = dst
 				live.insert(channel)
 				result.channels += 1
+			}
+			if let node, node.loRaConfig == nil, let lora = src.myInfoNode?.loRaConfig {
+				let copy = NodeBackupManager.copied(lora)
+				copy.loRaConfigNode = node
+				live.insert(copy)
 			}
 		}
 	}

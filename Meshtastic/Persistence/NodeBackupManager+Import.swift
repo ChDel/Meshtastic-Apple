@@ -11,6 +11,22 @@ extension NodeBackupManager {
 
 	// MARK: - Import Helpers
 
+	/// Runs `work` on `context` with autosave off, then turns autosave back as it was. When `work`
+	/// throws, what it left unsaved is rolled back first, before anything else can touch the
+	/// context: autosave would otherwise store part of a backup the user was told wasn't restored,
+	/// or, after a failed save, try that save again with every later save of the context.
+	nonisolated static func importWithoutAutosave(into context: ModelContext, _ work: () throws -> Void) throws {
+		let hadAutosave = context.autosaveEnabled
+		context.autosaveEnabled = false
+		defer { context.autosaveEnabled = hadAutosave }
+		do {
+			try work()
+		} catch {
+			context.rollback()
+			throw error
+		}
+	}
+
 	/// With `existing`, nodes the live store already has are kept as they are and returned in the
 	/// map, so the rows imported after them link to the live node.
 	nonisolated static func importNodes(from backupContext: ModelContext, into liveContext: ModelContext, existing: StoreMergeIndex? = nil) throws -> [Int64: NodeInfoEntity] {
@@ -125,11 +141,15 @@ extension NodeBackupManager {
 		}
 	}
 
+	/// With `existing`, a message the live store has already, or one copied before it, is skipped.
+	/// A message is its sender and packet id (`listID`, what the unique `messageKey` holds): a
+	/// packet id alone isn't unique, so another sender's message with the same id is kept (T462).
 	nonisolated static func importMessages(from backupContext: ModelContext, into liveContext: ModelContext, usersByNum: [Int64: UserEntity], existing: StoreMergeIndex? = nil) throws {
 		let backupMessages = try backupContext.fetch(FetchDescriptor<MessageEntity>())
+		var knownKeys = existing?.messageKeys ?? []
 		for src in backupMessages {
-			// messageId is unique, so a second copy would overwrite the live one on save.
-			if existing?.messageIds.contains(src.messageId) == true { continue }
+			// A second row with a live row's `messageKey` would overwrite it on save.
+			if existing != nil, !knownKeys.insert(src.listID).inserted { continue }
 			let dst = copied(src)
 			if let fromNum = src.fromUser?.num, let liveUser = usersByNum[fromNum] {
 				dst.fromUser = liveUser

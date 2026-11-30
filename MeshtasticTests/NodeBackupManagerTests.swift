@@ -902,3 +902,94 @@ struct NodeBackupManagerTests {
 	}
 
 }
+
+// MARK: - Channel key check after a restore (T462)
+
+extension NodeBackupManagerTests {
+
+	/// A restored store with one message, with a channel key as a build of the multi-radio branch
+	/// writes it, or without as `main` does.
+	private func makeRestoredStore(channelKey: String?) throws -> ModelContainer {
+		let container = try makeContainer()
+		let context = ModelContext(container)
+		let message = MessageEntity()
+		message.messageId = 1
+		message.channelKey = channelKey
+		context.insert(message)
+		try context.save()
+		return container
+	}
+
+	@Test("after a restore the channel key check runs on the restored store, and one from main isn't marked (T462)")
+	@MainActor
+	func testRestoreRechecksChannelKeys() async throws {
+		let suiteName = "NodeBackupManagerTests-\(UUID().uuidString)"
+		let defaults = try #require(UserDefaults(suiteName: suiteName))
+		defer { defaults.removePersistentDomain(forName: suiteName) }
+		// As the replaced store left them: checked, and its conversations kept by key.
+		defaults.channelConversationsKeyCheckDone = true
+		defaults.channelConversationsKeptByKey = true
+
+		let fromMain = try makeRestoredStore(channelKey: nil)
+		await NodeBackupManager.recheckChannelKeys(using: MeshPackets(modelContainer: fromMain), defaults: defaults)
+		#expect(!defaults.channelConversationsKeptByKey)
+		#expect(defaults.channelConversationsKeyCheckDone)
+
+		let fromBranch = try makeRestoredStore(channelKey: "c3:open:Here")
+		await NodeBackupManager.recheckChannelKeys(using: MeshPackets(modelContainer: fromBranch), defaults: defaults)
+		#expect(defaults.channelConversationsKeptByKey)
+		#expect(defaults.channelConversationsKeyCheckDone)
+	}
+
+	@Test("A restore that fails part way leaves nothing unsaved for autosave to store")
+	@MainActor
+	func testFailedImportIsRolledBack() throws {
+		struct ImportFailed: Error {}
+		let container = try makeContainer()
+		let context = container.mainContext
+		context.autosaveEnabled = true
+
+		#expect(throws: ImportFailed.self) {
+			try NodeBackupManager.importWithoutAutosave(into: context) {
+				let node = NodeInfoEntity()
+				node.num = 42
+				context.insert(node)
+				throw ImportFailed()
+			}
+		}
+
+		#expect(!context.hasChanges)
+		#expect(context.autosaveEnabled)
+		try context.save()
+		#expect(try ModelContext(container).fetchCount(FetchDescriptor<NodeInfoEntity>()) == 0)
+	}
+
+	@Test("After a restore the store's own radio is the restored backup's, not the replaced store's (T462)")
+	@MainActor
+	func testRestoreRecordsTheRestoredRadio() async throws {
+		let suiteName = "NodeBackupManagerTests-\(UUID().uuidString)"
+		let defaults = try #require(UserDefaults(suiteName: suiteName))
+		defer { defaults.removePersistentDomain(forName: suiteName) }
+		let radioA: Int64 = 0x0A0A_0A0A
+		let radioB: Int64 = 0x0B0B_0B0B
+		// The replaced store was A's.
+		BackfillOwner.record(radioA, peripheralId: "radio-a", in: defaults)
+		// B's restored backup, which holds a row for A it never kept data for.
+		let container = try makeContainer()
+		let context = ModelContext(container)
+		for (num, peripheralId) in [(radioA, "radio-a"), (radioB, "radio-b")] {
+			let myInfo = MyInfoEntity()
+			myInfo.myNodeNum = num
+			myInfo.peripheralId = peripheralId
+			context.insert(myInfo)
+		}
+		try context.save()
+		#expect(try UserRadios.nodeNums(in: context, owner: BackfillOwner.current(in: defaults).nodeNum) == [radioA])
+
+		await NodeBackupManager.recordRestoredRadio(radioB, using: MeshPackets(modelContainer: container), defaults: defaults)
+
+		#expect(BackfillOwner.current(in: defaults) == BackfillOwner.Radio(nodeNum: radioB, peripheralId: "radio-b"))
+		#expect(try UserRadios.nodeNums(in: context, owner: BackfillOwner.current(in: defaults).nodeNum) == [radioB])
+	}
+
+}

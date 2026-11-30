@@ -74,6 +74,8 @@ After Siri reads messages aloud, they are automatically marked as read so they n
 
 When a Meshtastic device connects during a CarPlay session and no Live Activity is running, a **mesh status Live Activity** starts automatically (iOS only, not available on macOS). It shows the connection, nodes online, unread messages and the radio's battery. On iOS 26 it appears on the CarPlay Dashboard as well as the Lock Screen and Dynamic Island.
 
+With more than one radio, it shows the radio chosen for CarPlay and Siri, starts when that radio connects, and waits while none is chosen. The connection, nodes online and battery are that radio's. The unread count is the app's, which with several radios connected counts every radio's messages. Disconnecting or removing that radio ends it. Choosing another radio for CarPlay and Siri during the drive ends it too, and a new one starts for the radio you chose, right away if it's connected or once it connects; a Live Activity you started yourself is left as it is. Other Live Activities, and the widgets, show the radio that connected first (see [Managing Multiple Radios](bluetooth.md#managing-multiple-radios)).
+
 When CarPlay disconnects, the Live Activity it started ends. A Live Activity you started yourself — mesh status or tracking a node — keeps running. See [Live Activity](bluetooth.md#live-activity).
 
 > **Tip —** For implementation details and component architecture, see the [CarPlay Developer Guide](../developer/carplay.md).

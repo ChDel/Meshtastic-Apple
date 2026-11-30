@@ -34,26 +34,130 @@ struct StoredRadio: Equatable, Sendable {
 	let name: String
 }
 
+/// Which `MyInfoEntity` rows are the user's radios, from any context: every radio connected with
+/// this version (`lastConnected`), every radio with observations (a merged backup's), and the
+/// store's own radio while it has a row (the recorded `BackfillOwner`: the radio the rows from
+/// before feature 022 belong to, recorded at launch only while they wait for it). Before its
+/// first connect since the update the store's own radio has neither, yet a store upgraded from
+/// `main` is its data: a new radio connecting makes the store hold two (D-21, T462). A store from
+/// an older version can hold stray rows of radios it never kept data for; those don't count, so a
+/// single-radio user stays a single-radio user (T462). A stray row is never the store's own radio,
+/// and an owner left over after Clear App Data has no row. The preferred radio `BackfillOwner`
+/// falls back to when none is recorded doesn't count: it can be a radio whose first connect failed
+/// before it got any data.
+///
+/// Decided by predicates and counts, so it's what's saved (and the context's own unsaved
+/// changes): a long-lived context's copy of a row can predate its first connect. `owner` stands
+/// in for the recorded owner, which is read from the app's defaults when it's nil.
+enum UserRadios {
+
+	/// The user's radios' node numbers.
+	static func nodeNums(in context: ModelContext, owner: Int64? = nil) throws -> Set<Int64> {
+		let owner = owner ?? BackfillOwner.recordedNodeNum()
+		let connected = try connectedNums(in: context)
+		let others = try notConnectedNums(in: context).subtracting(connected).filter { num in
+			try num == owner || hasObservations(num, in: context)
+		}
+		return connected.union(others)
+	}
+
+	/// The user's radios' rows.
+	static func myInfos(in context: ModelContext, owner: Int64? = nil) throws -> [MyInfoEntity] {
+		let nums = try nodeNums(in: context, owner: owner)
+		guard !nums.isEmpty else { return [] }
+		return try context.fetch(FetchDescriptor<MyInfoEntity>()).filter { nums.contains($0.myNodeNum) }
+	}
+
+	/// Whether the store holds more than one of the user's radios, counting `radioNum`: a radio
+	/// connected now, which the rule doesn't count yet while its first connect since the update
+	/// runs. One row or none answers from a single count, since this runs for every channel row.
+	/// A fetch that fails answers no, as one radio.
+	static func areSeveral(in context: ModelContext, counting radioNum: Int64? = nil, owner: Int64? = nil) -> Bool {
+		guard ((try? context.fetchCount(FetchDescriptor<MyInfoEntity>())) ?? 0) > 1 else { return false }
+		var nums = (try? connectedNums(in: context)) ?? []
+		if let radioNum, radioNum != 0 {
+			nums.insert(radioNum)
+		}
+		guard nums.count < 2 else { return true }
+		let owner = owner ?? BackfillOwner.recordedNodeNum()
+		for num in ((try? notConnectedNums(in: context)) ?? []).subtracting(nums) {
+			guard num == owner || (try? hasObservations(num, in: context)) == true else { continue }
+			nums.insert(num)
+			if nums.count > 1 { return true }
+		}
+		return false
+	}
+
+	/// Whether `radioNum` is one of the user's radios only as the store's own radio: it has a row,
+	/// but hasn't connected with this version and has no observations. That's a store from `main`
+	/// whose backfill found no remote nodes, and also a radio whose first connect failed before it
+	/// got any data (`MeshPackets.keepsBackfillOwner` tells them apart). A fetch that fails
+	/// answers yes.
+	static func countsOnlyAsOwner(_ radioNum: Int64, in context: ModelContext) -> Bool {
+		guard radioNum != 0 else { return false }
+		var connected = FetchDescriptor<MyInfoEntity>(predicate: #Predicate { $0.myNodeNum == radioNum && $0.lastConnected != nil })
+		connected.fetchLimit = 1
+		var notConnected = FetchDescriptor<MyInfoEntity>(predicate: #Predicate { $0.myNodeNum == radioNum && $0.lastConnected == nil })
+		notConnected.fetchLimit = 1
+		do {
+			guard try context.fetchCount(connected) == 0, try context.fetchCount(notConnected) > 0 else { return false }
+			return try !hasObservations(radioNum, in: context)
+		} catch {
+			return true
+		}
+	}
+
+	/// Whether messages are credited to `radioNum` (`localNodeNum`): ones it received or sent, or
+	/// ones from before feature 022 that the backfill gave it as the store's own radio. A radio's
+	/// own readings and position don't count: a first connect stores them before anything else, so
+	/// a radio whose first connect failed then has them too. Not for a view's render: with none,
+	/// the table is read through. A fetch that fails answers yes.
+	static func holdsMessages(of radioNum: Int64, in context: ModelContext) -> Bool {
+		guard radioNum != 0 else { return false }
+		var messages = FetchDescriptor<MessageEntity>(predicate: #Predicate { $0.localNodeNum == radioNum })
+		messages.fetchLimit = 1
+		return ((try? context.fetchCount(messages)) ?? 1) > 0
+	}
+
+	private static func connectedNums(in context: ModelContext) throws -> Set<Int64> {
+		let rows = FetchDescriptor<MyInfoEntity>(predicate: #Predicate { $0.myNodeNum != 0 && $0.lastConnected != nil })
+		return Set(try context.fetch(rows).map(\.myNodeNum))
+	}
+
+	private static func notConnectedNums(in context: ModelContext) throws -> Set<Int64> {
+		let rows = FetchDescriptor<MyInfoEntity>(predicate: #Predicate { $0.myNodeNum != 0 && $0.lastConnected == nil })
+		return Set(try context.fetch(rows).map(\.myNodeNum))
+	}
+
+	private static func hasObservations(_ radioNum: Int64, in context: ModelContext) throws -> Bool {
+		var observed = FetchDescriptor<NodeObservationEntity>(predicate: #Predicate { $0.radioNum == radioNum })
+		observed.fetchLimit = 1
+		return try context.fetchCount(observed) > 0
+	}
+}
+
 extension MeshPackets {
 
-	/// The user's radios whose data is in the store: every radio connected with this version
-	/// (`lastConnected`), and every radio with observations (a merged backup's). A store from an
-	/// older version can hold stray `MyInfoEntity` rows of radios it never kept data for; those
-	/// don't count, so a single-radio user stays a single-radio user.
+	/// The user's radios whose data is in the store (`UserRadios`).
 	func storedRadios() -> [StoredRadio] {
-		let myInfos = (try? modelContext.fetch(FetchDescriptor<MyInfoEntity>())) ?? []
-		return myInfos.compactMap { myInfo in
+		((try? UserRadios.myInfos(in: modelContext)) ?? []).map { myInfo in
 			let num = myInfo.myNodeNum
-			guard num != 0 else { return nil }
-			if myInfo.lastConnected == nil {
-				var observed = FetchDescriptor<NodeObservationEntity>(predicate: #Predicate { $0.radioNum == num })
-				observed.fetchLimit = 1
-				guard ((try? modelContext.fetchCount(observed)) ?? 0) > 0 else { return nil }
-			}
 			let user = myInfo.myInfoNode?.user
 			return StoredRadio(nodeNum: num, name: user?.longName ?? user?.shortName ?? myInfo.bleName ?? num.toHex())
 		}
 		.sorted { $0.nodeNum < $1.nodeNum }
+	}
+
+	/// Whether `BackfillOwner` stays recorded for `radioNum` once nothing is left to backfill (T462):
+	/// the user's radios count it only as the store's own radio (`UserRadios.countsOnlyAsOwner`)
+	/// and messages are credited to it (`UserRadios.holdsMessages`), as in a store from `main`
+	/// whose backfill found no remote nodes. Let go, it would count as a stray row and its messages
+	/// would show with another radio's. A radio without messages is let go, so one whose first
+	/// connect failed doesn't stay one of the user's radios; a store from `main` without messages
+	/// or remote nodes then shows its radio's own readings and positions with another radio's.
+	/// Read with this actor's own pending writes; only at a join, never while a view renders.
+	func keepsBackfillOwner(_ radioNum: Int64) -> Bool {
+		UserRadios.countsOnlyAsOwner(radioNum, in: modelContext) && UserRadios.holdsMessages(of: radioNum, in: modelContext)
 	}
 
 	/// Whether the store holds data of a radio other than `radioNum` that `storedRadios` doesn't
@@ -83,11 +187,11 @@ extension MeshPackets {
 	}
 
 	/// Whether `radioNum` is the radio the store's rows from before feature 022 belong to
-	/// (`backfillOwner`) and some still wait for the backfill (review V28-3). Before its first
-	/// connect since the update it has no `lastConnected` and no observations, so `storedRadios`
-	/// doesn't count it, but the store is its data: removing it clears the store, or its old rows
-	/// would stay with no radio and go to the next radio to join. A ghost after Clear App Data has
-	/// nothing pending, and a stray radio row isn't the owner.
+	/// (`backfillOwner`) and some still wait for the backfill (review V28-3). The store is its data:
+	/// removing it clears the store, or its old rows would stay with no radio and go to the next
+	/// radio to join. `storedRadios` counts it only while it has a row (`UserRadios`), which a
+	/// radio connecting for the first time hasn't got yet. A ghost after Clear App Data has nothing
+	/// pending, and a stray radio row isn't the owner.
 	func ownsPendingBackfill(_ radioNum: Int64, backfillOwner: Int64) -> Bool {
 		radioNum != 0 && backfillOwner == radioNum && hasPendingBackfill()
 	}
@@ -210,8 +314,8 @@ extension MeshPackets {
 	/// once one radio is left, or in no channel at all.
 	private func deleteMessagesOfRadio(_ radioNum: Int64, keepingChannelsOf others: Set<Int64>, moveKept: Bool = false, preferredRadio: Int64) throws -> Int {
 		// Keys from each radio's LoRa settings, and the keys stored on its channels: a radio only
-		// a merged backup knows has no LoRa settings in the store, but its channels keep their
-		// keys (T177). Both as saved (review V25-1): this context's channels can predate a
+		// a merged backup knows may have no LoRa settings in the store, but its channels keep
+		// their keys (T177). Both as saved (review V25-1): this context's channels can predate a
 		// rename, key change or QR import the main context saved, and these decide which
 		// messages stay and where they move.
 		let container = modelContext.container

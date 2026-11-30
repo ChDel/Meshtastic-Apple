@@ -135,10 +135,24 @@ extension AccessoryManager {
 		}
 		if await removeData(ofRemovedRadio: radioNum, wasConnected: wasConnected, backfillOwner: backfillOwner) {
 			Logger.data.info("🗑️ [MultiRadio] Removed the only radio \(radioNum.toHex(), privacy: .public): app data erased as Clear App Data does")
+		} else {
+			await reconcileChannelConversationsOfRadioLeft()
 		}
 		// A service that used it asks for another when several radios remain (W-15).
 		clearServiceRadios(pointingAt: radioNum)
 		await refreshKnownRadios()
+	}
+
+	/// Once a removal leaves the store with one of the user's radios, `main`'s reconcile is back
+	/// for it (T462). It runs now, so the conversations several radios kept by key settle per
+	/// channel and the channel list is right without waiting for the radio's next connect or
+	/// channel save. It needn't be connected: the settle needs only its channels' saved keys
+	/// (`ChannelConversations.settleOneRadio`), and `main`'s reconcile its saved channels and LoRa
+	/// settings.
+	private func reconcileChannelConversationsOfRadioLeft() async {
+		let radios = await MeshPackets.shared.storedRadios()
+		guard radios.count == 1, let radioLeft = radios.first?.nodeNum else { return }
+		await reconcileChannelConversations(radioNum: radioLeft)
 	}
 
 	/// Removes the data of `radioNum`, which is offline now, holding the handshake gate (review
@@ -199,8 +213,8 @@ extension AccessoryManager {
 	/// restore) is only forgotten (review V27-4): clearing would only recreate the container.
 	/// The store has the radio when `storedRadios` counts it, when it was connected (still in its
 	/// first download it has stored nothing yet), or when the store's rows from before feature 022
-	/// are its own and wait for the backfill (`ownsPendingBackfill`, review V28-3): before its
-	/// first connect since the update `storedRadios` doesn't count it.
+	/// are its own and wait for the backfill (`ownsPendingBackfill`, review V28-3): `storedRadios`
+	/// counts it only while it has a row (`UserRadios`).
 	// swiftlint:disable:next function_parameter_count
 	nonisolated static func removalClearsStore(
 		_ radioNum: Int64,

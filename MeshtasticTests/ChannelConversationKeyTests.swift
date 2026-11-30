@@ -13,6 +13,20 @@ import SwiftData
 import Testing
 @testable import Meshtastic
 
+/// A defaults suite of a test's own, so the app's defaults aren't touched; removed after the test.
+struct TestDefaults {
+	let name = "MeshtasticTests-\(UUID().uuidString)"
+	let store: UserDefaults
+
+	init() throws {
+		store = try #require(UserDefaults(suiteName: name))
+	}
+
+	func remove() {
+		store.removePersistentDomain(forName: name)
+	}
+}
+
 @Suite("Channel conversations across radios")
 struct ChannelConversationKeyTests {
 
@@ -28,8 +42,10 @@ struct ChannelConversationKeyTests {
 	}
 
 	/// A radio on `preset` with the default unnamed primary and the given named secondaries.
+	/// Connected with this version unless `connected` is false: then it's a stray radio row from
+	/// an older version, which isn't one of the user's radios (`UserRadios`).
 	@discardableResult
-	func makeRadio(_ num: Int64, preset: Int32, secondaries: [Int32: String] = [:], in context: ModelContext) -> MyInfoEntity {
+	func makeRadio(_ num: Int64, preset: Int32, secondaries: [Int32: String] = [:], connected: Bool = true, in context: ModelContext) -> MyInfoEntity {
 		let node = NodeInfoEntity()
 		node.num = num
 		node.id = num
@@ -42,6 +58,7 @@ struct ChannelConversationKeyTests {
 		let myInfo = MyInfoEntity()
 		myInfo.myNodeNum = num
 		myInfo.myInfoNode = node
+		myInfo.lastConnected = connected ? .now : nil
 		context.insert(myInfo)
 		let primary = ChannelEntity()
 		primary.index = 0
@@ -231,7 +248,10 @@ struct ChannelConversationKeyTests {
 		insertMessage(2, at: 2, key: "c1:open:Here", radio: radioA, in: context)
 		try context.save()
 
-		await MeshPackets(modelContainer: context.container).upgradeChannelData()
+		// Its own defaults: the launch check marks a store with keys (T462).
+		let defaults = try TestDefaults()
+		defer { defaults.remove() }
+		await MeshPackets(modelContainer: context.container).upgradeChannelData(defaults: defaults.store)
 
 		let keys = try ModelContext(context.container).fetch(FetchDescriptor<MessageEntity>(sortBy: [SortDescriptor(\.messageId)])).map(\.channelKey)
 		#expect(keys == ["c3:open:Elsewhere", "c3:open:Here"])

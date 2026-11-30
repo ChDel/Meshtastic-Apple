@@ -36,6 +36,8 @@ struct ChannelMessageQueryTests {
 		let myInfo = MyInfoEntity()
 		myInfo.myNodeNum = num
 		myInfo.myInfoNode = node
+		// Connected with this version, so it's one of the user's radios (`UserRadios`).
+		myInfo.lastConnected = .now
 		context.insert(myInfo)
 		let primary = ChannelEntity()
 		primary.index = 0
