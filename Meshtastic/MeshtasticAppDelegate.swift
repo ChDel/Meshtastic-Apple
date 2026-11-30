@@ -153,7 +153,7 @@ class MeshtasticAppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificat
 			}
 		case "messageNotification.thumbsUpAction":
 			if let replyID = userInfo["replyMessageId"] as? Int64 ?? userInfo["messageId"] as? Int64,
-			   let channel = ChannelConversations.replyChannel(forMessageId: replyID, in: PersistenceController.shared.context) {
+			   let channel = ChannelConversations.replyChannel(forMessageId: replyID, viaRadio: userInfo["radioNum"] as? Int64, in: PersistenceController.shared.context) {
 				Task {
 					do {
 						try await AccessoryManager.shared.sendMessage(
@@ -172,7 +172,7 @@ class MeshtasticAppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificat
 			}
 		case "messageNotification.thumbsDownAction":
 			if let replyID = userInfo["replyMessageId"] as? Int64 ?? userInfo["messageId"] as? Int64,
-			   let channel = ChannelConversations.replyChannel(forMessageId: replyID, in: PersistenceController.shared.context) {
+			   let channel = ChannelConversations.replyChannel(forMessageId: replyID, viaRadio: userInfo["radioNum"] as? Int64, in: PersistenceController.shared.context) {
 				Task {
 					do {
 						try await AccessoryManager.shared.sendMessage(
@@ -192,7 +192,7 @@ class MeshtasticAppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificat
 		case "messageNotification.replyInputAction":
 			if let userInput = (response as? UNTextInputNotificationResponse)?.userText,
 			   let replyID = userInfo["replyMessageId"] as? Int64 ?? userInfo["messageId"] as? Int64,
-			   let channel = ChannelConversations.replyChannel(forMessageId: replyID, in: PersistenceController.shared.context) {
+			   let channel = ChannelConversations.replyChannel(forMessageId: replyID, viaRadio: userInfo["radioNum"] as? Int64, in: PersistenceController.shared.context) {
 				Task {
 					do {
 						try await AccessoryManager.shared.sendMessage(

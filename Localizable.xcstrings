@@ -93805,6 +93805,9 @@
         }
       }
     },
+    "Archived, on none of your radios" : {
+
+    },
     "Are you sure you want to delete this message?" : {
       "localizations" : {
         "da" : {
@@ -326640,6 +326643,9 @@
           }
         }
       }
+    },
+    "This channel is on none of your radios. Its messages are kept here, but you can't send to it. Add the channel to one of your radios to pick up the conversation." : {
+
     },
     "This connected device does not support packet signature verification." : {
       "comment" : "Summary shown when the connected radio lacks XEdDSA packet signature verification.",

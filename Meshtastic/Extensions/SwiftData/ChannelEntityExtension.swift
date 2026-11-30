@@ -15,12 +15,13 @@ extension ChannelEntity {
 	/// change saved elsewhere. With one radio the query doesn't use the key, so it isn't read
 	/// (review V24-3).
 	///
-	/// An archived conversation (#2942, a negative key) is on no radio: its messages are the
-	/// ones stored under its key.
+	/// An archived conversation (a negative index) is on none of the user's radios: `main`'s
+	/// archive (#2942) is the messages stored under its key, and a channel none of several radios
+	/// has (`ChannelArchive`, T461) is the messages with its channel key.
 	@MainActor
 	func messageQuery(context: ModelContext) -> ChannelMessageQuery {
 		guard self.index >= 0 else {
-			return ChannelMessageQuery(channelIndex: self.index, channelKey: nil, radioNum: 0, multiRadio: false)
+			return ChannelMessageQuery(channelIndex: self.index, channelKey: self.channelKey, radioNum: 0, multiRadio: self.channelKey != nil)
 		}
 		let radioNum = self.myInfoChannel?.myNodeNum ?? 0
 		let multiRadio = ChannelMessageQuery.isMultiRadio(in: context)

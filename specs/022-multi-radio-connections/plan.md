@@ -538,6 +538,13 @@ the slowest 0.36 s, in the background pass only.
   chosen for TAK, CarPlay & Siri and the Watch (the Choose Radios sheet, W-15).
 - The Mac uses the iPhone and iPad one-window model until layer 3 (`RadioWindows.areEnabled` off
   until then, V55-3), with its own pass on the Mac.
+- The Archived list with several radios (D-23, T461): `main`'s reconcile stays off, and a channel
+  none of the radios has (every radio the app keeps, connected or not) is listed under Archived,
+  worked out from their channels (`ChannelArchive`). Nothing moves: a channel back on any radio is
+  back in its conversation. `main`'s archives from before the second radio go back to their
+  channel once a radio has it (`MeshPackets.restoreArchivedConversations`, from the multi-radio
+  branch of `reconcileChannelConversations`). Conversation search follows the conversation's
+  query, and a notification's reply goes to the slot its radio has the channel in now.
 - What users see: several radios connected at once. One radio at a time: as on `main` (D-21).
 
 ### Layer 3: the Mac's windows (T449)

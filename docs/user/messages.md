@@ -31,13 +31,15 @@ A conversation belongs to its channel, not to the slot the channel sits in. A ch
 - Adding the same channel again brings its archived messages back.
 - Direct messages are never archived.
 
-Conversations that were already mixed together before this version stay as they are. With more than one radio, conversations are not archived: they work as described in the next section.
+Conversations that were already mixed together before this version stay as they are. With more than one radio, a channel is archived only when none of your radios has it, as described in the next section.
 
 ### Channels on More Than One Radio
 
 A channel is the same channel on two radios when its name and key match, even if the radios keep it in different slots or use different presets. With more than one radio, a channel's conversation shows its messages from every radio, stored once.
 
-When you change one radio's channel, that radio shows the new channel's conversation. The old channel's messages stay in the conversation of any other radio that still has it, and come back when you change back. Conversations archived while you had one radio stay under **Archived**.
+When you change one radio's channel, that radio shows the new channel's conversation. The old channel's messages stay in the conversation of any other radio that still has it, and come back when you change back.
+
+A channel's conversation is archived when none of your radios has the channel any more, counting the radios that aren't connected right now. It's listed under **Archived** in each radio's channel list, and works like an archived conversation with one radio. As soon as one of your radios has the channel again, the conversation is back in that channel. Conversations archived while you had one radio come back the same way.
 
 When more than one connected radio has the channel, a **Via** control above the message field picks the radio that sends. A number after a radio's name is that radio's slot for the channel, when it differs. Your own messages show **via** and the radio that sent them. Only radios that have the channel are offered. A radio on another preset or region sends on its own mesh.
 
@@ -104,7 +106,7 @@ A direct message is between one of your radios and the other node: only that rad
 
 With one radio, the control doesn't appear and conversations work as before. Retrying a message that failed always uses the radio that sent it.
 
-With more than one radio, a message notification ends with **on** and the radio it came in on, and the Messages badge counts unread direct messages to all of your radios.
+With more than one radio, a message notification ends with **on** and the radio it came in on, and the Messages badge counts unread direct messages to all of your radios. A reply or reaction from a channel message's notification goes out on that channel, wherever the radio keeps it now. Nothing is sent when the radio no longer has the channel.
 
 > **Tip — Sharing your position**
 > The position button in the message field sends your phone's position through the same radio as the message.

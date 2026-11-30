@@ -337,11 +337,16 @@ extension AccessoryManager {
 	///
 	/// Feature 022: the conversation records are one set for the store and the reconcile moves
 	/// every message in a slot, whichever radio stored it, so it runs only while the store knows
-	/// one radio. With more, a channel's messages follow its key instead (`ChannelMessageQuery`).
+	/// one radio. With more, a channel's messages follow its key instead (`ChannelMessageQuery`),
+	/// and a channel none of the radios has is archived without moving anything (`ChannelArchive`,
+	/// T461); this moves `main`'s archives back once one of the radios has their channel again.
 	@MainActor
 	func reconcileChannelConversations(radioNum: Int64, loRaConfig: Config.LoRaConfig? = nil) async {
 		guard !ChannelMessageQuery.isMultiRadio(in: context) else {
-			Logger.data.debug("💬 Not reconciling channel conversations: the store knows more than one radio")
+			let slots = ChannelArchive.radioSlots(container: context.container, radioNum: radioNum, loRaConfig: loRaConfig)
+			await MeshPackets.shared.restoreArchivedConversations(slots: slots, preferredRadio: PreferredRadio.nodeNum)
+			// The Archived list is worked out from the radios' channels, which may have changed.
+			NotificationCenter.default.post(name: .meshMessagesDidChange, object: nil)
 			return
 		}
 		guard let node = getNodeInfo(id: radioNum, context: context),

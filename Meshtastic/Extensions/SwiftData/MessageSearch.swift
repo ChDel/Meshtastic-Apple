@@ -31,6 +31,10 @@ actor MessageSearchActor {
 		try MessageSearch.channelMatches(in: modelContext, channelIndex: channelIndex, query: query)
 	}
 
+	func channelMatches(conversation: Predicate<MessageEntity>, query: String) throws -> [MessageSearchMatch] {
+		try MessageSearch.channelMatches(in: modelContext, conversation: conversation, query: query)
+	}
+
 	func directMatches(userNum: Int64, query: String) throws -> [MessageSearchMatch] {
 		try MessageSearch.directMatches(in: modelContext, userNum: userNum, query: query)
 	}
@@ -69,6 +73,16 @@ enum MessageSearch {
 	// matching the shape ChannelMessageList already ships in its own fetches. Exercised on iOS 26 by
 	// MessageSearchTests (empty and non-empty results), which keeps this shape honest.
 	static func channelMatches(in context: ModelContext, channelIndex: Int32, query: String) throws -> [MessageSearchMatch] {
+		try channelMatches(in: context, conversation: ShownRows.messages(#Predicate<MessageEntity> {
+			$0.channel == channelIndex && $0.toUser == nil && $0.isEmoji == false
+		}), query: query)
+	}
+
+	/// Matches within a channel conversation given as the predicate its message list fetches with
+	/// (`ChannelMessageQuery.messages()`), oldest → newest. Feature 022 (T461): with several radios
+	/// a conversation is its channel key's messages rather than a slot's, and a channel none of
+	/// them has is on no slot at all.
+	static func channelMatches(in context: ModelContext, conversation: Predicate<MessageEntity>, query: String) throws -> [MessageSearchMatch] {
 		let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmed.isEmpty else { return [] }
 		// Fetch the conversation with the SAME scope the message list displays (no payload term),
@@ -76,9 +90,7 @@ enum MessageSearch {
 		// so any message the user can see is a search candidate — the content test is the only
 		// difference, and it runs via `contentMatches` (see its note for why not in the predicate).
 		let descriptor = FetchDescriptor<MessageEntity>(
-			predicate: ShownRows.messages(#Predicate<MessageEntity> {
-				$0.channel == channelIndex && $0.toUser == nil && $0.isEmoji == false
-			}),
+			predicate: conversation,
 			sortBy: [
 				SortDescriptor(\MessageEntity.messageTimestamp, order: .forward),
 				SortDescriptor(\MessageEntity.messageId, order: .forward)
@@ -93,18 +105,22 @@ enum MessageSearch {
 	/// windowed list (newest-first) until the match becomes visible: the match sits at rank
 	/// `newerCount` from the newest message, so a window of `newerCount + 1` includes it.
 	static func channelNewerCount(in context: ModelContext, channelIndex: Int32, than match: MessageSearchMatch) throws -> Int {
+		try channelNewerCount(in: context, conversation: ShownRows.messages(#Predicate<MessageEntity> {
+			$0.channel == channelIndex && $0.toUser == nil && $0.isEmoji == false
+		}), than: match)
+	}
+
+	/// `channelNewerCount` for a conversation given as its message list's predicate (T461).
+	static func channelNewerCount(in context: ModelContext, conversation: Predicate<MessageEntity>, than match: MessageSearchMatch) throws -> Int {
 		let ts = match.timestamp
 		let mid = match.messageId
 		let newerByTimestamp = FetchDescriptor<MessageEntity>(
-			predicate: ShownRows.messages(#Predicate<MessageEntity> {
-				$0.channel == channelIndex && $0.toUser == nil && $0.isEmoji == false && $0.messageTimestamp > ts
-			})
+			predicate: #Predicate<MessageEntity> { conversation.evaluate($0) && $0.messageTimestamp > ts }
 		)
 		let sameTimestampNewerId = FetchDescriptor<MessageEntity>(
-			predicate: ShownRows.messages(#Predicate<MessageEntity> {
-				$0.channel == channelIndex && $0.toUser == nil && $0.isEmoji == false
-					&& $0.messageTimestamp == ts && $0.messageId > mid
-			})
+			predicate: #Predicate<MessageEntity> {
+				conversation.evaluate($0) && $0.messageTimestamp == ts && $0.messageId > mid
+			}
 		)
 		return try context.fetchCount(newerByTimestamp) + context.fetchCount(sameTimestampNewerId)
 	}

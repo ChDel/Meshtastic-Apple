@@ -19,7 +19,12 @@ import SwiftData
 /// this radio's rows in the slot the backfill hasn't keyed yet. Without a key yet, it's this
 /// radio's messages in this slot. With one radio shown (`ShownRadio`, D-21) a conversation holds
 /// only the rows that radio received. Messages `main`'s reconcile archived (a negative slot) are
-/// in the Archived list, not in a channel that has their key again.
+/// in the Archived list, not in a channel that has their key again, until `ChannelArchive` moves
+/// them back.
+///
+/// A negative `channelIndex` is an archived conversation, on none of the user's radios, so no
+/// radio or shown radio scopes it: `main`'s archive (no key) is the rows stored under its key, and
+/// a channel none of several radios has (`ChannelArchive`, with its key) is the rows with its key.
 ///
 /// Channel-change rows from earlier builds (`MessageEntity.SystemEvent`) are left out until the
 /// backfill removes them.
@@ -36,6 +41,16 @@ struct ChannelMessageQuery {
 		return #Predicate<MessageEntity> { $0.channelKey == key && $0.channel >= 0 }
 	}
 
+	/// An archived conversation's rows, nil for a channel on a radio.
+	private var archive: Predicate<MessageEntity>? {
+		guard channelIndex < 0 else { return nil }
+		guard let key = channelKey else {
+			let channelIndex = channelIndex
+			return #Predicate<MessageEntity> { $0.channel == channelIndex }
+		}
+		return Self.withKey(key)
+	}
+
 	/// This radio's rows in the slot that have no key yet (the backfill hasn't reached them).
 	private func unkeyedInSlot() -> Predicate<MessageEntity> {
 		let channelIndex = channelIndex
@@ -49,6 +64,12 @@ struct ChannelMessageQuery {
 	func messages(unreadOnly: Bool = false) -> Predicate<MessageEntity> {
 		let channelIndex = channelIndex
 		let radioNum = radioNum
+		if let archive {
+			let base = #Predicate<MessageEntity> {
+				$0.toUser == nil && $0.isEmoji == false && $0.systemEvent == 0 && (!unreadOnly || $0.read == false)
+			}
+			return #Predicate<MessageEntity> { archive.evaluate($0) && base.evaluate($0) }
+		}
 		guard multiRadio else {
 			return #Predicate<MessageEntity> {
 				$0.channel == channelIndex && $0.toUser == nil && $0.isEmoji == false && $0.systemEvent == 0
@@ -77,6 +98,13 @@ struct ChannelMessageQuery {
 	func tapbacks(to messageIDs: [Int64]) -> Predicate<MessageEntity> {
 		let channelIndex = channelIndex
 		let radioNum = radioNum
+		if let archive {
+			return #Predicate<MessageEntity> { message in
+				archive.evaluate(message)
+				&& message.isEmoji == true
+				&& messageIDs.contains(message.replyID)
+			}
+		}
 		guard multiRadio else {
 			return #Predicate<MessageEntity> { message in
 				message.channel == channelIndex
@@ -104,6 +132,9 @@ struct ChannelMessageQuery {
 	func unreadCandidates() -> Predicate<MessageEntity> {
 		let channelIndex = channelIndex
 		let radioNum = radioNum
+		if let archive {
+			return #Predicate<MessageEntity> { archive.evaluate($0) && $0.isEmoji == false && $0.read == false }
+		}
 		guard multiRadio else {
 			return #Predicate<MessageEntity> { msg in
 				msg.channel == channelIndex && msg.isEmoji == false && msg.read == false

@@ -20,6 +20,9 @@ struct ChannelList: View {
 	@State private var isPresentingTraceRouteSentAlert = false
 	@State private var showingHelp = false
 	@State private var archivedConversations: [ChannelConversationRecord] = []
+	/// With several radios, the channels none of them has (`ChannelArchive`, T461).
+	@State private var archivedChannels: [ChannelArchive.Entry] = []
+	@State private var severalRadios = false
 
 	private var visibleChannels: [ChannelEntity] {
 		guard let myInfo = node?.myInfo else { return [] }
@@ -125,7 +128,7 @@ struct ChannelList: View {
 				}
 
 				if isArchived {
-					Text("Archived, no longer on the radio")
+					(severalRadios ? Text("Archived, on none of your radios") : Text("Archived, no longer on the radio"))
 						.font(.caption)
 						.foregroundColor(.onSurfaceVariant)
 				}
@@ -190,11 +193,10 @@ struct ChannelList: View {
 			}
 	}
 
-	/// A conversation whose channel has left the radio. Read only, so the only action is
-	/// deleting it.
+	/// A conversation whose channel has left the radio, or with several radios is on none of
+	/// them. Read only, so the only action is deleting it.
 	@ViewBuilder
-	private func makeArchivedListItem(myInfo: MyInfoEntity, record: ChannelConversationRecord) -> some View {
-		let channel = ChannelConversations.archivedChannel(for: record)
+	private func makeArchivedListItem(myInfo: MyInfoEntity, channel: ChannelEntity) -> some View {
 		let summary = channel.listSummary(context: PersistenceController.shared.context)
 		makeChannelRow(myInfo: myInfo, channel: channel, summary: summary)
 			.alignmentGuide(.listRowSeparatorLeading) {
@@ -211,6 +213,12 @@ struct ChannelList: View {
 			}
 	}
 
+	private func reloadArchive() {
+		archivedConversations = ChannelConversations.archivedConversations(in: context)
+		archivedChannels = ChannelArchive.entries(in: context)
+		severalRadios = ChannelMessageQuery.isMultiRadio(in: context)
+	}
+
 	var body: some View {
 		VStack {
 			// Display Contacts for the rest of the non admin channels
@@ -220,10 +228,13 @@ struct ChannelList: View {
 						makeChannelListItem(node: node, myInfo: myInfo, channel: channel)
 					}
 					// After every live channel, whatever their slots.
-					if !archivedConversations.isEmpty {
+					if !archivedConversations.isEmpty || !archivedChannels.isEmpty {
 						Section("Archived") {
 							ForEach(archivedConversations, id: \.key) { record in
-								makeArchivedListItem(myInfo: myInfo, record: record)
+								makeArchivedListItem(myInfo: myInfo, channel: ChannelConversations.archivedChannel(for: record))
+							}
+							ForEach(archivedChannels, id: \.key) { entry in
+								makeArchivedListItem(myInfo: myInfo, channel: ChannelArchive.channel(for: entry))
 							}
 						}
 					}
@@ -238,9 +249,13 @@ struct ChannelList: View {
 					Button(role: .destructive) {
 						guard let channel = channelToDeleteMessages else { return }
 						let key = channel.index
+						// A channel none of several radios has carries its channel key.
+						let archivedChannelKey = key < 0 ? channel.channelKey : nil
 						let query = channel.messageQuery(context: context)
 						Task {
-							if key < 0 {
+							if let archivedChannelKey {
+								await MeshPackets.shared.deleteArchivedChannel(key: archivedChannelKey)
+							} else if key < 0 {
 								await MeshPackets.shared.deleteArchivedConversation(key: key)
 							} else {
 								await MeshPackets.shared.deleteChannelMessages(query: query)
@@ -248,7 +263,7 @@ struct ChannelList: View {
 							await MainActor.run {
 								channelToDeleteMessages = nil
 								if channelSelection?.index == key && key < 0 { channelSelection = nil }
-								archivedConversations = ChannelConversations.archivedConversations(in: context)
+								reloadArchive()
 							}
 						}
 					} label: {
@@ -263,13 +278,14 @@ struct ChannelList: View {
 			}
 			Spacer()
 		}
-		.task { archivedConversations = ChannelConversations.archivedConversations(in: context) }
-		// A reconcile posts this after it moves messages, as do new messages and deletes.
+		.task { reloadArchive() }
+		// A reconcile posts this after it moves messages, as do new messages and deletes. With
+		// several radios it's posted after their channels change too.
 		.onReceive(
 			NotificationCenter.default.publisher(for: .meshMessagesDidChange)
 				.debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)
 		) { _ in
-			archivedConversations = ChannelConversations.archivedConversations(in: context)
+			reloadArchive()
 		}
 		.hostedSheet(isPresented: $showingHelp) {
 			ChannelsHelp()

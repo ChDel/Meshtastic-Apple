@@ -362,8 +362,10 @@ struct ChannelMessageList: View {
 			}
 			if isArchived {
 				// Body text rather than a disabled composer, which would read as "not connected
-				// yet" and be skipped by VoiceOver.
-				Text("This channel is no longer on your radio. Its messages are kept here, but you can't send to it. Add the channel again to pick up the conversation.")
+				// yet" and be skipped by VoiceOver. With several radios, it's on none of them (T461).
+				(ownRadioNums.count > 1
+					? Text("This channel is on none of your radios. Its messages are kept here, but you can't send to it. Add the channel to one of your radios to pick up the conversation.")
+					: Text("This channel is no longer on your radio. Its messages are kept here, but you can't send to it. Add the channel again to pick up the conversation."))
 					.font(.footnote)
 					.foregroundColor(.onSurfaceVariant)
 					.frame(maxWidth: .infinity, alignment: .leading)
@@ -448,7 +450,8 @@ private extension ChannelMessageList {
 	/// refresh replaced), and that showed the old channel's messages after the change. With one
 	/// radio the query doesn't use the key, so the store isn't read (review V24-3).
 	var savedChannelKey: String? {
-		guard ownRadioNums.count > 1 else { return channel.channelKey }
+		// An archived conversation is on no radio's channel list.
+		guard ownRadioNums.count > 1, channel.index >= 0 else { return channel.channelKey }
 		return MultiRadioBackfill.storedChannelKeys(for: myInfo.myNodeNum, container: context.container)[channel.index] ?? channel.channelKey
 	}
 
@@ -562,7 +565,8 @@ private extension ChannelMessageList {
 		let actor = searchActor ?? MessageSearchActor(modelContainer: context.container)
 		searchActor = actor
 		do {
-			let matches = try await actor.channelMatches(channelIndex: channel.index, query: query)
+			// What the conversation shows: with several radios its channel key's messages (T461).
+			let matches = try await actor.channelMatches(conversation: self.query.messages(), query: query)
 			// A query change or conversation switch can cancel us while the actor fetch runs.
 			guard !Task.isCancelled, query == searchQuery else { return }
 			searchMatches = matches
@@ -592,7 +596,7 @@ private extension ChannelMessageList {
 	func ensureLoaded(match: MessageSearchMatch) {
 		if messages.contains(where: { $0.messageId == match.messageId }) { return }
 		do {
-			let needed = try MessageSearch.channelNewerCount(in: context, channelIndex: channel.index, than: match) + 1
+			let needed = try MessageSearch.channelNewerCount(in: context, conversation: query.messages(), than: match) + 1
 			if needed > messageLimit {
 				messageLimit = ((needed / 100) + 1) * 100
 			}

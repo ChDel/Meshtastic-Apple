@@ -147,7 +147,7 @@ struct ChannelConversationKeyTests {
 		#expect(try conversation(of: radioBInfo, slot: 2, in: context) == [1, 2])
 	}
 
-	@Test("Messages main's reconcile archived stay in the archive, not in a channel that has their key")
+	@Test("Messages main's reconcile archived are in the archive, not in a channel that has their key, until they're moved back")
 	func archivedMessagesStayArchived() throws {
 		let context = try makeContext()
 		let radioAInfo = makeRadio(radioA, preset: longFast, in: context)
