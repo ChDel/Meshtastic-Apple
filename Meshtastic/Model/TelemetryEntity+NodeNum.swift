@@ -109,10 +109,11 @@ enum TelemetryNodeNumBackfill {
 
 	/// Starts the backfill in the background unless it has already finished. It stops, without
 	/// recording completion, if a database reset starts or the container is replaced, and tries
-	/// again on the next launch.
+	/// again on the next launch. Not on a stand-in for the store (T463): it would find nothing to
+	/// fill and record completion for the real store.
 	@MainActor
 	static func startIfNeeded(persistence: PersistenceController, appState: AppState) {
-		guard !isComplete, !persistence.isProvisionalPendingFirstUnlock else { return }
+		guard !isComplete, !persistence.isProvisionalPendingFirstUnlock, !persistence.isUsingVolatileStore else { return }
 		let container = persistence.container
 		let generation = persistence.containerGeneration
 		let shouldContinue: @MainActor @Sendable () -> Bool = { [weak persistence, weak appState] in

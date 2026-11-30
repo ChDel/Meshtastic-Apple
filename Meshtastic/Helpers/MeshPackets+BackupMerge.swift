@@ -72,12 +72,10 @@ extension MeshPackets {
 	/// background pass. Gives the actor back between chunks, so packets are handled meanwhile.
 	/// With nothing left to convert it costs three small fetches. First, once ever, a store an
 	/// earlier build of this branch wrote is marked for settling by key (`markKeyedStoreOnce`);
-	/// pass `checksKeys` false on the empty stand-in store before the first unlock, where the
-	/// check would find nothing and never look at the real store.
-	func upgradeChannelData(defaults: UserDefaults = .standard, checksKeys: Bool = true) async {
-		if checksKeys {
-			markKeyedStoreOnce(defaults: defaults)
-		}
+	/// not on a stand-in for the store (`PersistenceController.isStandIn`, T463), where the check
+	/// would find nothing and never look at the real store.
+	func upgradeChannelData(defaults: UserDefaults = .standard) async {
+		markKeyedStoreOnce(defaults: defaults)
 		var total = 0
 		var chunks = 0
 		do {
@@ -119,11 +117,12 @@ extension MeshPackets {
 	}
 
 	/// The once-ever check (`markKeyedStoreOnce`) on `context`'s store, from any context. At the
-	/// first unlock the store is reopened in place of the empty stand-in the launch checked, and it
+	/// first unlock the store is reopened in place of the empty stand-in the launch skipped, and it
 	/// runs on the real store then (`PersistenceController.observeFirstUnlockToReopenStore`),
-	/// before anything can write keys into it.
+	/// before anything can write keys into it. Never on a stand-in (T463): it would find no keys
+	/// and the real store would never be checked.
 	nonisolated static func checkStoreForChannelKeysOnce(in context: ModelContext, defaults: UserDefaults = .standard) {
-		guard !defaults.channelConversationsKeyCheckDone else { return }
+		guard !defaults.channelConversationsKeyCheckDone, !PersistenceController.isStandIn(context.container) else { return }
 		var keyed = FetchDescriptor<MessageEntity>(predicate: #Predicate { $0.channelKey != nil })
 		keyed.fetchLimit = 1
 		do {

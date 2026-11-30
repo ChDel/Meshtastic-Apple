@@ -178,6 +178,17 @@ struct MeshtasticAppleApp: App {
 				// actor under the merge (T462). With nothing to merge it's held for a few reads.
 				await manager.handshakeGate.acquire()
 				await StoreUpgrade.waitUntilFinished()
+				// Not on a stand-in for the store, as `StoreUpgrade` (T463): the backup merge would mark
+				// each backup merged into memory, and the key check would never look at the real store.
+				// Before the first unlock the reopen runs the key check; the rest waits for a launch
+				// that opens the store.
+				let persistence = PersistenceController.shared
+				guard !persistence.isUsingVolatileStore, !persistence.isProvisionalPendingFirstUnlock else {
+					let reason = persistence.isUsingVolatileStore ? "it couldn't be opened" : "it's locked until the first unlock"
+					Logger.data.warning("💾 [MultiRadio] Skipping the launch work on the store (backup merge, channel data, backfill): \(reason, privacy: .public)")
+					manager.handshakeGate.release()
+					return
+				}
 				// Before anything connects, and before anything here reads it: the radio the store's
 				// rows from before feature 022 belong to (T193), the preferred radio. A connect moves
 				// that only under the gate, and the upgrade's placeholder keeps the Connect screen's
@@ -309,9 +320,9 @@ struct MeshtasticAppleApp: App {
 		let packets = MeshPackets.shared
 		let mergesBackups = NodeBackupManager.shared.unmergedBackups.contains { ($0.mergeAttempts ?? 0) < NodeBackupManager.maxMergeAttempts }
 		// Channel keys and rows from an earlier build first: they decide what each conversation
-		// shows, and need no radio to attribute anything to. The once-ever key check waits for the
-		// real store: before the first unlock this is an empty stand-in (T462).
-		await packets.upgradeChannelData(checksKeys: !PersistenceController.shared.isProvisionalPendingFirstUnlock)
+		// shows, and need no radio to attribute anything to. Never on a stand-in for the store: the
+		// launch work skips one (T462, T463).
+		await packets.upgradeChannelData()
 		// Several radios first: a single-radio store isn't backfilled here, so its launch holds the
 		// gate for no more than this.
 		var backfills = false

@@ -6,9 +6,15 @@
 //
 
 import SwiftData
+import os
 import OSLog
 import Foundation
 import UIKit
+
+/// A stand-in container, held weakly (`PersistenceController.isStandIn`).
+private struct StandInContainer: Sendable {
+	weak var container: ModelContainer?
+}
 
 @MainActor
 class PersistenceController {
@@ -52,6 +58,28 @@ class PersistenceController {
 	/// in-memory one for this session.
 	private(set) var isUsingVolatileStore = false
 
+	/// Feature 022 (T463): the in-memory containers this session runs on in place of the store,
+	/// before the first unlock or because it couldn't be opened. Read from any thread.
+	nonisolated private static let standIns = OSAllocatedUnfairLock<[StandInContainer]>(initialState: [])
+
+	/// Whether `container` is a stand-in for the store. Work that records something about the
+	/// store for good (a backup marked merged, the once-ever channel key check, the marks for
+	/// conversations kept by key, forgetting the backfill's owner) refuses one, as it would be
+	/// recorded for a store it never looked at. Checked by container rather than by the flags
+	/// above: after the first unlock the ingest actor stays on the stand-in until its next recycle.
+	nonisolated static func isStandIn(_ container: ModelContainer) -> Bool {
+		standIns.withLock { list in list.contains { $0.container === container } }
+	}
+
+	/// Records `container` as a stand-in for the store (`isStandIn`). Tests call it on their own
+	/// container.
+	nonisolated static func markAsStandIn(_ container: ModelContainer) {
+		standIns.withLock { list in
+			list.removeAll { $0.container == nil }
+			list.append(StandInContainer(container: container))
+		}
+	}
+
 	/// Distinguishes "the store file is locked by data protection" from "the store file is corrupt".
 	/// Before the first unlock, `open(2)` on a file protected with the default
 	/// CompleteUntilFirstUserAuthentication class fails outright; a corrupt-but-unlocked file opens
@@ -74,12 +102,13 @@ class PersistenceController {
 	/// re-reads `container` on its next body evaluation (the same eventual-consistency the
 	/// data-clear flow's `recreateContainer()` relies on).
 	///
-	/// Feature 022 (T462): the launch skipped the once-ever channel key check on the stand-in, so
-	/// it runs on the real store here, in the same main-actor turn as the reopen. Nothing has
-	/// written to the real store yet: the ingest actor stays on the stand-in until its next
-	/// recycle, and every message it writes from then on carries a channel key, which the check
-	/// would read as a store an earlier build of the branch wrote. A store still waiting for its
-	/// upgrade (`StoreUpgrade`, not run on the stand-in) is checked at the next launch, after it.
+	/// Feature 022 (T462, T463): the launch skipped its work on the store on the stand-in, so the
+	/// once-ever channel key check runs on the real store here, in the same main-actor turn as the
+	/// reopen. Nothing has written to the real store yet: the ingest actor stays on the stand-in
+	/// until its next recycle, and every message it writes from then on carries a channel key,
+	/// which the check would read as a store an earlier build of the branch wrote. A store still
+	/// waiting for its upgrade (`StoreUpgrade`, not run on the stand-in) is checked at the next
+	/// launch, after it. The backup merge and the rest of the launch work wait for the next launch.
 	private func observeFirstUnlockToReopenStore() {
 		NotificationCenter.default.addObserver(
 			forName: UIApplication.protectedDataDidBecomeAvailableNotification,
@@ -307,6 +336,7 @@ class PersistenceController {
 					fatalError("💾 SwiftData in-memory fallback failed: \(memoryError.localizedDescription)")
 				}
 				isProvisionalPendingFirstUnlock = true
+				Self.markAsStandIn(container)
 				observeFirstUnlockToReopenStore()
 				// Skip the legacy Core Data migration too — its files are equally unreadable
 				// right now, and the next post-unlock open runs the normal path.
@@ -359,6 +389,7 @@ class PersistenceController {
 					container = try ModelContainer(for: schema, configurations: memoryConfig)
 					container.mainContext.autosaveEnabled = false
 					isUsingVolatileStore = true
+					Self.markAsStandIn(container)
 				} catch let memoryError {
 					// An in-memory store cannot fail for file reasons; if it does,
 					// the schema itself is invalid and there is no safe recovery.

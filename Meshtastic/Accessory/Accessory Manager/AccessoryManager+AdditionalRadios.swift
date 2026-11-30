@@ -287,8 +287,11 @@ extension AccessoryManager {
 	/// wait for it, so a single-radio user's connect doesn't either. Its connect holds the
 	/// handshake gate, so no node dump runs meanwhile, and the drain lets packets through between
 	/// chunks. `othersObserved` is what its connect found before the radio's first packet (T230).
+	/// Nothing on a stand-in for the store (`PersistenceController.isStandIn`, T463): it would
+	/// find nothing waiting and forget the real store's owner.
 	func backfillBeforeAnotherRadioJoins(radioNum: Int64, name: String, othersObserved: Bool? = nil) async {
 		let packets = MeshPackets.shared
+		guard !PersistenceController.isStandIn(packets.modelContainer) else { return }
 		// Rows waiting for the radios that received them count too (review V56-2).
 		var pending = await packets.hasPendingBackfill()
 		if !pending { pending = await packets.hasPendingReceivedBy() }

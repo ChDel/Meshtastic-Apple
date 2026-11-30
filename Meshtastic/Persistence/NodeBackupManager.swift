@@ -839,8 +839,16 @@ extension NodeBackupManager {
 	/// the system kills, stops being retried at every launch, and doesn't use up the attempts of
 	/// the backups after it (each attempt holds the handshake gate, so no radio connects
 	/// meanwhile). The backup stays, for a restore from Settings › Backups.
+	///
+	/// Never into a stand-in for the store (`PersistenceController.isStandIn`, T463): each backup
+	/// would be marked merged into memory, and its data would never reach the store. Its attempts
+	/// aren't counted then.
 	@discardableResult
 	func mergePendingBackups(using packets: MeshPackets, ownRadio: Int64) async -> Int {
+		guard !PersistenceController.isStandIn(packets.modelContainer) else {
+			Logger.backup.warning("💾 [Merge] Not merging backups into a stand-in for the store; they wait for a launch that opens it")
+			return 0
+		}
 		var merged = 0
 		for entry in unmergedBackups {
 			let attempts = entry.mergeAttempts ?? 0

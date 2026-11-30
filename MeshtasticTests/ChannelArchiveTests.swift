@@ -563,6 +563,42 @@ struct ChannelSettleTests {
 		#expect(!defaults.store.channelConversationsKeptByKey)
 	}
 
+	@Test("On a stand-in for the store the mark is neither cleared nor set, and the reconcile is main's (T463)")
+	@MainActor
+	func standInLeavesTheMark() async throws {
+		let defaults = try TestDefaults()
+		defer { defaults.remove() }
+		defaults.store.channelConversationsKeptByKey = true
+
+		// One radio: main's reconcile, as without the mark.
+		let store = try makeStaleStore()
+		PersistenceController.markAsStandIn(store.context.container)
+		let result = await ChannelConversations.reconcileOneRadio(radioA, slots: store.slots, keys: store.keys, packets: MeshPackets(modelContainer: store.context.container), defaults: defaults.store)
+		#expect(Set(try #require(result)) == [2, 3, 5, 7])
+		#expect(defaults.store.channelConversationsKeptByKey)
+
+		// One radio without its LoRa settings: no settle.
+		let unsettled = try makeStaleStore()
+		let container = unsettled.context.container
+		try dropLoRaSettings(of: radioA, in: container)
+		PersistenceController.markAsStandIn(container)
+		let before = try channels(in: container)
+		#expect(await ChannelConversations.settleOneRadio(radioA, container: container, packets: MeshPackets(modelContainer: container), defaults: defaults.store) == nil)
+		#expect(defaults.store.channelConversationsKeptByKey)
+		#expect(try channels(in: container) == before)
+
+		// Several radios: not marked.
+		defaults.store.channelConversationsKeptByKey = false
+		let context = try base.makeContext()
+		base.makeRadio(radioA, preset: longFast, in: context)
+		base.makeRadio(radioB, preset: longFast, in: context)
+		try context.save()
+		PersistenceController.markAsStandIn(context.container)
+		let archived = await ChannelConversations.reconcile(radioNum: radioA, loRaConfig: nil, in: context, packets: MeshPackets(modelContainer: context.container), owner: 0, preferredRadio: radioA, defaults: defaults.store)
+		#expect(archived?.isEmpty == true)
+		#expect(!defaults.store.channelConversationsKeptByKey)
+	}
+
 	@Test("An archive made going back to one radio comes back through main's reconcile when the channel is added")
 	func keyArchiveComesBackWithOneRadio() async throws {
 		let defaults = try TestDefaults()
@@ -606,14 +642,17 @@ struct ChannelSettleTests {
 		await MeshPackets(modelContainer: fromMain.container).upgradeChannelData(defaults: defaults.store)
 		#expect(!defaults.store.channelConversationsKeptByKey)
 
-		// A store an earlier build of the branch wrote: not checked on the stand-in store before the
-		// first unlock, then checked for the first time.
+		// A store an earlier build of the branch wrote: not checked on the empty stand-in for it (before
+		// the first unlock, or when it couldn't be opened, T463), then checked for the first time.
 		let other = try TestDefaults()
 		defer { other.remove() }
 		let fromBranch = try base.makeContext()
 		base.insertMessage(1, at: 1, key: "c3:open:Here", radio: radioA, in: fromBranch)
 		try fromBranch.save()
-		await MeshPackets(modelContainer: fromBranch.container).upgradeChannelData(defaults: other.store, checksKeys: false)
+		let standIn = try base.makeContext().container
+		PersistenceController.markAsStandIn(standIn)
+		await MeshPackets(modelContainer: standIn).upgradeChannelData(defaults: other.store)
+		MeshPackets.checkStoreForChannelKeysOnce(in: ModelContext(standIn), defaults: other.store)
 		#expect(!other.store.channelConversationsKeyCheckDone)
 		#expect(!other.store.channelConversationsKeptByKey)
 		await MeshPackets(modelContainer: fromBranch.container).upgradeChannelData(defaults: other.store)

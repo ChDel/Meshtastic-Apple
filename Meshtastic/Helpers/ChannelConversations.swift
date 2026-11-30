@@ -338,9 +338,10 @@ extension ChannelConversations {
 	/// and the mark is cleared. A user who never had several radios never has the mark, so
 	/// `main`'s reconcile runs as on `main`. Returns the ids of the messages archived; nil when
 	/// settling failed, and then `main`'s reconcile doesn't run either: its records would describe
-	/// the slots from before the second radio.
+	/// the slots from before the second radio. On a stand-in for the store the mark is the real
+	/// store's, so it's neither read nor cleared there (`PersistenceController.isStandIn`, T463).
 	static func reconcileOneRadio(_ radioNum: Int64, slots: [ChannelConversationSlot], keys: [Int32: String], packets: MeshPackets, defaults: UserDefaults = .standard) async -> [Int64]? {
-		let settles = defaults.channelConversationsKeptByKey
+		let settles = defaults.channelConversationsKeptByKey && !PersistenceController.isStandIn(packets.modelContainer)
 		let prepared = await packets.prepareChannelConversations(radioNum: radioNum, slots: slots, keys: keys, settleByKey: settles)
 		if settles {
 			guard prepared != nil else { return nil }
@@ -357,9 +358,11 @@ extension ChannelConversations {
 	/// records get `main`'s tokens. `main`'s reconcile waits for the settings, as on `main`. The
 	/// mark is cleared only when the settle ran. Returns the ids of the messages archived; nil when
 	/// there's nothing to settle, the saved channels can't tell the channel set yet, or settling
-	/// failed.
+	/// failed; also on a stand-in for the store, whose mark is the real store's (T463).
 	static func settleOneRadio(_ radioNum: Int64, container: ModelContainer, loRaConfig: Config.LoRaConfig? = nil, packets: MeshPackets, defaults: UserDefaults = .standard) async -> [Int64]? {
-		guard defaults.channelConversationsKeptByKey else { return nil }
+		guard defaults.channelConversationsKeptByKey,
+			  !PersistenceController.isStandIn(container),
+			  !PersistenceController.isStandIn(packets.modelContainer) else { return nil }
 		guard let saved = ChannelArchive.settleSlots(ofRadio: radioNum, container: container, loRaConfig: loRaConfig) else {
 			Logger.data.info("💬 Not settling channel conversations by key yet: \(radioNum.toHex(), privacy: .public)'s channels aren't all saved")
 			return nil
@@ -401,7 +404,10 @@ extension ChannelConversations {
 		defaults: UserDefaults = .standard
 	) async -> [Int64]? {
 		guard !UserRadios.areSeveral(in: context, counting: radioNum, owner: owner) else {
-			defaults.channelConversationsKeptByKey = true
+			// Not from a stand-in for the store: the mark is the real store's (T463).
+			if !PersistenceController.isStandIn(context.container) {
+				defaults.channelConversationsKeptByKey = true
+			}
 			await restoreArchives(radioNum: radioNum, loRaConfig: loRaConfig, container: context.container, packets: packets, preferredRadio: preferredRadio, owner: owner)
 			return []
 		}
@@ -453,7 +459,10 @@ extension AccessoryManager {
 	@MainActor
 	func restoreArchivedConversationsIfSeveralRadios() async {
 		guard UserRadios.areSeveral(in: context) else { return }
-		UserDefaults.channelConversationsKeptByKey = true
+		// Not from a stand-in for the store: the mark is the real store's (T463).
+		if !PersistenceController.isStandIn(context.container) {
+			UserDefaults.channelConversationsKeptByKey = true
+		}
 		await ChannelConversations.restoreArchives(radioNum: nil, loRaConfig: nil, container: context.container, packets: MeshPackets.shared, preferredRadio: PreferredRadio.nodeNum)
 	}
 }

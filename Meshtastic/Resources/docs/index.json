@@ -1216,11 +1216,11 @@
         "keywords": [
             "radio",
             "store",
-            "key",
             "main",
+            "key",
             "channel",
-            "from",
             "node",
+            "from",
             "one",
             "meshtastic",
             "perf",
@@ -1233,9 +1233,9 @@
             "packet",
             "nodes",
             "meshpackets",
+            "first",
             "seed",
             "data",
-            "first",
             "app",
             "saved",
             "own",
@@ -1245,7 +1245,7 @@
             "once",
             "keys"
         ],
-        "charCount": 34196
+        "charCount": 35017
     },
     {
         "id": "tak-protocol",

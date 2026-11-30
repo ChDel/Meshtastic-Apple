@@ -379,6 +379,23 @@ extension BackupMergeTests {
 		#expect(await manager.mergePendingBackups(using: packets, ownRadio: radioA) == 0)
 	}
 
+	@Test("No backup is merged into a stand-in for the store or counted as tried; the next launch on the store merges it (T463)")
+	@MainActor
+	func managerRefusesAStandIn() async throws {
+		let folder = try makeBackupFolder(radioNum: radioB) { try populateBackup($0) }
+		defer { try? FileManager.default.removeItem(at: folder.base) }
+		let standIn = try makeLiveContainer()
+		PersistenceController.markAsStandIn(standIn)
+
+		#expect(await NodeBackupManager(baseURL: folder.base).mergePendingBackups(using: MeshPackets(modelContainer: standIn), ownRadio: radioA) == 0)
+
+		let entry = try #require(NodeBackupManager(baseURL: folder.base).unmergedBackups.first)
+		#expect(entry.mergeAttempts == nil)
+		#expect(try ModelContext(standIn).fetchCount(FetchDescriptor<MessageEntity>()) == 1)
+		let liveContainer = try makeLiveContainer()
+		#expect(await NodeBackupManager(baseURL: folder.base).mergePendingBackups(using: MeshPackets(modelContainer: liveContainer), ownRadio: radioA) == 1)
+	}
+
 	@Test("A backup of a radio the store already holds is not merged, only marked")
 	@MainActor
 	func managerSkipsKnownRadio() async throws {
