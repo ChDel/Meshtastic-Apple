@@ -59,7 +59,7 @@ The first time the app opens, a short guided setup says what Meshtastic is and w
 
 ## Step 3: Set Up Your Radio
 
-The first time a radio connects with no LoRa region set, the app opens a short setup for it. With several radios, it opens in the window showing that radio: on iPhone and iPad when the window shows it, and on the Mac in the radio's own window. **Set Up Radio** on the Connect screen, and at the top of **Settings → Radio Configuration**, opens it again any time. Once the radio's preset, name or status has been changed from what it came with, or it uses a licensed operator's call sign, both read **Edit Radio Settings** instead and open the same steps. With several radios, each window's rows go by the radio it shows.
+The first time a radio connects with no LoRa region set, the app opens a short setup for it. With several radios, it opens in the window showing that radio: on iPhone and iPad when the window shows it, and on the Mac in the radio's own window. **Set Up Radio** on the Connect screen, and at the top of **Settings → Radio Configuration**, opens it again any time. Once the radio's preset, name or status has been changed from what it came with, both read **Edit Radio Settings** instead and open the same steps. With several radios, each window's rows go by the radio it shows.
 
 ![Radio setup intro](../assets/screenshots/radio_setup_intro.png)
 

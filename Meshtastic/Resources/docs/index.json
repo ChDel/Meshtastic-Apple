@@ -220,7 +220,6 @@
             "device",
             "connect",
             "window",
-            "uses",
             "time",
             "tap",
             "short",
@@ -229,9 +228,10 @@
             "node",
             "nearby",
             "messages",
-            "lets"
+            "lets",
+            "first"
         ],
-        "charCount": 5043
+        "charCount": 4999
     },
     {
         "id": "lockdown",

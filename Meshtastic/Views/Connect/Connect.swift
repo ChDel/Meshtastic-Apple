@@ -206,29 +206,31 @@ struct Connect: View {
 			modemPreset: loRaConfig.map { Int($0.modemPreset) },
 			longName: user?.longName,
 			shortName: user?.shortName,
-			status: node.firmwareSupportsStatusMessage ? node.statusMessageDisplay : nil,
-			isLicensed: user?.isLicensed ?? false
+			status: RadioSetupEntry.firmwareHasStatus(node.knownFirmwareVersion) ? node.statusMessageDisplay : nil
 		)
 	}
 
-	/// Reads what the store has for the window's radio while it connects, so the setup row has a
-	/// label before the live node loads. One small fetch, kept as a value rather than the @Model.
-	private func refreshStoredRadioSetupEntry() {
-		guard let deviceNum = accessoryManager.nodeNum(for: windowRadio) else {
-			storedRadioSetupEntry = nil
-			return
-		}
+	/// What the store has for a radio, as the setup row reads it. Nil when no radio is given or
+	/// the store has no record of it. One small fetch, kept as a value rather than the @Model.
+	static func storedRadioSetupEntry(for deviceNum: Int64?, in context: ModelContext) -> RadioSetupEntry? {
+		guard let deviceNum else { return nil }
 		var descriptor = FetchDescriptor<NodeInfoEntity>(
 			predicate: #Predicate<NodeInfoEntity> { $0.num == deviceNum }
 		)
 		descriptor.fetchLimit = 1
 		do {
 			let fetched = try context.fetch(descriptor).first
-			storedRadioSetupEntry = Connect.liveNode(fetched).map { Self.radioSetupEntryWithoutRegion(for: $0) }
+			return liveNode(fetched).map { radioSetupEntryWithoutRegion(for: $0) }
 		} catch {
-			storedRadioSetupEntry = nil
-			Logger.data.error("💥 Error fetching the window radio's node info: \(error.localizedDescription, privacy: .public)")
+			Logger.data.error("💥 Error fetching the radio's node info: \(error.localizedDescription, privacy: .public)")
+			return nil
 		}
+	}
+
+	/// The label from what the store had for the window's radio while it connects, so the setup
+	/// row has one before the live node loads.
+	private func refreshStoredRadioSetupEntry() {
+		storedRadioSetupEntry = Self.storedRadioSetupEntry(for: accessoryManager.nodeNum(for: windowRadio), in: context)
 	}
 
 	@ViewBuilder

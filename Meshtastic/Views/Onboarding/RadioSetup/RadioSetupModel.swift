@@ -40,8 +40,7 @@ enum RadioSetupEntry: Equatable {
 	case edit
 
 	/// The rule, from what the store has for the radio. The LoRa values are nil until the radio
-	/// sends its config, and the status is nil before firmware 2.8. A licensed operator's long
-	/// name is made from the call sign, so a licensed radio counts as set up.
+	/// sends its config, and the status is nil where `firmwareHasStatus` says the firmware has none.
 	init(
 		nodeNum: Int64,
 		regionCode: Int?,
@@ -49,18 +48,24 @@ enum RadioSetupEntry: Equatable {
 		modemPreset: Int?,
 		longName: String?,
 		shortName: String?,
-		status: String?,
-		isLicensed: Bool
+		status: String?
 	) {
 		let changedPreset = usePreset == false || (modemPreset ?? ModemPresets.longFast.rawValue) != ModemPresets.longFast.rawValue
 		let hasStatus = !(status ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 		if regionCode == RegionCodes.unset.rawValue {
 			self = .regionNotSet
-		} else if isLicensed || changedPreset || hasStatus || !Self.hasDefaultNames(nodeNum: nodeNum, longName: longName, shortName: shortName) {
+		} else if changedPreset || hasStatus || !Self.hasDefaultNames(nodeNum: nodeNum, longName: longName, shortName: shortName) {
 			self = .edit
 		} else {
 			self = .setUp
 		}
+	}
+
+	/// Whether a radio on this firmware has a status message: it came with 2.8. The one check
+	/// Connect, Settings and the flow use, each with the version it already reads. A version
+	/// that isn't known counts, like the app's other version gates.
+	static func firmwareHasStatus(_ firmwareVersion: String?) -> Bool {
+		NodeInfoEntity.firmware(firmwareVersion, isAtLeast: "2.8.0")
 	}
 
 	/// The firmware names a new radio "Meshtastic" and the last four hex digits of its node
@@ -167,8 +172,7 @@ final class RadioSetupModel {
 			modemPreset: loRaConfig.modemPreset.rawValue,
 			longName: longName,
 			shortName: shortName,
-			status: supports2_8 ? status : nil,
-			isLicensed: isLicensed
+			status: supports2_8 ? status : nil
 		) == .edit
 	}
 
@@ -177,8 +181,10 @@ final class RadioSetupModel {
 		guard let node = getNodeInfo(id: nodeNum, context: context) else { return nil }
 		// This radio's connection, which needn't be the first radio's (feature 022).
 		let session = accessoryManager.connectedSession(forRadio: nodeNum)
-		let supports2_8 = session.map { accessoryManager.isVersionSupported(forVersion: "2.8.0", on: $0) }
-			?? AccessoryManager.isFirmwareSupported(accessoryManager.knownFirmwareVersions[nodeNum], minimum: "2.8.0")
+		// This radio's version, as its own capability checks read it, through the status check
+		// Connect and Settings use. The status came with 2.8, the same floor as the flow's other
+		// 2.8 pages.
+		let supports2_8 = RadioSetupEntry.firmwareHasStatus(accessoryManager.capabilityFirmwareVersion(forRadio: nodeNum))
 		var lora = node.loRaConfig.map { Config.LoRaConfig(entity: $0) } ?? Config.LoRaConfig()
 		if node.loRaConfig == nil {
 			// A radio that has not sent its config yet runs on a preset, like the firmware default.

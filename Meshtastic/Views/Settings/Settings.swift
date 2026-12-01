@@ -136,12 +136,17 @@ struct SettingsNodeSnapshot: Identifiable, Equatable {
 				modemPreset: liveLoRaConfig.map { Int($0.modemPreset) },
 				longName: liveUser?.longName,
 				shortName: liveUser?.shortName,
-				status: NodeInfoEntity.firmware(firmwareVersion, isAtLeast: "2.8.0") ? node.statusMessageDisplay : nil,
-				isLicensed: userIsLicensed
+				status: RadioSetupEntry.firmwareHasStatus(firmwareVersion) ? node.statusMessageDisplay : nil
 			)
 		} else {
 			radioSetupEntry = nil
 		}
+	}
+
+	/// The snapshots for the node list. Only the window's connected radio's, `connectedNum`,
+	/// carries the setup row's label.
+	@MainActor static func snapshots(of nodes: [NodeInfoEntity], connectedNum: Int64?) -> [SettingsNodeSnapshot] {
+		nodes.compactMap { SettingsNodeSnapshot(node: $0, connectedNum: connectedNum) }
 	}
 }
 
@@ -160,8 +165,7 @@ struct Settings: View {
 
 	private func refreshNodes() {
 		let descriptor = FetchDescriptor<NodeInfoEntity>(sortBy: [SortDescriptor(\NodeInfoEntity.lastHeard, order: .reverse)])
-		let connectedNum = accessoryManager.nodeNum(for: windowRadio)
-		nodes = ((try? context.fetch(descriptor)) ?? []).compactMap { SettingsNodeSnapshot(node: $0, connectedNum: connectedNum) }
+		nodes = SettingsNodeSnapshot.snapshots(of: (try? context.fetch(descriptor)) ?? [], connectedNum: accessoryManager.nodeNum(for: windowRadio))
 	}
 
 	/// Nodes for the admin / configuration picker, ordered favorites-first while
