@@ -67,10 +67,13 @@ extension AccessoryManager {
 
 	/// Stops everything that would bring back radio `radioNum`, which isn't connected (T191): its
 	/// reconnect loop, a wait for discovery to see it, and a connect in progress, as Disconnect
-	/// does for a connected radio. Found by its peripheral id and by any attempt for its number.
+	/// does for a connected radio. Found by its peripheral id and by any attempt for its number;
+	/// not its peripheral id while another radio is on that device, such as a serial port another
+	/// radio was plugged into since (W-03).
 	func stopBringingBack(_ radioNum: Int64) async {
 		var deviceIds = Set(connectAttempts.values.filter { $0.device.num == radioNum || $0.session?.nodeNum == radioNum }.map(\.device.id))
-		if let peripheralId = await MeshPackets.shared.peripheralId(ofRadio: radioNum), let id = UUID(uuidString: peripheralId) {
+		if let peripheralId = await MeshPackets.shared.peripheralId(ofRadio: radioNum), let id = UUID(uuidString: peripheralId),
+		   isStill(id, radio: radioNum) {
 			deviceIds.insert(id)
 		}
 		for deviceId in deviceIds {
@@ -85,6 +88,12 @@ extension AccessoryManager {
 		}
 	}
 
+	/// Whether device `deviceId` is still radio `radioNum`'s, or no radio's: not a serial port or
+	/// manual TCP address another radio is on since (W-03).
+	private func isStill(_ deviceId: UUID, radio radioNum: Int64) -> Bool {
+		(radioNumsNow[deviceId] ?? radioNum) == radioNum
+	}
+
 	/// Remove Radio (D-18): disconnects `radioNum` without resetting it, removes its data and
 	/// forgets it, and its window closes (W-02). With other radios' data in the store only its own
 	/// goes, as a reset with messages deleted would. As the only radio the app knows its data is
@@ -97,7 +106,7 @@ extension AccessoryManager {
 		var deviceIds = Set(knownNodeNums.filter { $0.value == radioNum }.map(\.key))
 			.union([connectedSession(forRadio: radioNum)?.device.id].compactMap { $0 })
 			.union(connectAttempts.values.filter { $0.device.num == radioNum || $0.session?.nodeNum == radioNum }.map(\.device.id))
-		if PreferredRadio.nodeNum == radioNum, let preferred = UUID(uuidString: PreferredRadio.peripheralId) {
+		if PreferredRadio.nodeNum == radioNum, let preferred = UUID(uuidString: PreferredRadio.peripheralId), isStill(preferred, radio: radioNum) {
 			deviceIds.insert(preferred)
 		}
 		let wasConnected = connectedSession(forRadio: radioNum) != nil
@@ -109,17 +118,26 @@ extension AccessoryManager {
 			radiosBeingRemoved.remove(radioNum)
 			deviceIdsBeingRemoved.subtract(deviceIds)
 		}
-		if let peripheralId = await MeshPackets.shared.peripheralId(ofRadio: radioNum), let id = UUID(uuidString: peripheralId) {
+		if let peripheralId = await MeshPackets.shared.peripheralId(ofRadio: radioNum), let id = UUID(uuidString: peripheralId),
+		   isStill(id, radio: radioNum) {
 			deviceIds.insert(id)
 			deviceIdsBeingRemoved.insert(id)
 		}
 		await takeRadioOffline(radioNum, reconnect: false)
-		radiosReleasedForUpdate.subtract(deviceIds)
-		// Its windows close before its data goes.
-		for deviceId in deviceIds.sorted(by: { $0.uuidString < $1.uuidString }) {
+		// Nothing brings it back on any device it was known by (W-03): a reconnect loop left on
+		// its serial port after the cable was unplugged, say. Not a device another radio is known
+		// on since, such as that port with another radio plugged in.
+		let ownDevices = deviceIds.filter { isStill($0, radio: radioNum) }
+		for deviceId in ownDevices {
+			additionalRadioReconnects.removeValue(forKey: deviceId)?.cancel()
 			knownNodeNums.removeValue(forKey: deviceId)
-			radioRemoved.send(deviceId)
 		}
+		radiosReleasedForUpdate.subtract(ownDevices)
+		// Its windows close before its data goes, by its number, whatever device they were
+		// opened for.
+		radioRemoved.send(RadioRemoval(nodeNum: radioNum, deviceIds: ownDevices))
+		// A renumber recorded for it doesn't name it any more (W-03).
+		RadioRenumbers.forget(radioNum)
 		// Handed on before its data is cleaned up, so what's kept goes to the new preferred radio
 		// (review V13 R13-2): the first radio, or with it removed another connected radio, as
 		// Disconnect on the first radio does (T352, review V13 Z2). After `takeRadioOffline`, so

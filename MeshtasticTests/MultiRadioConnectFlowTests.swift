@@ -478,6 +478,27 @@ extension MultiRadioConnectFlowTests {
 		try await manager.disconnect()
 	}
 
+	@Test("Disconnect during the handshake on a manual TCP address turns off the reconnect at the next launch of the radio last known there (review V17 U2)")
+	func disconnectDuringAnAddressHandshakeForgetsItsRadio() async throws {
+		let saved = SavedDefaults()
+		defer { saved.restore() }
+		let radios = try await connectTwoRadios()
+		let manager = radios.manager
+		let secondNum = Int64(radios.secondNum)
+		let context = PersistenceController.shared.context
+		// B drops, and connects again at its manual TCP address; its MyInfo hasn't come yet.
+		await manager.disconnectAdditionalRadio(radios.secondDevice.id)
+		let manual = Device(id: UUID(), name: "Manual", transportType: .tcp, identifier: "10.0.0.9:4403", num: secondNum, isManualConnection: true)
+		manager.knownNodeNums[manual.id] = secondNum
+		manager.connectAttempts[manual.id] = ConnectAttempt(device: manual, isFirst: false)
+		#expect(manager.radioNumsNow[manual.id] == nil)
+
+		await manager.disconnectRadio(manual.id)
+		manager.connectAttempts[manual.id] = nil
+		#expect(try context.fetch(FetchDescriptor<MyInfoEntity>(predicate: #Predicate { $0.myNodeNum == secondNum })).first?.autoConnect == false)
+		try await manager.disconnect()
+	}
+
 	@Test("Clear App Data or a restore during a stand-in's connect leaves nothing to reconnect, as on main")
 	func resetDuringAStandInKeepsTheFlag() async throws {
 		let saved = SavedDefaults()
@@ -755,6 +776,24 @@ extension MultiRadioConnectFlowTests {
 		manager.additionalRadioReconnects.values.forEach { $0.cancel() }
 		try await manager.disconnect()
 	}
+
+	@Test("After Disconnect on the first radio, the radio alongside that becomes the preferred one still reads as connected")
+	func preferredRadioAlongsideReadsAsConnected() async throws {
+		let saved = SavedDefaults()
+		defer { saved.restore() }
+		let radios = try await connectTwoRadios()
+		let manager = radios.manager
+
+		await manager.disconnectRadio(radios.firstDevice.id)
+		#expect(PreferredRadio.peripheralId == radios.secondDevice.id.uuidString, "handed over (review V12 Y3)")
+		#expect(manager.firstDeviceId == nil, "the manager's own state isn't its")
+		let status = manager.linkStatus(of: radios.secondDevice.id)
+		#expect(status.isConnected)
+		#expect(status.canDisconnect)
+		#expect(manager.hasFinishedConnecting(radios.secondDevice.id))
+		manager.additionalRadioReconnects.values.forEach { $0.cancel() }
+		await manager.disconnectRadio(radios.secondDevice.id)
+	}
 }
 
 // MARK: - Showing another radio without reconnecting (T072)
@@ -905,7 +944,7 @@ extension MultiRadioConnectFlowTests {
 		defer { saved.restore() }
 		let radios = try await connectTwoRadios()
 		let manager = radios.manager
-		var removed: [UUID] = []
+		var removed: [RadioRemoval] = []
 		let subscription = manager.radioRemoved.sink { removed.append($0) }
 		defer { subscription.cancel() }
 
@@ -919,7 +958,7 @@ extension MultiRadioConnectFlowTests {
 
 		await manager.removeRadio(Int64(radios.secondNum))
 
-		#expect(removed == [radios.secondDevice.id])
+		#expect(removed == [RadioRemoval(nodeNum: Int64(radios.secondNum), deviceIds: [radios.secondDevice.id])])
 		#expect(manager.knownNodeNums[radios.secondDevice.id] == nil)
 		#expect(manager.offlineRadio(radios.secondDevice.id) == nil)
 		#expect(!manager.offlineKnownRadios.contains { $0.deviceId == radios.secondDevice.id })
@@ -1098,6 +1137,171 @@ extension MultiRadioConnectFlowTests {
 		try await manager.disconnect()
 	}
 
+	@Test("A window opened for a device its radio no longer uses shows the radio on the device it's on now (W-03)")
+	func windowFollowsItsRadioToAnotherDevice() async throws {
+		let saved = SavedDefaults()
+		defer { saved.restore() }
+		let radios = try await connectTwoRadios()
+		let manager = radios.manager
+		let secondNum = Int64(radios.secondNum)
+		let secondSession = try #require(manager.additionalRadios[radios.secondDevice.id])
+
+		// Its window was opened when it was on serial; unplugged, it's connected over Bluetooth now.
+		let serial = UUID()
+		manager.knownNodeNums[serial] = secondNum
+		let window = RadioWindow(deviceId: serial)
+		#expect(manager.currentDeviceId(of: serial) == radios.secondDevice.id)
+		#expect(manager.session(for: window) === secondSession)
+		#expect(manager.nodeNum(for: window) == secondNum)
+		#expect(manager.sendingRadio(for: window) == secondNum)
+		#expect(manager.isConnected(window))
+		#expect(manager.radioName(of: serial) == secondSession.device.longName)
+		#expect(manager.offlineRadio(serial) == nil)
+		#expect(manager.otherConnectedRadios(than: window).map(\.id) == [radios.firstDevice.id])
+		#expect(manager.oneWindowRadio(stored: serial) == window, "iPhone and iPad: the window keeps it")
+
+		// The first radio, known on another device too, is the first radio's window.
+		let firstSerial = UUID()
+		manager.knownNodeNums[firstSerial] = Int64(radios.firstNum)
+		#expect(manager.session(for: RadioWindow(deviceId: firstSerial)) === manager.activeConnection)
+		#expect(manager.oneWindowRadio(stored: firstSerial) == .firstRadio)
+
+		// The user's Disconnect, from the window: the radio on the device it's on goes, and the window shows it off.
+		await manager.disconnectRadio(manager.currentDeviceId(of: serial))
+		await manager.refreshKnownRadios()
+		#expect(manager.additionalRadios.isEmpty)
+		#expect(manager.session(for: window) == nil)
+		#expect(manager.offlineRadio(serial)?.nodeNum == secondNum)
+		#expect(manager.oneWindowRadio(stored: serial) == window)
+		try await manager.disconnect()
+	}
+
+	@Test("The user's Disconnect or Remove stops a radio coming back on another device it's known by (W-02, W-03)")
+	func disconnectStopsTheRadioOnItsOtherDevices() async throws {
+		let saved = SavedDefaults()
+		defer { saved.restore() }
+		let radios = try await connectTwoRadios()
+		let manager = radios.manager
+		let secondNum = Int64(radios.secondNum)
+
+		// Unplugged from serial, it waits there to come back; meanwhile it's connected another way.
+		let serial = device()
+		manager.knownNodeNums[serial.id] = secondNum
+		manager.scheduleAdditionalRadioReconnect(serial)
+		#expect(manager.isBeingBroughtBack(secondNum))
+
+		await manager.disconnectRadio(radios.secondDevice.id)
+		#expect(manager.additionalRadioReconnects[serial.id] == nil, "not brought back over serial")
+		#expect(!manager.isBeingBroughtBack(secondNum))
+
+		// Removed while it waits on serial again: not brought back afterwards either. Only its own
+		// devices are checked: the store is shared, and the first radio's connect brought back the
+		// radios other tests left remembered, each in a loop of its own.
+		manager.scheduleAdditionalRadioReconnect(serial)
+		await manager.refreshKnownRadios()
+		await manager.removeRadio(secondNum)
+		#expect(manager.additionalRadioReconnects[serial.id] == nil)
+		#expect(manager.additionalRadioReconnects[radios.secondDevice.id] == nil)
+		manager.additionalRadioReconnects.values.forEach { $0.cancel() }
+		try await manager.disconnect()
+	}
+
+	@Test("The preferred radio connected alongside on another device isn't connected again as the first radio, nor after the user's Disconnect (W-03, W-02)")
+	func preferredRadioAlongsideOnAnotherDevice() async throws {
+		let saved = SavedDefaults()
+		let autoconnect = UserDefaults.autoconnectOnDiscovery
+		defer {
+			saved.restore()
+			UserDefaults.autoconnectOnDiscovery = autoconnect
+		}
+		UserDefaults.autoconnectOnDiscovery = true
+		let radios = try await connectTwoRadios()
+		let manager = radios.manager
+		let secondNum = Int64(radios.secondNum)
+
+		// The first radio dropped. The preferred radio is the second one, by its serial port, which
+		// is plugged in again while the radio is connected alongside another way.
+		try await manager.closeConnection()
+		manager.updateState(.discovering)
+		let serial = UUID()
+		manager.knownNodeNums[serial] = secondNum
+		PreferredRadio.peripheralId = serial.uuidString
+		PreferredRadio.nodeNum = secondNum
+		#expect(manager.isPreferredRadioConnectedAlongside)
+		#expect(!manager.awaitsFirstRadio, "discovery doesn't connect it a second time, as the first radio")
+
+		await manager.disconnectRadio(radios.secondDevice.id)
+		#expect(manager.userRequestedConnectionCancellation)
+		#expect(!manager.awaitsFirstRadio, "nor once the user disconnected it")
+	}
+
+	@Test("A window whose radio is known never shows another radio on the device it was opened for (W-03)")
+	func windowNeverShowsAnotherRadioOnItsDevice() async throws {
+		let saved = SavedDefaults()
+		defer { saved.restore() }
+		let radios = try await connectTwoRadios()
+		let manager = radios.manager
+		let secondNum = Int64(radios.secondNum)
+		let secondSession = try #require(manager.additionalRadios[radios.secondDevice.id])
+
+		// R, the second radio, had its window opened over a serial port; it's connected another way
+		// now, and the first radio, Q, is on that port.
+		let window = RadioWindow(deviceId: radios.firstDevice.id, nodeNum: secondNum)
+		#expect(manager.session(for: window) === secondSession)
+		#expect(manager.nodeNum(for: window) == secondNum)
+		#expect(manager.radioName(for: window) == secondSession.device.longName)
+		#expect(manager.oneWindowRadio(picked: window) == window, "iPhone and iPad: the window keeps R")
+
+		// R is disconnected: its window shows it off, never Q.
+		await manager.disconnectRadio(radios.secondDevice.id)
+		await manager.refreshKnownRadios()
+		#expect(manager.session(for: window) == nil)
+		#expect(manager.radioNodeNum(for: window) == secondNum)
+		#expect(manager.sendingRadio(for: window) == secondNum)
+		#expect(!manager.isConnected(window))
+		let off = try #require(manager.offlineRadio(for: window))
+		#expect(off.nodeNum == secondNum)
+		#expect(off.deviceId == radios.secondDevice.id, "listed by its own device, not Q's port")
+		#expect(manager.oneWindowRadio(picked: window) == window)
+		// A window that never learned its radio follows its device, as before.
+		#expect(manager.session(for: RadioWindow(deviceId: radios.firstDevice.id)) === manager.activeConnection)
+		try await manager.disconnect()
+	}
+
+	@Test("A radio that renumbered and was forgotten, back on older firmware with its old number, has a working window (W-03)")
+	func radioBackWithItsOldNumberHasItsWindow() async throws {
+		let saved = SavedDefaults()
+		let num = uniqueNodeNum()
+		let oldNum = Int64(num), newNum = Int64(num &+ 0x400)
+		defer {
+			saved.restore()
+			RadioRenumbers.forget(oldNum)
+			RadioRenumbers.forget(newNum)
+		}
+		let manager = makeManager(ScriptedTransport(radio: ScriptedRadio(nodeNum: num)))
+
+		// It renumbered, then the store no longer had it (removed, or a restore): the record goes with it.
+		manager.knownNodeNums[UUID()] = newNum
+		RadioRenumbers.note(from: oldNum, to: newNum)
+		await manager.forgetRadiosNotInStore()
+		#expect(RadioRenumbers.current(oldNum) == oldNum)
+
+		// A record left behind anyway goes once the radio reports its old number.
+		RadioRenumbers.note(from: oldNum, to: newNum)
+		let target = device()
+		try await manager.connect(to: target)
+		#expect(RadioRenumbers.current(oldNum) == oldNum)
+
+		// Its window, with the number `RadioWindowRoot` keeps, finds it.
+		let tracker = try #require(manager.appState?.radioWindowTracker)
+		let opened = try #require(tracker.toOpen(connected: [target.id], nodeNums: manager.radioNumsNow).first)
+		#expect(opened.nodeNum == oldNum)
+		let kept = RadioWindow(deviceId: opened.deviceId, nodeNum: opened.nodeNum.map { RadioRenumbers.current($0) })
+		#expect(manager.session(for: kept) === manager.activeConnection)
+		manager.additionalRadioReconnects.values.forEach { $0.cancel() }
+		try await manager.disconnect()
+	}
+
 	@Test("After the store is replaced, the radios it no longer has are forgotten and their windows close")
 	func radiosNotInStoreAreForgotten() async throws {
 		let saved = SavedDefaults()
@@ -1107,13 +1311,13 @@ extension MultiRadioConnectFlowTests {
 		await manager.disconnectRadio(radios.secondDevice.id)
 		let ghostId = UUID()
 		manager.knownNodeNums[ghostId] = Int64(uniqueNodeNum())
-		var removed: [UUID] = []
+		var removed: [RadioRemoval] = []
 		let subscription = manager.radioRemoved.sink { removed.append($0) }
 		defer { subscription.cancel() }
 
 		await manager.forgetRadiosNotInStore()
 
-		#expect(removed == [ghostId])
+		#expect(removed.map(\.deviceIds) == [[ghostId]])
 		#expect(manager.knownNodeNums[ghostId] == nil)
 		#expect(manager.knownNodeNums[radios.secondDevice.id] == Int64(radios.secondNum), "the store still has it")
 		#expect(manager.knownNodeNums[radios.firstDevice.id] == Int64(radios.firstNum))
@@ -1243,11 +1447,11 @@ extension MultiRadioConnectFlowTests {
 
 		// The reset clears the store; then it's forgotten, rather than skipped as connected (review V29-1).
 		await MeshPackets.shared.removeRadioData(secondNum, .remove)
-		var removed: [UUID] = []
+		var removed: [RadioRemoval] = []
 		let subscription = manager.radioRemoved.sink { removed.append($0) }
 		defer { subscription.cancel() }
 		await manager.forgetRadiosNotInStore()
-		#expect(removed.contains(radios.secondDevice.id))
+		#expect(removed.contains { $0.nodeNum == secondNum && $0.deviceIds.contains(radios.secondDevice.id) })
 		#expect(manager.knownNodeNums[radios.secondDevice.id] == nil)
 		#expect(manager.offlineRadio(radios.secondDevice.id) == nil)
 	}

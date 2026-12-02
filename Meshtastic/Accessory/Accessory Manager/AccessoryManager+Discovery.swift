@@ -146,13 +146,23 @@ extension AccessoryManager {
 	/// The first radio is away and discovery would connect it when it sees it (the auto-connect of
 	/// the preferred radio above, `connectToPreferredDevice`): after a drop, not after the user's
 	/// Disconnect, and not when the preferred radio is connected alongside, as it is after
-	/// Disconnect on the first radio (review V42-1). A connect of it that's failing still counts as
-	/// away: its teardown checks this while the attempt is registered (review V43-1).
+	/// Disconnect on the first radio (review V42-1), also on another device it's known by (W-03).
+	/// A connect of it that's failing still counts as away: its teardown checks this while the
+	/// attempt is registered (review V43-1).
 	var awaitsFirstRadio: Bool {
-		guard !isConnected, let preferredId = UUID(uuidString: PreferredRadio.peripheralId) else { return false }
+		guard !isConnected, !isPreferredRadioConnectedAlongside, let preferredId = UUID(uuidString: PreferredRadio.peripheralId) else { return false }
 		return additionalRadios[preferredId] == nil && UserDefaults.autoconnectOnDiscovery
 			&& shouldAutomaticallyConnectToPreferredPeripheralAfterError && !userRequestedConnectionCancellation
 			&& !autoReconnectSuspendedForSession && !reconnectSuspendedRadios.contains(preferredId)
+	}
+
+	/// The preferred radio is connected alongside, on its own device or another it's known by: over
+	/// Bluetooth while its serial port is back, say (W-03). Discovery doesn't connect it as the
+	/// first radio then, which would connect it twice: a link that connects as the first radio
+	/// isn't checked for being a second one (T154 is for a radio joining alongside).
+	var isPreferredRadioConnectedAlongside: Bool {
+		let preferredNum = PreferredRadio.nodeNum
+		return preferredNum != 0 && additionalRadios.values.contains { $0.identifiedNodeNum == preferredNum }
 	}
 
 	/// A Connect screen shows: discovery goes on while it does.

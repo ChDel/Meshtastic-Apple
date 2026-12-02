@@ -9,8 +9,8 @@ import SwiftUI
 
 /// One of the user's radios that's off (feature 022, W-02): on its window's Connect tab, and in
 /// the Mac's Connect window, which can also open its window. Connect connects it as picking it
-/// from the radios found does, once discovery sees it; Remove Radio asks first, through the list's
-/// confirmation (`askToRemoveRadio`).
+/// from the radios found does, through whichever of its devices discovery sees (W-03); Remove
+/// Radio asks first, through the list's confirmation (`askToRemoveRadio`).
 struct OfflineRadioRow: View {
 	@EnvironmentObject private var accessoryManager: AccessoryManager
 	@EnvironmentObject private var router: Router
@@ -27,13 +27,14 @@ struct OfflineRadioRow: View {
 	var connectFailed: ((String) -> Void)?
 	@State private var isStartingConnect = false
 
+	/// Whichever of its devices can be connected now, the one it's listed by first (W-03).
 	private var device: Device? {
-		accessoryManager.connectableDevice(radio.deviceId)
+		accessoryManager.connectTarget(for: radio)
 	}
 
-	/// It dropped and is being tried again.
+	/// It dropped and is being tried again, on any device it's known by.
 	private var isBeingBroughtBack: Bool {
-		accessoryManager.additionalRadioReconnects[radio.deviceId] != nil
+		accessoryManager.additionalRadioReconnects[radio.deviceId] != nil || accessoryManager.isBeingBroughtBack(radio.nodeNum)
 	}
 
 	private var isAtRadioLimit: Bool {

@@ -52,8 +52,17 @@ final class WindowRouters {
 	/// Opens a radio's window (on the Mac, set by its windows): a link about a radio whose window
 	/// is hidden or closed reopens it (W-05, review V11 W4).
 	var openWindowHandler: ((RadioWindow) -> Void)?
-	/// Links waiting for a radio's window to open, by device id.
-	private(set) var pendingLinks: [UUID: URL] = [:]
+	/// Links waiting for a radio's window to open, by window: by radio, once it's known (W-03).
+	private(set) var pendingLinks: [RadioWindow: URL] = [:]
+
+	/// Radio `oldNum` reports `newNum` now (a firmware update, 2.8): links waiting for its window
+	/// wait for it by the new number.
+	func radioRenumbered(from oldNum: Int64, to newNum: Int64) {
+		for (window, url) in pendingLinks where window.nodeNum == oldNum {
+			pendingLinks[window] = nil
+			pendingLinks[RadioWindow(deviceId: window.deviceId, nodeNum: newNum)] = url
+		}
+	}
 
 	/// A window opening is the one the user is in, until another becomes active.
 	func register(_ window: RadioWindow, router: Router) {
@@ -63,7 +72,7 @@ final class WindowRouters {
 			seenRouters.add(router)
 			lastActiveRouter = router
 		}
-		if let deviceId = window.deviceId, let url = pendingLinks.removeValue(forKey: deviceId) {
+		if window.deviceId != nil, let url = pendingLinks.removeValue(forKey: window) {
 			router.route(url: url)
 		} else if let url = heldLink {
 			heldLink = nil
@@ -207,15 +216,17 @@ final class WindowRouters {
 		// The radio it came in on, or for a channel another connected radio that has it.
 		let target = radio.flatMap { channelRadios?.contains($0) ?? true ? $0 : nil } ?? channelRadios?.sorted().first
 		if let openWindowHandler, let target, let deviceId = manager.deviceId(ofRadio: target) {
-			pendingLinks[deviceId] = url
-			openWindowHandler(RadioWindow(deviceId: deviceId))
+			let window = RadioWindow(deviceId: deviceId, nodeNum: target)
+			pendingLinks[window] = url
+			openWindowHandler(window)
 			return
 		}
 		// A link about no radio with no window open, on the Mac: a connected radio's window, since
 		// the Connect window shows no router (review V12 Y4).
-		if let openWindowHandler, radio == nil, entries.isEmpty, let deviceId = manager.connectedRadios.first?.id {
-			pendingLinks[deviceId] = url
-			openWindowHandler(RadioWindow(deviceId: deviceId))
+		if let openWindowHandler, radio == nil, entries.isEmpty, let device = manager.connectedRadios.first {
+			let window = RadioWindow(deviceId: device.id, nodeNum: device.num)
+			pendingLinks[window] = url
+			openWindowHandler(window)
 			return
 		}
 		guard let chosen = Self.fallback(windowCount: entries.count, lastActive: lastActiveIndex) else {

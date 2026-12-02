@@ -35,6 +35,7 @@ extension AccessoryManager {
 		for service in RadioService.allCases {
 			UserDefaults.setServiceRadio(0, for: service)
 		}
+		RadioRenumbers.forgetAll()
 		await forgetRadiosNotInStore()
 		clearNotifications()
 		// Repopulate device catalog immediately — no reconnect happens after a full reset.

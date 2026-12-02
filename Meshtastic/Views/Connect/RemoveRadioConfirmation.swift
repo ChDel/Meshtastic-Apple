@@ -54,6 +54,13 @@ struct RemoveRadioConfirmation: ViewModifier {
 					Text("Removes \(radio.name) and erases all app data on this device, as Clear App Data does: messages, nodes, favorites, saved routes and backups. App settings are kept. The radio itself isn't changed, and you can add it again later.")
 				}
 			}
+			// The radio renumbered while asked about (a firmware update, 2.8): removing it removes
+			// it by its new number.
+			.onReceive(accessoryManager.radioRenumbered) { renumber in
+				if let asked = radio, asked.nodeNum == renumber.from {
+					radio = RadioToRemove(nodeNum: renumber.to, name: asked.name)
+				}
+			}
 	}
 }
 

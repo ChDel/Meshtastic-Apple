@@ -441,7 +441,7 @@ struct ContentView: View {
 	}
 
 	private var radioOff: some View {
-		RadioOffPlaceholder(name: windowRadio.deviceId.flatMap { accessoryManager.radioName(of: $0) }) {
+		RadioOffPlaceholder(name: accessoryManager.radioName(for: windowRadio)) {
 			router.selectedTab = .connect
 		}
 	}

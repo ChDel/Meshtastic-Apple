@@ -45,6 +45,17 @@ final class RadioSession: Identifiable {
 
 	/// The radio's node number, once MyInfo has arrived.
 	var nodeNum: Int64? { device.num }
+	/// This connection's MyInfo has arrived: `device.num` is the number of the radio on it, not
+	/// the one the device was last known by, which on a serial port or a manual TCP address may
+	/// be another radio's (W-03).
+	var hasReportedNodeNum = false
+	/// The node number of the radio on this connection, as far as it's known: what its MyInfo
+	/// reported; before that, the number its device was last known by, but not on a serial port
+	/// or a manual TCP address, where another radio may be now (`RadioDeviceIds.isByAddress`).
+	var identifiedNodeNum: Int64? {
+		guard hasReportedNodeNum || !RadioDeviceIds.isByAddress(device), let num = device.num, num != 0 else { return nil }
+		return num
+	}
 
 	// MARK: - Connection lifecycle (feature 022, T069)
 

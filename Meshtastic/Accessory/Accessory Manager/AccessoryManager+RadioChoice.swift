@@ -51,11 +51,13 @@ extension AccessoryManager {
 
 	/// The radio whose state is the manager's own (`state`, `allowDisconnect`,
 	/// `lastConnectionError`, `firmwareUpdateRequired`): the first radio, else the one connecting as the first
-	/// radio, or the preferred radio when neither.
+	/// radio, or the preferred radio when neither. Not the preferred radio while it's connected
+	/// alongside, as after Disconnect on the first radio hands over to it (review V12 Y3): it has a
+	/// session of its own, and the manager's state, which is off, isn't its.
 	var firstDeviceId: UUID? {
 		activeConnection?.device.id
 			?? connectAttempts.values.first(where: \.isFirst)?.device.id
-			?? UUID(uuidString: PreferredRadio.peripheralId)
+			?? UUID(uuidString: PreferredRadio.peripheralId).flatMap { additionalRadios[$0] == nil ? $0 : nil }
 	}
 
 	/// Radio `deviceId` is connected and its connect has finished. It counts as connected from the
@@ -99,13 +101,15 @@ extension AccessoryManager {
 extension AccessoryManager {
 
 	/// The connected session for `radioNum`: the first one when `radioNum` is nil or is the
-	/// first radio, otherwise the additional radio with that node number.
+	/// first radio, otherwise the additional radio with that node number. By the number known to
+	/// be the radio's on it (`RadioSession.identifiedNodeNum`): a connection on a serial port or
+	/// manual TCP address isn't that radio's before its MyInfo, as another radio may be there (W-03).
 	func connectedSession(forRadio radioNum: Int64?) -> RadioSession? {
 		guard let radioNum else { return activeConnection }
-		if activeConnection?.nodeNum == radioNum {
+		if activeConnection?.identifiedNodeNum == radioNum {
 			return activeConnection
 		}
-		return additionalRadios.values.first { $0.nodeNum == radioNum }
+		return additionalRadios.values.first { $0.identifiedNodeNum == radioNum }
 	}
 
 	/// True when `radioNum` is connected, the first radio or another.

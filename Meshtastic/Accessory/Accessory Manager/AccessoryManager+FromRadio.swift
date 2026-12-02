@@ -171,13 +171,14 @@ extension AccessoryManager {
 		// retried, without touching the radio's remembered state, which is the first link's (T154).
 		let reportedNum = Int64(myNodeInfo.myNodeNum)
 		let otherSessions = [activeConnection].compactMap { $0 } + Array(additionalRadios.values)
-		if !isFirst, otherSessions.contains(where: { $0 !== session && $0.device.num == reportedNum }) {
+		if !isFirst, otherSessions.contains(where: { $0 !== session && $0.identifiedNodeNum == reportedNum }) {
 			Logger.transport.error("🔗➕ [Additional] \(session.device.name, privacy: .public) reports the node number of a radio that's already connected; disconnecting it")
 			additionalRadioReconnects.removeValue(forKey: session.device.id)?.cancel()
 			await disconnectAdditionalRadio(session.device.id)
 			return
 		}
 
+		session.hasReportedNodeNum = true
 		updateDevice(deviceId: session.device.id, key: \.num, value: Int64(myNodeInfo.myNodeNum))
 
 		// Feature 022 (shared store, T066): a radio the store hasn't seen before simply joins it;
@@ -191,6 +192,9 @@ extension AccessoryManager {
 			incomingDeviceId: myNodeInfo.deviceID,
 			peripheralId: connectedDeviceId
 		)
+		// A radio reporting a number is that number now: a renumber recorded from it before, as
+		// for a radio removed since that comes back on older firmware, no longer applies (W-03).
+		RadioRenumbers.reported(reportedNum)
 		let myInfoId = await MeshPackets.shared.myInfoPacket(myInfo: myNodeInfo, peripheralId: connectedDeviceId)
 
 		// Move this radio's backup onto its device id if it is still filed under a node number, and
@@ -291,6 +295,10 @@ extension AccessoryManager {
 	/// what the previous session left behind.
 	private func renumberStore(from oldNum: Int64, to newNum: Int64, deviceId: Data) async {
 		Logger.data.warning("💾 [Database] Node \(oldNum.toHex(), privacy: .public) now reports \(newNum.toHex(), privacy: .public) — same radio, renumbering the store")
+		// Its windows follow it first, so they don't show it off while the store is backed up, and
+		// before its connect opens a window for it (W-03). Also if the rewrite fails: the radio then
+		// arrives under its new number as a new node.
+		noteRadioRenumbered(from: oldNum, to: newNum)
 
 		// The backup is the safety net if the rewrite goes wrong, so flush first — it copies the
 		// store files, and anything still waiting on a debounced save would not be in them yet.
@@ -323,6 +331,7 @@ extension AccessoryManager {
 		// The radio the store's old rows belong to, if it's this one (T213).
 		BackfillOwner.renumber(from: oldNum, to: newNum)
 		Self.moveSavedRadioChoices(from: oldNum, to: newNum)
+		await refreshKnownRadios()
 		appState?.databaseResetID = UUID()
 	}
 

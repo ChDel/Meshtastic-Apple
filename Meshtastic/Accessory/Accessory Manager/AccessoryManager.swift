@@ -326,8 +326,12 @@ class AccessoryManager: ObservableObject {
 	/// (W-02); on the Mac it opens again the next time the radio connects, if it was closed. Sent
 	/// as the Disconnect starts, before the radio's link closes (review V28-1).
 	let radioDisconnectedByUser = PassthroughSubject<UUID, Never>()
-	/// A radio the user removed, by each device id it was known by: its window closes (W-02).
-	let radioRemoved = PassthroughSubject<UUID, Never>()
+	/// A radio the user removed, or one the store no longer has, by node number and the devices it
+	/// was known by: its windows close (W-02), whatever device they were opened for.
+	let radioRemoved = PassthroughSubject<RadioRemoval, Never>()
+	/// A radio that reported a new node number, as after a firmware update to 2.8, as the store is
+	/// renumbered: a window or a record that holds its number follows it (W-03).
+	let radioRenumbered = PassthroughSubject<RadioRenumber, Never>()
 	/// Radios being removed, by node number (review V27-2): not offered again, nor listed as off.
 	@Published var radiosBeingRemoved: Set<Int64> = []
 	/// The device ids of the radios being removed: `connect(to:)` refuses them meanwhile (review
@@ -593,8 +597,9 @@ class AccessoryManager: ObservableObject {
 		if !self.isConnected && !self.isConnecting && !hasFirstConnectInProgress,
 		   let preferredDevice = device
 			?? self.devices.first(where: { $0.id.uuidString == PreferredRadio.peripheralId }),
-		   // Connected alongside already (the first radio dropped and this one stayed).
-		   !isRadioConnected(preferredDevice.id),
+		   // Connected alongside already (the first radio dropped and this one stayed), on this
+		   // device or another it's known by (W-03).
+		   !isRadioConnected(preferredDevice.id), !isPreferredRadioConnectedAlongside,
 		   // Its pairing was lost, connecting alongside or standing in for the first radio (T462).
 		   // With one radio `autoReconnectSuspendedForSession` already stops discovery calling this.
 		   !reconnectSuspendedRadios.contains(preferredDevice.id) {
@@ -992,6 +997,11 @@ class AccessoryManager: ObservableObject {
 		// longer match this one as its radio (review V28-1).
 		if let disconnectedId, !forUpdate {
 			radioDisconnectedByUser.send(disconnectedId)
+		}
+		// Nor brought back on another device it's known by (W-03). The radio on it, not one its
+		// serial port or manual TCP address was last known by (`radioNumsNow`).
+		if !forUpdate, let radioNum = disconnectedId.flatMap({ radioNumsNow[$0] }) {
+			await stopRadio(radioNum, onDevicesOtherThan: disconnectedId)
 		}
 		connectCancelGeneration &+= 1
 		for attempt in connectAttempts.values where attempt.isFirst {

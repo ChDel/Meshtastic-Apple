@@ -76,16 +76,18 @@ struct Connect: View {
 	private var otherConnectedRadios: [Device] {
 		accessoryManager.connectedRadios.filter { $0.id != radioSession?.device.id }
 	}
-	/// This window's radio, to disconnect: its session's, or the one it's connecting.
+	/// This window's radio, to disconnect: its session's, or the one it's connecting, also on
+	/// another device it's known by (W-03): the device whose connection the window shows.
 	private var radioDeviceId: UUID? {
-		radioSession?.device.id ?? windowRadio.deviceId ?? accessoryManager.firstDeviceId
+		if let session = radioSession { return session.device.id }
+		return windowRadio.deviceId == nil ? accessoryManager.firstDeviceId : accessoryManager.linkDeviceId(for: windowRadio)
 	}
 	/// This window's radio when it's one of the user's and is off: shown with Connect (W-02). For
 	/// the one window's first radio, the preferred radio once the user has several; a single
 	/// radio's window is as before, and one released for a firmware update isn't offered.
 	private var offlineWindowRadio: OfflineRadio? {
-		if let deviceId = windowRadio.deviceId {
-			return accessoryManager.offlineRadio(deviceId)
+		if windowRadio.deviceId != nil {
+			return accessoryManager.offlineRadio(for: windowRadio)
 		}
 		guard accessoryManager.hasSeveralRadios, !accessoryManager.firstRadioReleasedForUpdate, !isRadioConnected, !isRadioConnecting,
 			  let preferred = UUID(uuidString: PreferredRadio.peripheralId) else {
@@ -104,7 +106,17 @@ struct Connect: View {
 		if !RadioWindows.areEnabled, accessoryManager.hasSeveralRadios {
 			selectWindowRadio(radioDeviceId)
 		}
-		Task { await accessoryManager.disconnectRadio(radioDeviceId) }
+		// Its connect on the window's own device before the radio there has reported its number
+		// (`linkDeviceId(for:)`): the window's radio is the one the user disconnects, also on the
+		// other devices it's known by and at the next launch (W-02, W-03).
+		let unconfirmedRadio = accessoryManager.radioNumsNow[radioDeviceId] == nil ? accessoryManager.radioNum(of: windowRadio) : nil
+		Task {
+			await accessoryManager.disconnectRadio(radioDeviceId)
+			if let unconfirmedRadio {
+				await MeshPackets.shared.setRadioAutoConnect(nodeNum: unconfirmedRadio, false)
+				await accessoryManager.stopRadio(unconfirmedRadio, onDevicesOtherThan: radioDeviceId)
+			}
+		}
 	}
 
 	/// This window's radio's number while Remove Radio can be offered for it: connected with its
@@ -151,9 +163,14 @@ struct Connect: View {
 		sortedAvailableDevices.filter(isOfferedToConnect)
 	}
 
-	/// Not the window's own radio that's off, nor a radio being removed (review V27-2).
+	/// Not the window's own radio that's off, by any device it's known by (W-03), nor a radio
+	/// being removed (review V27-2). A serial port or manual TCP address it's known by is still
+	/// offered, but for the one it's listed by: another radio may be on it now.
 	private func isOfferedToConnect(_ device: Device) -> Bool {
-		device.id != offlineWindowRadio?.deviceId && !accessoryManager.deviceIdsBeingRemoved.contains(device.id)
+		guard !accessoryManager.deviceIdsBeingRemoved.contains(device.id) else { return false }
+		guard let radio = offlineWindowRadio else { return true }
+		if device.id == radio.deviceId { return false }
+		return accessoryManager.knownNodeNums[device.id] != radio.nodeNum || RadioDeviceIds.isByAddress(device)
 	}
 
 	/// The connected node, but only while it's still a live SwiftData object.

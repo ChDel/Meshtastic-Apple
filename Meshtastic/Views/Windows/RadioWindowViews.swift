@@ -13,77 +13,184 @@ import SwiftUI
 /// hides it (W-01), so it isn't opened again while the radio stays connected. Disconnecting the
 /// radio (W-02) keeps its window, showing it off, and forgets it here, so a window closed since
 /// opens again the next time it connects. Removing it forgets it too.
+///
+/// Windows are their radios' (`RadioWindow`): a radio that connects on another device (over BLE
+/// after serial, say) has the window it has already, which comes to the front, not a second one;
+/// another radio plugged into its old port gets a window of its own (W-03). Radios are matched by
+/// node number (`nodeNums`, `AccessoryManager.radioNumsNow`).
 @MainActor
 final class RadioWindowTracker: ObservableObject {
-	private(set) var opened: Set<UUID> = []
+	/// A radio connected on one device, by its node number once known.
+	struct Connection: Hashable {
+		let deviceId: UUID
+		let radio: Int64?
+	}
+
+	/// The connections whose window has been opened, or brought to the front.
+	private(set) var opened: Set<Connection> = []
 	/// Radios the user disconnected that were still connected when told (review V28-1): forgotten
 	/// once they've gone, so a change of another radio meanwhile doesn't open their window again.
-	private var leaving: Set<UUID> = []
+	private var leaving: Set<Connection> = []
 
 	nonisolated init() {}
 
-	/// The radios among `connected` whose window should open now, and marks them opened.
-	func toOpen(connected: Set<UUID>) -> [UUID] {
-		let gone = leaving.subtracting(connected)
+	private func connections(_ connected: Set<UUID>, nodeNums: [UUID: Int64]) -> Set<Connection> {
+		Set(connected.map { Connection(deviceId: $0, radio: nodeNums[$0]) })
+	}
+
+	/// The windows to open now, or bring to the front, for the radios among `connected` that
+	/// connected since last asked, and marks them opened: each radio's own window
+	/// (`window(for:radio:)`), which can be one opened for another device it's known by.
+	func toOpen(connected: Set<UUID>, nodeNums: [UUID: Int64] = [:]) -> [RadioWindow] {
+		let now = connections(connected, nodeNums: nodeNums)
+		let gone = leaving.subtracting(now)
 		opened.subtract(gone)
 		leaving.subtract(gone)
-		let new = connected.subtracting(opened)
+		let new = now.subtracting(opened)
 		opened.formUnion(new)
-		return new.sorted { $0.uuidString < $1.uuidString }
+		return Self.inOrder(Set(new.compactMap { window(for: $0.deviceId, radio: $0.radio) }))
 	}
 
-	/// `deviceId` was removed by the user, or has gone: its window opens again when it's back.
-	func forget(_ deviceId: UUID) {
-		opened.remove(deviceId)
-		leaving.remove(deviceId)
+	/// `windows` in a fixed order.
+	static func inOrder(_ windows: Set<RadioWindow>) -> [RadioWindow] {
+		windows.sorted { ($0.deviceId?.uuidString ?? "", $0.nodeNum ?? 0) < ($1.deviceId?.uuidString ?? "", $1.nodeNum ?? 0) }
 	}
 
-	/// `deviceId` was disconnected by the user. The Disconnect says so before the link closes
-	/// (review V28-1), so while it's still among `connected` it's forgotten once it has gone.
-	func forgetOnceGone(_ deviceId: UUID, connected: Set<UUID>) {
-		if connected.contains(deviceId) {
-			leaving.insert(deviceId)
-		} else {
-			forget(deviceId)
+	/// The window of radio `radio` on device `deviceId`: the one on screen whose radio it is, whatever
+	/// device it was opened for; while the radio isn't known, one on screen opened for `deviceId`
+	/// that doesn't know its radio either; else a new one (W-03). Opening it brings it to the front.
+	/// Nil when a new one would be a window on screen that's another radio's: one opened for
+	/// `deviceId` before its radio was known, while the radio on it now hasn't reported its number
+	/// (`RadioWindow` equality). Its window opens once it has (`toOpen`).
+	func window(for deviceId: UUID, radio: Int64?) -> RadioWindow? {
+		let onScreen = Self.inOrder(shownWindows)
+		if let radio, let open = onScreen.first(where: { self.radio(of: $0) == radio }) {
+			return open
+		}
+		if let open = onScreen.first(where: { $0.deviceId == deviceId && self.radio(of: $0) == nil }) {
+			return open
+		}
+		let new = RadioWindow(deviceId: deviceId, nodeNum: radio)
+		return shownWindows.contains(new) ? nil : new
+	}
+
+	/// The window of the radio on device `deviceId` (`window(for:radio:)`).
+	func window(for deviceId: UUID, nodeNums: [UUID: Int64]) -> RadioWindow? {
+		window(for: deviceId, radio: nodeNums[deviceId])
+	}
+
+	/// Whether the radio on device `deviceId` has a window on screen. One that can't have a window
+	/// yet (`window(for:radio:)`) counts as having one: its own opens once it reports its number.
+	func hasWindowShown(for deviceId: UUID, nodeNums: [UUID: Int64]) -> Bool {
+		window(for: deviceId, nodeNums: nodeNums).map { shownWindows.contains($0) } ?? true
+	}
+
+	/// Radio `radio` was removed, or the store no longer has it (`RadioRemoval`): its windows open
+	/// again when it's back. Connections whose radio isn't known are matched by `deviceIds`.
+	func forget(radio: Int64?, deviceIds: Set<UUID>) {
+		let isForgotten: (Connection) -> Bool = { connection in
+			if let radio, connection.radio == radio { return true }
+			return connection.radio == nil && deviceIds.contains(connection.deviceId)
+		}
+		opened = opened.filter { !isForgotten($0) }
+		leaving = leaving.filter { !isForgotten($0) }
+	}
+
+	/// Radio `oldNum` reports node number `newNum` now (a firmware update, 2.8): its windows are its
+	/// windows by the new number, and its connect finds them rather than opening another (W-03).
+	/// Told before its connect counts it connected.
+	func radioRenumbered(from oldNum: Int64, to newNum: Int64) {
+		let renumbered: (Connection) -> Connection = {
+			$0.radio == oldNum ? Connection(deviceId: $0.deviceId, radio: newNum) : $0
+		}
+		opened = Set(opened.map(renumbered))
+		leaving = Set(leaving.map(renumbered))
+		for window in windowViews.keys where radio(of: window) == oldNum {
+			learnedRadios[window] = newNum
+		}
+		if let lastClosed, lastClosed.nodeNum == oldNum {
+			self.lastClosed = RadioWindow(deviceId: lastClosed.deviceId, nodeNum: newNum)
+		}
+	}
+
+	/// The radio on `deviceId` was disconnected by the user. The Disconnect says so before the link
+	/// closes (review V28-1), so while it's still among `connected` it's forgotten once it has gone.
+	/// Its connections on the other devices it's known by are forgotten too, so its window opens
+	/// again whichever way it next connects.
+	func forgetOnceGone(_ deviceId: UUID, connected: Set<UUID>, nodeNums: [UUID: Int64] = [:]) {
+		let radio = nodeNums[deviceId]
+		let now = connections(connected, nodeNums: nodeNums)
+		let ofRadio = opened.union([Connection(deviceId: deviceId, radio: radio)]).filter { connection in
+			radio.map { connection.radio == $0 } ?? (connection.deviceId == deviceId && connection.radio == nil)
+		}
+		for connection in ofRadio {
+			if now.contains(connection) {
+				leaving.insert(connection)
+			} else {
+				opened.remove(connection)
+				leaving.remove(connection)
+			}
 		}
 	}
 
 	// MARK: The last window (T393)
 
-	/// How many views each radio's window has on screen. A store reset or a renumber swaps a
-	/// window's view for a new one for the same radio (`.id(databaseResetID)`), and the new one
-	/// appears before the old one goes, so a set would lose the window (review V33-1).
-	@Published private var windowViews: [UUID: Int] = [:]
+	/// How many views each radio window has on screen, by its value. A store reset or a renumber
+	/// swaps a window's view for a new one (`.id(databaseResetID)`), and the new one appears
+	/// before the old one goes, so a set would lose the window (review V33-1).
+	@Published private var windowViews: [RadioWindow: Int] = [:]
+	/// The radio of each window on screen whose value doesn't name it, once the window knows it
+	/// (`RadioWindowRoot` keeps it with the window): a window opened before its radio reported its
+	/// number, or one whose radio has renumbered since. Learned once; changed only by a renumber.
+	private var learnedRadios: [RadioWindow: Int64] = [:]
 	/// Radio windows told to close because their radio was removed or forgotten.
-	private var closingWindows: Set<UUID> = []
-	/// The radio whose window was closed last by hand: the one the Dock brings back (W-16).
-	private(set) var lastClosed: UUID?
+	private var closingWindows: Set<RadioWindow> = []
+	/// The window closed last by hand, with its radio: the one the Dock brings back (W-16).
+	private(set) var lastClosed: RadioWindow?
 	/// Why the Connect window was asked for, until it opens and takes it (W-16).
 	private var connectWindowRequest: ConnectWindowRequest?
 
-	/// The radios whose window is on screen. A window closed by hand is hidden (W-01), not here.
-	var shownWindows: Set<UUID> { Set(windowViews.keys) }
+	/// The radio windows on screen. A window closed by hand is hidden (W-01), not here.
+	var shownWindows: Set<RadioWindow> { Set(windowViews.keys) }
 
-	func windowAppeared(_ deviceId: UUID) {
-		let views = windowViews[deviceId, default: 0] + 1
-		windowViews[deviceId] = views
-		// A window opening again isn't closing; a swap of a closing window's view still is.
-		if views == 1 {
-			closingWindows.remove(deviceId)
-		}
+	/// The radios of the windows on screen, where known.
+	var shownRadios: Set<Int64> { Set(shownWindows.compactMap(radio(of:))) }
+
+	/// The radio of window `window`: the one it learned, else the one its value names.
+	func radio(of window: RadioWindow) -> Int64? {
+		learnedRadios[window] ?? window.nodeNum
 	}
 
-	func windowDisappeared(_ deviceId: UUID) {
-		let views = windowViews[deviceId, default: 0] - 1
-		if views > 0 {
-			windowViews[deviceId] = views
-		} else {
-			windowViews[deviceId] = nil
-			if !closingWindows.contains(deviceId) {
-				lastClosed = deviceId
-			}
-			closingWindows.remove(deviceId)
+	/// `window` appeared, its radio `radio` when it knows it.
+	func windowAppeared(_ window: RadioWindow, radio: Int64? = nil) {
+		let views = windowViews[window, default: 0] + 1
+		windowViews[window] = views
+		// A window opening again isn't closing; a swap of a closing window's view still is.
+		if views == 1 {
+			closingWindows.remove(window)
 		}
+		windowKnowsRadio(window, radio: radio)
+	}
+
+	/// `window` knows its radio now: `radio`, when its value doesn't name it.
+	func windowKnowsRadio(_ window: RadioWindow, radio: Int64?) {
+		guard let radio, radio != window.nodeNum, learnedRadios[window] == nil else { return }
+		learnedRadios[window] = radio
+	}
+
+	func windowDisappeared(_ window: RadioWindow) {
+		let views = windowViews[window, default: 0] - 1
+		if views > 0 {
+			windowViews[window] = views
+			return
+		}
+		let radio = self.radio(of: window)
+		windowViews[window] = nil
+		learnedRadios[window] = nil
+		if !closingWindows.contains(window) {
+			lastClosed = RadioWindow(deviceId: window.deviceId, nodeNum: radio)
+		}
+		closingWindows.remove(window)
 	}
 
 	// MARK: Reopening from the Dock (W-16)
@@ -108,28 +215,31 @@ final class RadioWindowTracker: ObservableObject {
 	/// The Connect window was asked for and hasn't opened yet.
 	var hasConnectWindowRequest: Bool { connectWindowRequest != nil }
 
-	/// With no radio window on screen, the radio whose window opens instead of the Connect window
+	/// With no radio window on screen, the window that opens instead of the Connect window
 	/// (`reopenCandidate`). Nil with none connected, when the Connect window is the one wanted.
-	func windowToReopen(connected: [UUID]) -> UUID? {
+	func windowToReopen(connected: [UUID], nodeNums: [UUID: Int64] = [:]) -> RadioWindow? {
 		guard shownWindows.isEmpty else { return nil }
-		return reopenCandidate(connected: connected)
+		return reopenCandidate(connected: connected, nodeNums: nodeNums)
 	}
 
-	/// Of `connected`, the radio whose window to open in place of the last one closed: the one
-	/// closed last by hand while it's connected, else the first.
-	func reopenCandidate(connected: [UUID]) -> UUID? {
-		if let lastClosed, connected.contains(lastClosed) {
+	/// Of the radios on `connected`, the window to open in place of the last one closed: the one
+	/// closed last by hand while its radio is connected, on whichever device (W-03), else the first
+	/// connected radio's.
+	func reopenCandidate(connected: [UUID], nodeNums: [UUID: Int64] = [:]) -> RadioWindow? {
+		if let lastClosed, let deviceId = lastClosed.deviceId, connected.contains(where: { id in
+			lastClosed.nodeNum.map { nodeNums[id] == $0 } ?? (id == deviceId)
+		}) {
 			return lastClosed
 		}
-		return connected.first
+		return connected.lazy.compactMap { self.window(for: $0, nodeNums: nodeNums) }.first
 	}
 
-	/// `deviceId`'s window closes because its radio was removed or forgotten. Whether no window is
-	/// left once it has, so the Connect window opens in its place, as the one window on `main`
-	/// stays (T393). `connectWindows` counts the Connect windows open. When several close at once
-	/// (Clear App Data with several radios), the last one told opens it, once.
-	func closesLastWindow(_ deviceId: UUID, connectWindows: Int) -> Bool {
-		closingWindows.insert(deviceId)
+	/// `window` closes because its radio was removed or forgotten. Whether no window is left once
+	/// it has, so the Connect window opens in its place, as the one window on `main` stays (T393).
+	/// `connectWindows` counts the Connect windows open. When several close at once (Clear App
+	/// Data with several radios), the last one told opens it, once.
+	func closesLastWindow(_ window: RadioWindow, connectWindows: Int) -> Bool {
+		closingWindows.insert(window)
 		return connectWindows == 0 && shownWindows.subtracting(closingWindows).isEmpty
 	}
 }
@@ -156,23 +266,30 @@ struct RadioWindowOpener: ViewModifier {
 				.onAppear {
 					openNewWindows()
 					// A link about a radio whose window is hidden or closed opens it (W4).
-					AccessoryManager.shared.appState?.windows.openWindowHandler = { window in
-						openWindow(id: RadioWindows.radioWindowID, value: window)
+					AccessoryManager.shared.appState?.windows.openWindowHandler = { [tracker] window in
+						let open: RadioWindow? = window.deviceId == nil ? window : window.deviceId.flatMap { tracker.window(for: $0, radio: window.nodeNum) }
+						if let open {
+							openWindow(id: RadioWindows.radioWindowID, value: open)
+						}
 					}
 				}
 				.onChange(of: connectedRadios) { _, _ in openNewWindows() }
 				.onAppear { if needsRadioChoice { openConnectWindowForChoice() } }
 				.onChange(of: needsRadioChoice) { _, needed in if needed { openConnectWindowForChoice() } }
-				.onReceive(accessoryManager.radioDisconnectedByUser) { tracker.forgetOnceGone($0, connected: connectedRadios) }
-				.onReceive(accessoryManager.radioRemoved) { tracker.forget($0) }
+				.onReceive(accessoryManager.radioDisconnectedByUser) {
+					tracker.forgetOnceGone($0, connected: connectedRadios, nodeNums: accessoryManager.radioNumsNow)
+				}
+				.onReceive(accessoryManager.radioRemoved) { tracker.forget(radio: $0.nodeNum, deviceIds: $0.deviceIds) }
 		} else {
 			content
 		}
 	}
 
+	/// The node number is known by now: a radio counts as connected from its node download, which
+	/// starts after its MyInfo. So a radio on another device finds its window.
 	private func openNewWindows() {
-		for deviceId in tracker.toOpen(connected: connectedRadios) {
-			openWindow(id: RadioWindows.radioWindowID, value: RadioWindow(deviceId: deviceId))
+		for window in tracker.toOpen(connected: connectedRadios, nodeNums: accessoryManager.radioNumsNow) {
+			openWindow(id: RadioWindows.radioWindowID, value: window)
 		}
 	}
 
@@ -206,6 +323,15 @@ extension AccessoryManager {
 	}
 }
 
+extension RadioWindowTracker {
+	/// What to open for the window of the radio on device `deviceId`: the one it has on screen,
+	/// also when that was opened for another device it's known by, which comes to the front; else
+	/// a new one (W-03). Nil while it can't have one yet (`window(for:radio:)`).
+	func radioWindow(for deviceId: UUID, manager: AccessoryManager) -> RadioWindow? {
+		window(for: deviceId, nodeNums: manager.radioNumsNow)
+	}
+}
+
 /// A radio's own window on the Mac: the whole app, for that radio (T310). It stays when the user
 /// disconnects the radio, showing it off with Connect (W-02), and closes when they remove it;
 /// closing it by hand only hides it (W-01). macOS brings back the windows open at quit.
@@ -220,25 +346,41 @@ struct RadioWindowRoot: View {
 	@StateObject private var nodeFilters = NodeFilterParameters()
 	/// This window's radio, when Radios › Remove asks to remove it (D-18).
 	@State private var radioToRemove: RadioToRemove?
+	/// This window's radio's node number, kept with the window where its value doesn't name it: for
+	/// a window opened before the radio reported its number, or restored from an older build; or
+	/// the radio's new number once it has renumbered (a firmware update, 2.8). Set once, and changed
+	/// only by a renumber, so another radio on the window's device since never becomes this
+	/// window's (W-03).
+	@SceneStorage("radioWindowNodeNum") private var savedNodeNum = 0
+
+	/// This window's radio, for every lookup: the node number kept with the window, else its
+	/// value's, as the radio reports it now (`RadioRenumbers`).
+	private func withKeptRadio(_ window: RadioWindow) -> RadioWindow {
+		let num: Int64? = savedNodeNum != 0 ? Int64(savedNodeNum) : window.nodeNum
+		return RadioWindow(deviceId: window.deviceId, nodeNum: num.map { RadioRenumbers.current($0) })
+	}
 
 	var body: some View {
-		if let window, let deviceId = window.deviceId {
+		if let window, window.deviceId != nil {
+			let radioWindow = withKeptRadio(window)
 			ContentView(appState: appState, router: router)
 #if targetEnvironment(macCatalyst)
 				.background(ToolbarLayoutNudge())
 #endif
 				.modifier(WindowLockdownScope())
 				.modifier(RadioWindowOpener(tracker: appState.radioWindowTracker))
-				.focusedSceneValue(\.windowRadio, window)
-				.focusedSceneValue(\.removeWindowRadio, removeAction(for: deviceId))
+				.focusedSceneValue(\.windowRadio, radioWindow)
+				.focusedSceneValue(\.removeWindowRadio, removeAction(for: radioWindow))
 				.environmentObject(router)
 				.environmentObject(nodeFilters)
-				.environment(\.windowRadio, window)
-				// Showing another radio opens its own window (W-13).
+				.environment(\.windowRadio, radioWindow)
+				// Showing another radio opens its own window (W-13), or brings it to the front.
 				.environment(\.selectWindowRadio, SelectWindowRadioAction { deviceId in
-					openWindow(id: RadioWindows.radioWindowID, value: RadioWindow(deviceId: deviceId))
+					if let other = appState.radioWindowTracker.radioWindow(for: deviceId, manager: accessoryManager) {
+						openWindow(id: RadioWindows.radioWindowID, value: other)
+					}
 				})
-				.navigationTitle(accessoryManager.radioName(of: deviceId) ?? "Meshtastic")
+				.navigationTitle(accessoryManager.radioName(for: radioWindow) ?? "Meshtastic")
 				.removeRadioConfirmation($radioToRemove)
 				// A map file opened while this window was the last one used is imported by its
 				// router, so the window says when that fails, as the main window does.
@@ -250,16 +392,30 @@ struct RadioWindowRoot: View {
 				} message: {
 					Text(router.mapImportError ?? "")
 				}
-				.onAppear { appState.radioWindowTracker.windowAppeared(deviceId) }
-				.onDisappear { appState.radioWindowTracker.windowDisappeared(deviceId) }
-				.onReceive(accessoryManager.radioRemoved) { removed in
-					guard removed == deviceId else { return }
+				.onAppear { appState.radioWindowTracker.windowAppeared(window, radio: radioWindow.nodeNum) }
+				.onDisappear { appState.radioWindowTracker.windowDisappeared(window) }
+				// A window whose value names no radio keeps the one it shows first, once it has
+				// reported its number.
+				.onChange(of: accessoryManager.radioNodeNum(for: radioWindow), initial: true) { _, num in
+					guard num != 0, radioWindow.nodeNum == nil else { return }
+					savedNodeNum = Int(num)
+					appState.radioWindowTracker.windowKnowsRadio(window, radio: num)
+				}
+				// Its radio renumbered: the window keeps it by its new number.
+				.onReceive(accessoryManager.radioRenumbered) { renumber in
+					if radioWindow.nodeNum == renumber.from {
+						savedNodeNum = Int(renumber.to)
+					}
+				}
+				.onReceive(accessoryManager.radioRemoved) { removal in
+					guard removal.closes(radioWindow) else { return }
 					// The last window open: another connected radio's window takes its place (W-16,
 					// review V50-1), else the Connect window (T393).
 					let tracker = appState.radioWindowTracker
-					if tracker.closesLastWindow(deviceId, connectWindows: RadioWindows.connectWindowsOpen) {
-						if let other = tracker.reopenCandidate(connected: accessoryManager.radioIDsWithWindows.filter { $0 != deviceId }) {
-							openWindow(id: RadioWindows.radioWindowID, value: RadioWindow(deviceId: other))
+					if tracker.closesLastWindow(window, connectWindows: RadioWindows.connectWindowsOpen) {
+						let others = accessoryManager.radioIDsWithWindows.filter { !removal.deviceIds.contains($0) }
+						if let other = tracker.reopenCandidate(connected: others, nodeNums: accessoryManager.radioNumsNow) {
+							openWindow(id: RadioWindows.radioWindowID, value: other)
 						} else {
 							tracker.requestConnectWindow()
 							openWindow(id: RadioWindows.mainWindowID)
@@ -275,12 +431,12 @@ struct RadioWindowRoot: View {
 	/// Radios › Remove for this window's radio: once it has reported its node number, while it's
 	/// connected with its connect done or it's one of the user's radios that's off (review V27-4,
 	/// V27-5).
-	private func removeAction(for deviceId: UUID) -> RemoveWindowRadioAction? {
-		let num = accessoryManager.session(for: RadioWindow(deviceId: deviceId))?.nodeNum ?? accessoryManager.offlineRadio(deviceId)?.nodeNum
+	private func removeAction(for window: RadioWindow) -> RemoveWindowRadioAction? {
+		let num = accessoryManager.session(for: window)?.nodeNum ?? accessoryManager.offlineRadio(for: window)?.nodeNum
 		guard let radioNum = num, accessoryManager.canRemoveRadio(radioNum) else {
 			return nil
 		}
-		let name = accessoryManager.radioName(of: deviceId) ?? radioNum.toHex()
+		let name = accessoryManager.radioName(for: window) ?? radioNum.toHex()
 		return RemoveWindowRadioAction(name: name) {
 			radioToRemove = RadioToRemove(nodeNum: radioNum, name: name)
 		}
@@ -340,7 +496,7 @@ struct RadioListWindow: View {
 	/// The radio windows on screen when this window opened. One that opens later, for a radio
 	/// added or connected at launch, closes this window (`closeIfDone`); a radio reconnecting into
 	/// its existing window doesn't.
-	@State private var radioWindowsWhenOpened: Set<UUID> = []
+	@State private var radioWindowsWhenOpened: Set<RadioWindow> = []
 	/// Opened for the Choose Radios sheet (review V50-2): it closes once the choice is made.
 	@State private var openedForChoice = false
 	/// This window, among the Connect screens that keep discovery going.
@@ -357,19 +513,28 @@ struct RadioListWindow: View {
 	/// This window as the one connect links come to (`WindowRouters.registerConnectWindow`).
 	@State private var connectWindowToken: UUID?
 
-	/// Neither connected nor one of the user's radios that's off, which are listed above, nor one
-	/// being removed.
+	/// Neither connected nor one of the user's radios that's off, which are listed above by any
+	/// device they're known by (W-03), nor one being removed. A serial port or manual TCP address
+	/// an off radio is known by is still offered, but for the one it's listed by: another radio may
+	/// be on it now (`RadioDeviceIds.isByAddress`).
 	private var addableDevices: [Device] {
 		let discovered = accessoryManager.devices.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 		let manual = manualConnections.connectionsList.filter { saved in !discovered.contains { $0.id == saved.id } }
-		let offline = Set(accessoryManager.offlineKnownRadios.map(\.deviceId))
+		let offline = accessoryManager.offlineKnownRadios
+		let offlineIds = Set(offline.map(\.deviceId))
+		let offlineNums = Set(offline.map(\.nodeNum))
 		return (discovered + manual).filter {
-			!accessoryManager.isRadioConnected($0.id) && !offline.contains($0.id) && !accessoryManager.deviceIdsBeingRemoved.contains($0.id)
+			!accessoryManager.isRadioConnected($0.id) && !offlineIds.contains($0.id) && !accessoryManager.deviceIdsBeingRemoved.contains($0.id)
+				&& (RadioDeviceIds.isByAddress($0) || !offlineNums.contains(accessoryManager.knownNodeNums[$0.id] ?? 0))
 		}
 	}
 
+	/// Opens radio `deviceId`'s window, or brings to the front the one it has, also for another
+	/// device it's known by (W-03).
 	private func openRadioWindow(_ deviceId: UUID) {
-		openWindow(id: RadioWindows.radioWindowID, value: RadioWindow(deviceId: deviceId))
+		if let window = appState.radioWindowTracker.radioWindow(for: deviceId, manager: accessoryManager) {
+			openWindow(id: RadioWindows.radioWindowID, value: window)
+		}
 	}
 
 	/// The radios whose connect has finished. A radio's window opens earlier, when its node
@@ -471,8 +636,8 @@ struct RadioListWindow: View {
 			// about (T462).
 			let request = appState.radioWindowTracker.takeConnectWindowRequest()
 			if request == nil, router.connectLinkRequest == nil,
-			   let radio = appState.radioWindowTracker.windowToReopen(connected: accessoryManager.radioIDsWithWindows) {
-				openWindow(id: RadioWindows.radioWindowID, value: RadioWindow(deviceId: radio))
+			   let radio = appState.radioWindowTracker.windowToReopen(connected: accessoryManager.radioIDsWithWindows, nodeNums: accessoryManager.radioNumsNow) {
+				openWindow(id: RadioWindows.radioWindowID, value: radio)
 				dismissWindow()
 				return
 			}
@@ -664,16 +829,25 @@ struct RadioWindowCommands: Commands {
 		let title: String
 	}
 
-	/// The user's radios, connected or off, whose window isn't on screen.
+	/// The user's radios, connected or off, whose window isn't on screen, opened for the device
+	/// they're on or another they're known by (W-03).
 	private var hiddenRadioWindows: [HiddenRadioWindow] {
-		let shown = tracker.shownWindows
-		let connected = accessoryManager.connectedRadios.filter { !shown.contains($0.id) }.map {
+		let nodeNums = accessoryManager.radioNumsNow
+		let connected = accessoryManager.connectedRadios.filter { !tracker.hasWindowShown(for: $0.id, nodeNums: nodeNums) }.map {
 			HiddenRadioWindow(id: $0.id, title: $0.longName ?? $0.name)
 		}
-		let off = accessoryManager.offlineKnownRadios.filter { !shown.contains($0.deviceId) }.map {
+		let off = accessoryManager.offlineKnownRadios.filter { !tracker.hasWindowShown(for: $0.deviceId, nodeNums: nodeNums) }.map {
 			HiddenRadioWindow(id: $0.deviceId, title: String.localizedStringWithFormat("%@ (Not Connected)".localized, $0.name))
 		}
 		return connected + off
+	}
+
+	/// Opens radio `deviceId`'s window, or brings to the front the one it has, also for another
+	/// device it's known by (W-03).
+	private func openRadioWindow(_ deviceId: UUID) {
+		if let window = tracker.radioWindow(for: deviceId, manager: accessoryManager) {
+			openWindow(id: RadioWindows.radioWindowID, value: window)
+		}
 	}
 
 	var body: some Commands {
@@ -684,7 +858,7 @@ struct RadioWindowCommands: Commands {
 				Divider()
 				ForEach(hiddenRadioWindows) { radio in
 					Button(radio.title) {
-						openWindow(id: RadioWindows.radioWindowID, value: RadioWindow(deviceId: radio.id))
+						openRadioWindow(radio.id)
 					}
 				}
 			}
@@ -708,7 +882,9 @@ struct RadioWindowCommands: Commands {
 				.keyboardShortcut("n", modifiers: [.command, .shift])
 				Divider()
 				Button(keyRadioName.map { String.localizedStringWithFormat("Disconnect %@".localized, $0) } ?? "Disconnect".localized) {
-					guard let deviceId = keyWindowRadio?.deviceId else { return }
+					// The device it's connected on, which can be another than its window's (W-03).
+					guard let keyWindowRadio, keyWindowRadio.deviceId != nil,
+						  let deviceId = accessoryManager.session(for: keyWindowRadio)?.device.id else { return }
 					Task { await accessoryManager.disconnectRadio(deviceId) }
 				}
 				.disabled(keyRadioName == nil)
@@ -719,12 +895,12 @@ struct RadioWindowCommands: Commands {
 				Divider()
 				ForEach(accessoryManager.connectedRadios, id: \.id) { device in
 					Button(device.longName ?? device.name) {
-						openWindow(id: RadioWindows.radioWindowID, value: RadioWindow(deviceId: device.id))
+						openRadioWindow(device.id)
 					}
 				}
 				ForEach(accessoryManager.offlineKnownRadios) { radio in
 					Button(String.localizedStringWithFormat("%@ (Not Connected)".localized, radio.name)) {
-						openWindow(id: RadioWindows.radioWindowID, value: RadioWindow(deviceId: radio.deviceId))
+						openRadioWindow(radio.deviceId)
 					}
 				}
 			}

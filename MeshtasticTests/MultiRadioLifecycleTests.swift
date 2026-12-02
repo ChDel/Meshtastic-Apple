@@ -6,6 +6,7 @@
 //  (T063) and ACK matching per radio.
 //
 
+import Combine
 import Foundation
 import MeshtasticProtobufs
 import SwiftData
@@ -225,6 +226,107 @@ struct MultiRadioConnectLifecycleTests {
 			try await manager.sendWaypoint(waypoint: waypoint, viaRadio: 0x0C1C)
 		}
 		#expect(await firstConnection.sent.isEmpty, "never through another radio")
+	}
+
+	@Test("A manual TCP address isn't taken for the radio last connected there until the radio on it reports its number (W-03)")
+	func addressIsNotItsLastRadioBeforeMyInfo() async throws {
+		let manager = AccessoryManager(transports: [])
+		manager.isSwitchingDevices = true
+		manager.context = PersistenceController.shared.context
+		let rNum: Int64 = 0x0A2A, qNum: Int64 = 0x0B2B
+		var first = device("First")
+		first.num = 0x0C2C
+		first.connectionState = .connected
+		manager.activeConnection = RadioSession(device: first, connection: IdleConnection())
+		// R is connected over Bluetooth; Q connects at the manual address R last connected at,
+		// whose saved connection still has R's number.
+		var ble = device("R", transport: .ble)
+		ble.num = rNum
+		ble.connectionState = .connected
+		manager.additionalRadios[ble.id] = RadioSession(device: ble, connection: IdleConnection())
+		let manual = Device(id: UUID(), name: "Manual", transportType: .tcp, identifier: "10.0.0.9:4403", num: rNum, isManualConnection: true)
+		manager.knownNodeNums[ble.id] = rNum
+		manager.knownNodeNums[manual.id] = rNum
+		manager.additionalRadios[manual.id] = RadioSession(device: manual, connection: IdleConnection())
+		#expect(manager.radioNumsNow[manual.id] == nil, "not R's before its MyInfo")
+		#expect(manager.radioNumsNow[ble.id] == rNum)
+
+		// Cancelling that connect leaves R connected.
+		await manager.disconnectRadio(manual.id)
+		#expect(manager.additionalRadios[ble.id] != nil)
+
+		// R's Disconnect leaves a connect at its old address alone.
+		manager.additionalRadios[manual.id] = RadioSession(device: manual, connection: IdleConnection())
+		await manager.disconnectRadio(ble.id)
+		#expect(manager.additionalRadios[manual.id] != nil)
+
+		// Its MyInfo: the radio on it is known.
+		let qSession = try #require(manager.additionalRadios[manual.id])
+		qSession.hasReportedNodeNum = true
+		manager.updateDevice(deviceId: manual.id, key: \.num, value: qNum)
+		#expect(manager.radioNumsNow[manual.id] == qNum)
+		#expect(qSession.identifiedNodeNum == qNum)
+	}
+
+	@Test("A window's radio connecting on its own serial port shows connecting there before it reports its number, without its session")
+	func windowShowsItsRadioConnectingOnItsOwnPort() {
+		let manager = AccessoryManager(transports: [])
+		manager.isSwitchingDevices = true
+		let rNum: Int64 = 0x0A3A
+		var first = device("First")
+		first.num = 0x0C3C
+		first.connectionState = .connected
+		manager.activeConnection = RadioSession(device: first, connection: IdleConnection())
+		let serial = Device(id: UUID(), name: "Serial", transportType: .serial, identifier: "/dev/cu.usbmodem3")
+		manager.knownNodeNums[serial.id] = rNum
+		let window = RadioWindow(deviceId: serial.id, nodeNum: rNum)
+		#expect(!manager.isConnecting(window))
+
+		manager.connectAttempts[serial.id] = ConnectAttempt(device: serial, isFirst: false)
+		defer { manager.connectAttempts[serial.id] = nil }
+		#expect(manager.isConnecting(window), "its connect shows in its window")
+		#expect(manager.linkDeviceId(for: window) == serial.id, "and its Disconnect cancels it")
+		#expect(manager.session(for: window) == nil, "no session until it's known to be R")
+		#expect(!manager.isConnecting(RadioWindow(deviceId: serial.id, nodeNum: 0x0B3B)), "another radio's window opened for the port")
+	}
+
+	@Test("A radio that reports a new node number after a firmware update keeps its one window, on every device it's known by (W-03)")
+	func renumberedRadioKeepsItsWindow() throws {
+		let manager = AccessoryManager(transports: [])
+		manager.isSwitchingDevices = true
+		let appState = AppState()
+		manager.appState = appState
+		let name = "RenumberedWindow-\(UUID().uuidString)"
+		let store = try #require(UserDefaults(suiteName: name))
+		defer { store.removePersistentDomain(forName: name) }
+		let oldNum: Int64 = 0x0A4A, newNum: Int64 = 0x1A4A
+		var ble = device("R", transport: .ble)
+		ble.num = oldNum
+		ble.connectionState = .connected
+		let session = RadioSession(device: ble, connection: IdleConnection())
+		manager.additionalRadios[ble.id] = session
+		let serial = UUID()
+		manager.knownNodeNums[ble.id] = oldNum
+		manager.knownNodeNums[serial] = oldNum
+		let tracker = appState.radioWindowTracker
+		let window = RadioWindow(deviceId: ble.id, nodeNum: oldNum)
+		#expect(tracker.toOpen(connected: [ble.id], nodeNums: manager.radioNumsNow) == [window])
+		tracker.windowAppeared(window, radio: oldNum)
+		var renumbers: [RadioRenumber] = []
+		let subscription = manager.radioRenumbered.sink { renumbers.append($0) }
+		defer { subscription.cancel() }
+
+		// At its MyInfo after the update: its new number, then the store is renumbered.
+		manager.updateDevice(deviceId: ble.id, key: \.num, value: newNum)
+		manager.noteRadioRenumbered(from: oldNum, to: newNum, store: store)
+
+		#expect(renumbers == [RadioRenumber(from: oldNum, to: newNum)], "its windows keep it by its new number")
+		#expect(manager.knownNodeNums[serial] == newNum, "known by its new number on its other devices")
+		#expect(tracker.toOpen(connected: [ble.id], nodeNums: manager.radioNumsNow).isEmpty, "no second window")
+		#expect(tracker.window(for: serial, radio: newNum) == window)
+		// The number a window kept, also one restored at launch, finds the radio.
+		let kept = RadioWindow(deviceId: ble.id, nodeNum: RadioRenumbers.current(oldNum, store: store))
+		#expect(manager.session(for: kept) === session)
 	}
 
 	/// Waits up to two seconds for `condition`.

@@ -133,7 +133,20 @@ extension AccessoryManager {
 			try? await disconnectFirstRadio(accessoryManager: self)
 			restorePreferred(after: standIn)
 		} else {
+			// The preferred radio connected alongside, with no first radio (it dropped and came back
+			// over another device, say): discovery doesn't connect it again as the first radio, and
+			// another connected radio becomes the preferred one, as after Disconnect on the first
+			// radio (review V12 Y3).
+			let radioNum = radioStoppedByDisconnect(of: deviceId)
+			let isPreferred = activeConnection == nil && radioNum != nil && radioNum == PreferredRadio.nodeNum
+			if isPreferred {
+				userRequestedConnectionCancellation = true
+				firstRadioComingBack = nil
+			}
 			await disconnectAdditionalRadio(deviceId, byUser: true)
+			if isPreferred, let other = connectedRadioAfterFirst {
+				PreferredRadio.set(other)
+			}
 		}
 	}
 
@@ -148,16 +161,22 @@ extension AccessoryManager {
 
 	/// After the store was cleared or replaced (Clear App Data, a backup restore): the radios it
 	/// no longer has are forgotten and their windows close (review V27-4), as Remove Radio does;
-	/// the ones it has stay known. A radio connected or connecting stays as it is. Not while
-	/// `AppState.isDatabaseResetting` is up: the Mac's radio windows are unmounted then, and
-	/// wouldn't close (review V28-2).
+	/// the ones it has stay known. A radio connected or connecting stays as it is. The radios of
+	/// the Mac's windows count too: a window keeps its radio's number when no device is known by
+	/// it any more. Not while `AppState.isDatabaseResetting` is up: the Mac's radio windows are
+	/// unmounted then, and wouldn't close (review V28-2).
 	func forgetRadiosNotInStore() async {
 		await refreshKnownRadios()
 		let stored = Set(await MeshPackets.shared.radioPeripheralIds().map(\.1)).union(knownRadios.map(\.nodeNum))
-		let gone = knownNodeNums.filter { !stored.contains($0.value) && !isRadioConnected($0.key) }.map(\.key)
-		for deviceId in gone.sorted(by: { $0.uuidString < $1.uuidString }) {
-			knownNodeNums.removeValue(forKey: deviceId)
-			radioRemoved.send(deviceId)
+		let radios = Set(knownNodeNums.values).union(appState?.radioWindowTracker.shownRadios ?? [])
+		for radio in radios.subtracting(stored).sorted() {
+			let deviceIds = Set(knownNodeNums.filter { $0.value == radio }.keys)
+			guard !isRadioConnected(nodeNum: radio), !deviceIds.contains(where: { isRadioConnected($0) }) else { continue }
+			for deviceId in deviceIds {
+				knownNodeNums.removeValue(forKey: deviceId)
+			}
+			radioRemoved.send(RadioRemoval(nodeNum: radio, deviceIds: deviceIds))
+			RadioRenumbers.forget(radio)
 		}
 		await seedKnownNodeNums()
 	}
@@ -361,9 +380,22 @@ extension AccessoryManager {
 
 	// MARK: - Disconnect
 
+	/// The radio the user's Disconnect of device `deviceId` keeps from coming back by itself, at the
+	/// next launch and as the preferred radio: the one on it (`radioNumsNow`). During a handshake on a
+	/// serial port or manual TCP address, before the radio there has reported its number, the one
+	/// last known there, unless that one is connected another way (review V17 U2).
+	func radioStoppedByDisconnect(of deviceId: UUID) -> Int64? {
+		radioNumsNow[deviceId] ?? knownNodeNums[deviceId].flatMap { isRadioConnected(nodeNum: $0) ? nil : $0 }
+	}
+
 	/// Disconnects one additional radio. The first radio and the others are unaffected.
 	/// `byUser` also stops any automatic reconnect for it, now and at the next launch.
 	func disconnectAdditionalRadio(_ deviceId: UUID, byUser: Bool = false, forUpdate: Bool = false) async {
+		// The radio on it, not one its device was last known by: on a serial port or a manual TCP
+		// address, another radio may be connecting there (`radioNumsNow`, W-03). Its reconnect at the
+		// next launch also goes for the radio last known there during such a handshake.
+		let radioNum = radioNumsNow[deviceId]
+		let autoConnectRadio = radioStoppedByDisconnect(of: deviceId)
 		// Its window learns it was the user (W-02); not when it's only released for a firmware
 		// update, which also keeps it remembered (review V11 W1). Before the teardown, as for the
 		// first radio (review V28-1).
@@ -374,6 +406,9 @@ extension AccessoryManager {
 			additionalRadioReconnects.removeValue(forKey: deviceId)?.cancel()
 			radioConnectErrors.removeValue(forKey: deviceId)
 		}
+		if byUser, !forUpdate, let radioNum {
+			await stopRadio(radioNum, onDevicesOtherThan: deviceId)
+		}
 		// A connect still in progress for it stops, whether it's waiting for the handshake gate
 		// or running its steps.
 		if let attempt = connectAttempts[deviceId], !attempt.isFirst {
@@ -383,16 +418,16 @@ extension AccessoryManager {
 		guard let session = additionalRadios.removeValue(forKey: deviceId) else {
 			// Not connected (dropped, or its connect not past Step 1): not brought back at the next
 			// launch either, by its known number (review V17 U2).
-			if byUser, !forUpdate, let nodeNum = knownNodeNums[deviceId] {
-				await MeshPackets.shared.setRadioAutoConnect(nodeNum: nodeNum, false)
+			if byUser, !forUpdate, let autoConnectRadio {
+				await MeshPackets.shared.setRadioAutoConnect(nodeNum: autoConnectRadio, false)
 			}
 			if connectAttempts[deviceId] != nil {
 				updateDevice(deviceId: deviceId, key: \.connectionState, value: .disconnected)
 			}
 			return
 		}
-		if byUser, !forUpdate, let nodeNum = session.nodeNum ?? knownNodeNums[deviceId] {
-			await MeshPackets.shared.setRadioAutoConnect(nodeNum: nodeNum, false)
+		if byUser, !forUpdate, let autoConnectRadio {
+			await MeshPackets.shared.setRadioAutoConnect(nodeNum: autoConnectRadio, false)
 		}
 		retiredAdditionalSessionIDs.insert(session.id)
 		await MeshPackets.shared.flushDebouncedSaves()
@@ -400,6 +435,27 @@ extension AccessoryManager {
 		try? await session.connection.disconnect(withError: nil, shouldReconnect: false)
 		updateDevice(deviceId: deviceId, key: \.connectionState, value: .disconnected)
 		Logger.transport.info("🔗➖ [Additional] Disconnected \(session.device.name, privacy: .public); \(self.connectedRadioCount) radios connected")
+	}
+
+	/// After the user's Disconnect or Remove of radio `radioNum` on `deviceId`: nothing brings it
+	/// back on another device it's known by (W-03). A reconnect loop left waiting on a device it
+	/// dropped from, its serial port after the cable was unplugged, say, ends, and a connect of it
+	/// there stops. Loops go by the radio last known on their device (`knownNodeNums`); a device
+	/// connected or connecting, by the radio on it now (`radioNumsNow`), so another radio's connect
+	/// at a serial port or manual TCP address this one was last known by isn't stopped.
+	func stopRadio(_ radioNum: Int64, onDevicesOtherThan deviceId: UUID?) async {
+		let loops = RadioDeviceIds.devices(of: radioNum, among: additionalRadioReconnects.keys, nodeNums: knownNodeNums)
+		let live = Set(additionalRadios.keys).union(connectAttempts.filter { !$0.value.isFirst }.keys)
+		let connected = RadioDeviceIds.devices(of: radioNum, among: live, nodeNums: radioNumsNow)
+		for other in loops where other != deviceId {
+			additionalRadioReconnects.removeValue(forKey: other)?.cancel()
+			radioConnectErrors.removeValue(forKey: other)
+		}
+		for other in connected where other != deviceId {
+			additionalRadioReconnects.removeValue(forKey: other)?.cancel()
+			radioConnectErrors.removeValue(forKey: other)
+			await disconnectAdditionalRadio(other)
+		}
 	}
 
 	/// Disconnects every radio alongside the first, and stops bringing back the ones that dropped
@@ -434,6 +490,9 @@ extension AccessoryManager {
 		radioSightings.removeValue(forKey: device.id)?.finish()
 		Logger.transport.info("🔗🔁 [Additional] Will reconnect \(device.name, privacy: .public) when discovery sees it")
 		let (sightings, sighting) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+		// The radio it brings back. On a serial port or a manual TCP address, another radio may be
+		// there by the time it's seen (W-03).
+		let radioNum = device.num ?? knownNodeNums[device.id]
 		// The loop knows its own task, so one whose entry was removed or replaced ends at its next
 		// wake, and its end doesn't remove a newer loop's entry (review V14 P1).
 		let handle = ReconnectLoopHandle()
@@ -458,6 +517,12 @@ extension AccessoryManager {
 				guard UserDefaults.autoconnectOnDiscovery else { continue }
 				// As discovery knows it now: a TCP radio's current address, say.
 				let target = self.devices.first { $0.id == device.id } ?? self.recentlyDiscoveredDevices[device.id] ?? device
+				// Its serial port or manual TCP address while it's connected another way, over
+				// Bluetooth after it was unplugged, say: whatever radio is there now isn't it (W-03).
+				if RadioDeviceIds.isByAddress(target), let radioNum, self.isRadioConnected(nodeNum: radioNum) {
+					Logger.transport.info("🔗🔁 [Additional] \(device.name, privacy: .public) is connected another way; not connecting its old address")
+					return
+				}
 				// A connect of it that's running (as the first radio, or the user's) is waited for
 				// rather than ending the loop, so one that fails is tried again (review V13 Z1).
 				if self.connectAttempts[device.id] == nil {
