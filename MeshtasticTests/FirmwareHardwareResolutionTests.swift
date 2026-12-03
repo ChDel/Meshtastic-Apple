@@ -162,3 +162,14 @@ struct FirmwareArtifactTargetTests {
 		#expect(firmware.status == .downloaded)
 	}
 }
+
+@Suite("Firmware page radio during an update")
+@MainActor
+struct FirmwarePageUpdatingRadioTests {
+	@Test func keepsTheRadioBeingUpdatedOverAnother() {
+		#expect(Firmware.keepsUpdatingRadio(0x0A0A_0A0A, over: 0x0B0B_0B0B), "the window shows another radio")
+		#expect(!Firmware.keepsUpdatingRadio(0x0A0A_0A0A, over: 0x0A0A_0A0A), "the radio being updated")
+		#expect(!Firmware.keepsUpdatingRadio(nil, over: 0x0B0B_0B0B), "no update sheet open")
+		#expect(!Firmware.keepsUpdatingRadio(0x0A0A_0A0A, over: nil), "no radio handed to the page, as before")
+	}
+}

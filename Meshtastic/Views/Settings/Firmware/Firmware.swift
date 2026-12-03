@@ -24,9 +24,27 @@ struct Firmware: View {
 	@State private var cachedHardware: DeviceHardwareEntity?
 	@State private var cachedNode: NodeInfoEntity?
 	@State private var hardwareState = FirmwareHardwareViewState()
+	/// The radio an update sheet on this page is open for, if one is (feature 022).
+	@State private var updatingRadio: Int64?
+	/// The page was handed another radio while that sheet was open; it moves once the sheet closes.
+	@State private var heldRadioChange = false
 
 	init(node: NodeInfoEntity?) {
 		self.node = node
+	}
+
+	/// Whether the page keeps `updatingRadio`, the radio an update sheet on it is open for, rather
+	/// than move to `pageRadio`, the radio Settings hands it now. On iPhone and iPad the window
+	/// shows the first radio while a radio alongside it is released for an ESP32 update, and moving
+	/// the page would close the sheet mid-update. Only another radio is held off, so one radio
+	/// works as before.
+	static func keepsUpdatingRadio(_ updatingRadio: Int64?, over pageRadio: Int64?) -> Bool {
+		guard let updatingRadio, let pageRadio else { return false }
+		return pageRadio != updatingRadio
+	}
+
+	private var holdsUpdatingRadio: Bool {
+		Self.keepsUpdatingRadio(updatingRadio, over: node?.num)
 	}
 
 	var body: some View {
@@ -37,7 +55,8 @@ struct Firmware: View {
 				FirmwareContentView(
 					node: resolvedNode,
 					hardware: resolvedHardware,
-					firmwareTarget: firmwareTarget
+					firmwareTarget: firmwareTarget,
+					updatingRadio: $updatingRadio
 				)
 				.id("\(resolvedNode.num)-\(firmwareTarget)")
 			} else {
@@ -58,7 +77,23 @@ struct Firmware: View {
 			resolveHardware()
 		}
 		.onChange(of: node?.num) {
+			if holdsUpdatingRadio {
+				heldRadioChange = true
+				return
+			}
+			// Back to the radio being updated before its sheet closed: the page still shows it.
+			if heldRadioChange, node?.num == updatingRadio {
+				heldRadioChange = false
+				return
+			}
 			resetHardwareCache()
+			resolveHardware()
+		}
+		// The update sheet closed: the page moves to the radio it was handed meanwhile.
+		.onChange(of: updatingRadio) { _, radio in
+			guard radio == nil, heldRadioChange else { return }
+			heldRadioChange = false
+			clearHardwareCache()
 			resolveHardware()
 		}
 		.onChange(of: node?.myInfo?.pioEnv) { _, newValue in
@@ -96,6 +131,10 @@ struct Firmware: View {
 	}
 
 	private func resolveHardware() {
+		guard !holdsUpdatingRadio else {
+			heldRadioChange = true
+			return
+		}
 		guard let node else {
 			resetHardwareCache()
 			return
@@ -112,6 +151,10 @@ struct Firmware: View {
 	}
 
 	private func handlePlatformIOTargetChange(to pioEnv: String?) {
+		guard !holdsUpdatingRadio else {
+			heldRadioChange = true
+			return
+		}
 		guard let node else {
 			resetHardwareCache()
 			return
@@ -151,6 +194,10 @@ struct Firmware: View {
 		// screen through it, or the update sheet is torn down mid-flash and the
 		// device is left sitting in its bootloader.
 		if accessoryManager.otaInProgress { return }
+		clearHardwareCache()
+	}
+
+	private func clearHardwareCache() {
 		cachedNode = nil
 		cachedHardware = nil
 		hardwareState.reset()
@@ -171,6 +218,9 @@ private struct FirmwareContentView: View {
 	let node: NodeInfoEntity
 	let hardware: DeviceHardwareEntity
 	let firmwareTarget: String
+	/// The radio an update sheet on this page is open for, told to the wrapper so it keeps the page
+	/// on that radio meanwhile.
+	@Binding var updatingRadio: Int64?
 	/// The node's LoRa region at the time this view was created; drives
 	/// region-aware artifact selection and the locale-variant guidance rows.
 	let nodeRegion: RegionCodes
@@ -199,10 +249,11 @@ private struct FirmwareContentView: View {
 		var id: String { "\(type.rawValue)-\(url.absoluteString)" }
 	}
 	
-	init(node: NodeInfoEntity, hardware: DeviceHardwareEntity, firmwareTarget: String) {
+	init(node: NodeInfoEntity, hardware: DeviceHardwareEntity, firmwareTarget: String, updatingRadio: Binding<Int64?>) {
 		self.node = node
 		self.hardware = hardware
 		self.firmwareTarget = firmwareTarget
+		_updatingRadio = updatingRadio
 		let region = node.loRaConfig.flatMap { RegionCodes(rawValue: Int($0.regionCode)) } ?? .unset
 		self.nodeRegion = region
 		_firmwareList = StateObject(wrappedValue: FirmwareViewModel(
@@ -303,6 +354,10 @@ private struct FirmwareContentView: View {
 		.onDisappear {
 			updateTask?.cancel()
 			updateTask = nil
+			updatingRadio = nil
+		}
+		.onChange(of: isShowingUpdateSheet) { _, isShowing in
+			updatingRadio = isShowing ? node.num : nil
 		}
 		.onChange(of: meshtasticAPI.isLoadingFirmwareList) { _, isLoading in
 			if !isLoading {
@@ -312,10 +367,12 @@ private struct FirmwareContentView: View {
 		.hostedSheet(isPresented: $showBootloaderUpgrade) {
 			BootloaderUpgradeView(platformioTarget: firmwareTarget)
 				.environment(\.firmwareUpdateRadio, maintenanceRadio)
+				.environment(\.windowRadio, updateWindow)
 		}
 		.hostedSheet(isPresented: $showFactoryErase) {
 			FactoryEraseView()
 				.environment(\.firmwareUpdateRadio, maintenanceRadio)
+				.environment(\.windowRadio, updateWindow)
 		}
 		.hostedSheet(item: $rowInstallation) { installation in
 			// UF2MassStorageView is left unnamed here and below: reflection already names it,
@@ -324,6 +381,7 @@ private struct FirmwareContentView: View {
 			case .otaZip:
 				NRFDFUSheet(firmwareToFlash: installation.url, bootloaderAdvice: nrfBootloaderAdvice, platformioTarget: firmwareTarget)
 					.environment(\.firmwareUpdateRadio, updateRadio(for: installation.url))
+					.environment(\.windowRadio, updateWindow)
 					.trackScreen(.nordicDFUUpdate)
 					// An update has to keep running and can't be backed out of mid-transfer, which a page
 					// on the cinema screen can't promise; it runs in the app window.
@@ -331,9 +389,11 @@ private struct FirmwareContentView: View {
 			case .uf2:
 				UF2MassStorageView(fileURL: installation.url)
 					.environment(\.firmwareUpdateRadio, updateRadio(for: installation.url))
+					.environment(\.windowRadio, updateWindow)
 			case .bin:
 				ESP32OTAIntroSheet(binFileURL: installation.url)
 					.environment(\.firmwareUpdateRadio, updateRadio(for: installation.url))
+					.environment(\.windowRadio, updateWindow)
 					.trackScreen(.esp32Update)
 										.hostedWindowOnly()
 			}
@@ -341,6 +401,23 @@ private struct FirmwareContentView: View {
 	}
 	
 	// MARK: - Subviews
+
+	/// An update sheet is open on this page: an install, the bootloader upgrade or factory erase.
+	private var isShowingUpdateSheet: Bool {
+		rowInstallation != nil || showInstallationSheet != nil || showBootloaderUpgrade || showFactoryErase
+	}
+
+	/// The window radio this page's update sheets work with: the page's radio by its number, on a
+	/// device it's known by, so a sheet keeps to it when the window shows another radio (feature
+	/// 022), as on iPhone and iPad while a radio alongside the first is released for an ESP32
+	/// update. Never `.firstRadio`, which follows whichever radio is first.
+	private var updateWindow: RadioWindow {
+		RadioWindow(deviceId: accessoryManager.deviceId(ofRadio: node.num) ?? Self.noKnownDevice, nodeNum: node.num)
+	}
+
+	/// A device id no radio is on, for when no device is known for the page's radio: its lookups
+	/// then find the radio by number once it connects, and no radio before.
+	private static let noKnownDevice = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
 
 	/// The radio's own name, falling back to the hardware's.
 	private var radioName: String {
@@ -657,6 +734,7 @@ private struct FirmwareContentView: View {
 					case .otaZip:
 						NRFDFUSheet(firmwareToFlash: locallyChosenFirmwareFile, bootloaderAdvice: nrfBootloaderAdvice, platformioTarget: firmwareTarget)
 							.environment(\.firmwareUpdateRadio, updateRadio(for: locallyChosenFirmwareFile))
+							.environment(\.windowRadio, updateWindow)
 							.trackScreen(.nordicDFUUpdate)
 							// An update has to keep running and can't be backed out of mid-transfer, which a page
 							// on the cinema screen can't promise; it runs in the app window.
@@ -664,9 +742,11 @@ private struct FirmwareContentView: View {
 					case .uf2:
 						UF2MassStorageView(fileURL: locallyChosenFirmwareFile)
 							.environment(\.firmwareUpdateRadio, updateRadio(for: locallyChosenFirmwareFile))
+							.environment(\.windowRadio, updateWindow)
 					case .bin:
 						ESP32OTAIntroSheet(binFileURL: locallyChosenFirmwareFile)
 							.environment(\.firmwareUpdateRadio, updateRadio(for: locallyChosenFirmwareFile))
+							.environment(\.windowRadio, updateWindow)
 							.trackScreen(.esp32Update)
 														.hostedWindowOnly()
 					}

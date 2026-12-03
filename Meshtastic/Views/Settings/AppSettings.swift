@@ -186,10 +186,7 @@ struct AppSettings: View {
 							.font(idiom == .phone ? .caption : .callout)
 					}
 					Button {
-						Task {
-							radiosToErase = await MeshPackets.shared.storedRadios()
-							isPresentingCoreDataResetConfirm = true
-						}
+						askToClearAppData()
 					} label: {
 						Label("Clear App Data", systemImage: "trash")
 							.foregroundColor(.red)
@@ -236,6 +233,14 @@ struct AppSettings: View {
 			ToolbarItem(placement: .topBarTrailing) {
 				WindowConnectedDevice()
 			}
+		}
+	}
+
+	/// Asks before Clear App Data, naming the radios whose data it erases when there are several.
+	private func askToClearAppData() {
+		Task {
+			radiosToErase = await MeshPackets.shared.storedRadios()
+			isPresentingCoreDataResetConfirm = true
 		}
 	}
 }
