@@ -479,6 +479,23 @@ struct ConnectViewCreationTests {
 		}
 	}
 
+	// MARK: The update downloaded from the notice — only for the window's radio
+
+	@Test func downloadedFirmwareUpdate_opensOnlyForTheWindowsConnectedRadio() {
+		#expect(Connect.opensDownloadedFirmwareUpdate(forRadio: 0x7172_7374, windowRadioNum: 0x7172_7374, windowRadioConnected: true))
+		#expect(!Connect.opensDownloadedFirmwareUpdate(forRadio: 0x7172_7374, windowRadioNum: 0x7172_7375, windowRadioConnected: true), "the window shows another radio now")
+		#expect(!Connect.opensDownloadedFirmwareUpdate(forRadio: 0x7172_7374, windowRadioNum: nil, windowRadioConnected: false), "the radio is gone")
+		#expect(!Connect.opensDownloadedFirmwareUpdate(forRadio: 0x7172_7374, windowRadioNum: 0x7172_7374, windowRadioConnected: false))
+	}
+
+	@Test func firmwareUpdateWindow_pinsTheRadioByNumberOnItsDevice() {
+		// Also in the first radio's window: `.firstRadio` would follow whichever radio is first.
+		let deviceId = UUID()
+		let window = Connect.firmwareUpdateWindow(forRadio: 0x7172_7374, onDevice: deviceId)
+		#expect(window?.deviceId == deviceId && window?.nodeNum == 0x7172_7374)
+		#expect(Connect.firmwareUpdateWindow(forRadio: 0x7172_7374, onDevice: nil) == nil, "a nil device id would mean the first radio")
+	}
+
 	// MARK: liveNode(_:) — the modelContext guard the whole view relies on
 
 	@Test func liveNode_nilAndDetached_returnNil() {
@@ -519,102 +536,6 @@ struct ConnectViewCreationTests {
 		withExtendedLifetime(context) {
 			#expect(Connect.liveNode(node) == nil)  // detached after delete → guard skips it
 		}
-	}
-
-	// MARK: radioSetupEntryWithoutRegion(for:) — the setup row's reading of a node
-
-	@Test func radioSetupEntry_changedPreset_readsEdit() {
-		let context = freshContext()
-		let node = NodeInfoEntity()
-		node.num = 0x5152_5354
-		context.insert(node)
-		let loRaConfig = LoRaConfigEntity()
-		loRaConfig.modemPreset = Int32(ModemPresets.longTurbo.rawValue)
-		context.insert(loRaConfig)
-		node.loRaConfig = loRaConfig
-
-		withExtendedLifetime(context) {
-			#expect(Connect.radioSetupEntryWithoutRegion(for: node) == .edit)
-		}
-	}
-
-	@Test func radioSetupEntry_statusOnBare28Firmware_readsEdit() {
-		// Firmware built without git reports "2.8.0", which the app stores as "2.8".
-		let context = freshContext()
-		let node = NodeInfoEntity()
-		node.num = 0x5152_5355
-		context.insert(node)
-		let metadata = DeviceMetadataEntity()
-		metadata.firmwareVersion = "2.8"
-		context.insert(metadata)
-		node.metadata = metadata
-		node.nodeStatus = "On the trail"
-
-		withExtendedLifetime(context) {
-			#expect(Connect.radioSetupEntryWithoutRegion(for: node) == .edit)
-		}
-	}
-
-	@Test func radioSetupEntryWithoutRegion_removedUserAndLoRaRows_readAsDefaults() throws {
-		// Deleting the user and LoRa config rows nullifies `node.user` and `node.loRaConfig` on
-		// save, so this shows removed rows read as the firmware's defaults and nothing traps. It
-		// doesn't exercise the `modelContext` checks, which guard a row still referenced but no
-		// longer live.
-		let context = freshContext()
-		let node = NodeInfoEntity()
-		node.num = 0x6162_6364
-		context.insert(node)
-		let user = UserEntity()
-		user.num = node.num
-		user.longName = "Base Camp"
-		user.shortName = "BC"
-		context.insert(user)
-		node.user = user
-		let loRaConfig = LoRaConfigEntity()
-		loRaConfig.usePreset = false
-		context.insert(loRaConfig)
-		node.loRaConfig = loRaConfig
-		try context.save()
-		withExtendedLifetime(context) {
-			#expect(Connect.radioSetupEntryWithoutRegion(for: node) == .edit)
-		}
-
-		context.delete(user)
-		context.delete(loRaConfig)
-		try context.save()
-		withExtendedLifetime(context) {
-			#expect(Connect.radioSetupEntryWithoutRegion(for: node) == .setUp)
-		}
-
-		context.delete(node)
-		try context.save()
-	}
-
-	// MARK: storedRadioSetupEntry(for:in:) — the label while a radio connects
-
-	@Test func storedRadioSetupEntry_twoRadios_readsTheRequestedOne() {
-		let context = freshContext()
-		let changed = NodeInfoEntity()
-		changed.num = 0x7172_7374
-		context.insert(changed)
-		let loRaConfig = LoRaConfigEntity()
-		loRaConfig.modemPreset = Int32(ModemPresets.longTurbo.rawValue)
-		context.insert(loRaConfig)
-		changed.loRaConfig = loRaConfig
-		let untouched = NodeInfoEntity()
-		untouched.num = 0x7172_7375
-		context.insert(untouched)
-
-		#expect(Connect.storedRadioSetupEntry(for: 0x7172_7374, in: context) == .edit)
-		#expect(Connect.storedRadioSetupEntry(for: 0x7172_7375, in: context) == .setUp)
-	}
-
-	@Test func storedRadioSetupEntry_nilDeviceNum_returnsNil() {
-		#expect(Connect.storedRadioSetupEntry(for: nil, in: freshContext()) == nil)
-	}
-
-	@Test func storedRadioSetupEntry_unknownNum_returnsNil() {
-		#expect(Connect.storedRadioSetupEntry(for: 0x7172_7399, in: freshContext()) == nil)
 	}
 }
 

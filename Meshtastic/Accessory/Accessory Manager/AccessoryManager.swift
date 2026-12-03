@@ -1773,19 +1773,7 @@ extension AccessoryManager {
 		return Self.isFirmwareSupported(reported, minimum: version)
 	}
 
-	/// The firmware version radio `radioNum`'s capability checks compare against, or nil when none
-	/// is known: while it's connected, the one `isVersionSupported(forVersion:on:)` reads for its
-	/// session, which for the first radio is `capabilityFirmwareVersion`; otherwise the version it
-	/// last reported this launch. The setup flow's 2.8 check reads it (feature 022).
-	func capabilityFirmwareVersion(forRadio radioNum: Int64) -> String? {
-		guard let session = connectedSession(forRadio: radioNum) else { return knownFirmwareVersions[radioNum] }
-		guard session !== activeConnection else { return capabilityFirmwareVersion }
-		return session.device.firmwareVersion ?? session.nodeNum.flatMap { knownFirmwareVersions[$0] }
-	}
-
-	/// The firmware version the first radio's capability checks (`checkIsVersionSupported`)
-	/// compare against, or nil when none is known.
-	var capabilityFirmwareVersion: String? {
+	func checkIsVersionSupported(forVersion: String) -> Bool {
 		// Prefer the live `connectedVersion` (full string including build hash,
 		// e.g. "2.8.0.3a0c08b"). Fall back to the version this radio last reported this launch
 		// (`knownFirmwareVersions`), because `activeConnection?.device.firmwareVersion` is briefly
@@ -1795,14 +1783,12 @@ extension AccessoryManager {
 		// read one app-wide stored version, which with several radios was whichever was checked
 		// last (T018). In memory on purpose: views call this while rendering, and a SwiftData
 		// fetch there traps once a view's store has gone (it crashed NodeDetail's snapshot test).
+		let myVersion: String
 		if let live = connectedVersion, !live.isEmpty {
-			return live
-		}
-		return knownFirmwareVersions[activeConnection?.nodeNum ?? activeDeviceNum ?? PreferredRadio.nodeNum]
-	}
-
-	func checkIsVersionSupported(forVersion: String) -> Bool {
-		guard let myVersion = capabilityFirmwareVersion else {
+			myVersion = live
+		} else if let known = knownFirmwareVersions[activeConnection?.nodeNum ?? activeDeviceNum ?? PreferredRadio.nodeNum] {
+			myVersion = known
+		} else {
 			// No firmware info at all — be permissive (matches the prior
 			// "first-launch" behavior; newer firmware is the common case).
 			return true

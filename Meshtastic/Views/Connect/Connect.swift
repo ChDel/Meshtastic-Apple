@@ -24,6 +24,17 @@ struct Connect: View {
 	@State var router: Router
 	@State var node: NodeInfoEntity?
 	@State private var firmwareUpdateNotice: FirmwareUpdateNotice?
+	/// The update started from the Connect notice. Kept apart from the notice, which clears when
+	/// the radio disconnects; the update disconnects it on purpose and the sheet has to stay up.
+	@State private var firmwareUpdatePlan: FirmwareUpdatePlan?
+	/// The window radio the update sheet works with: the radio the plan is for, by its number, so
+	/// the sheet keeps to it when the window shows another radio or another radio becomes the first
+	/// (feature 022). Set with the plan (`openDownloadedFirmwareUpdate`).
+	@State private var firmwareUpdateWindow = RadioWindow.firstRadio
+	/// An update whose download has finished, until the view as it is now decides whether it opens
+	/// (`openDownloadedFirmwareUpdate`). `startFirmwareUpdate` still sees the window's radio from
+	/// before the download.
+	@State private var downloadedFirmwareUpdatePlan: FirmwareUpdatePlan?
 	@State var showSecurityVersionNag = false
 	@ObservedObject private var liveActivities = MeshLiveActivityManager.shared
 #if os(iOS) && !targetEnvironment(macCatalyst)
@@ -52,9 +63,6 @@ struct Connect: View {
 	/// The last number the window's radio had, kept while it has none, so a switch to another
 	/// radio that passes through nil still counts as one (`windowRadioNumChanged`).
 	@State private var lastWindowRadioNum: Int64?
-	/// The setup row's label from what the store had for the window's radio while it connects,
-	/// used until the live node loads at the subscription. Nil for a radio the app hasn't stored.
-	@State private var storedRadioSetupEntry: RadioSetupEntry?
 	/// All cached event-firmware editions, kept live via `@Query` so branding data
 	/// refreshes automatically once the bundled seed or a later background API refresh populates
 	/// or updates a row, with no manual re-fetch wiring on connect or appear.
@@ -199,75 +207,10 @@ struct Connect: View {
 		return ModemPresets(rawValue: Int(loRaConfig.modemPreset))?.description
 	}
 
-	/// How the setup row reads, for the window's radio. The region comes from its session, which
-	/// the radio's config and the app's own LoRa saves keep current. The names, preset and status
-	/// come from the live node once it loads at the subscription; while the radio connects, from
-	/// what the store had for it; and a radio the app hasn't stored reads Set Up Radio.
-	private var radioSetupEntry: RadioSetupEntry {
-		let loadedNode = safeNode?.num == accessoryManager.nodeNum(for: windowRadio) ? safeNode : nil
-		return RadioSetupEntry.forConnectedRadio(
-			regionCode: accessoryManager.loRaRegionCode(for: windowRadio),
-			live: loadedNode.map { Self.radioSetupEntryWithoutRegion(for: $0) },
-			stored: storedRadioSetupEntry
-		)
-	}
-
-	/// A node's names, preset and status as the setup row reads them. The region is left out.
-	static func radioSetupEntryWithoutRegion(for node: NodeInfoEntity) -> RadioSetupEntry {
-		let user = node.user.flatMap { $0.modelContext != nil ? $0 : nil }
-		let loRaConfig = node.loRaConfig.flatMap { $0.modelContext != nil ? $0 : nil }
-		return RadioSetupEntry(
-			nodeNum: node.num,
-			regionCode: nil,
-			usePreset: loRaConfig?.usePreset,
-			modemPreset: loRaConfig.map { Int($0.modemPreset) },
-			longName: user?.longName,
-			shortName: user?.shortName,
-			status: RadioSetupEntry.firmwareHasStatus(node.knownFirmwareVersion) ? node.statusMessageDisplay : nil
-		)
-	}
-
-	/// What the store has for a radio, as the setup row reads it. Nil when no radio is given or
-	/// the store has no record of it. One small fetch, kept as a value rather than the @Model.
-	static func storedRadioSetupEntry(for deviceNum: Int64?, in context: ModelContext) -> RadioSetupEntry? {
-		guard let deviceNum else { return nil }
-		var descriptor = FetchDescriptor<NodeInfoEntity>(
-			predicate: #Predicate<NodeInfoEntity> { $0.num == deviceNum }
-		)
-		descriptor.fetchLimit = 1
-		do {
-			let fetched = try context.fetch(descriptor).first
-			return liveNode(fetched).map { radioSetupEntryWithoutRegion(for: $0) }
-		} catch {
-			Logger.data.error("💥 Error fetching the radio's node info: \(error.localizedDescription, privacy: .public)")
-			return nil
-		}
-	}
-
-	/// The label from what the store had for the window's radio while it connects, so the setup
-	/// row has one before the live node loads.
-	private func refreshStoredRadioSetupEntry() {
-		storedRadioSetupEntry = Self.storedRadioSetupEntry(for: accessoryManager.nodeNum(for: windowRadio), in: context)
-	}
-
-	@ViewBuilder
-	private func radioSetupLabel(_ entry: RadioSetupEntry) -> some View {
-		switch entry {
-		case .regionNotSet:
-			VStack(alignment: .leading, spacing: 2) {
-				Label("Set Up Radio", systemImage: "globe.americas.fill")
-					.font(.title)
-				Text("Region not set")
-					.font(.caption)
-			}
-			.foregroundColor(.red)
-		case .setUp:
-			Label("Set Up Radio", systemImage: "checklist")
-				.font(.callout)
-		case .edit:
-			Label("Edit Radio Settings", systemImage: "slider.horizontal.3")
-				.font(.callout)
-		}
+	/// The window's radio reported no LoRa region. Read from its session, which the radio's
+	/// config and the app's own LoRa saves keep current.
+	private var isUnsetRegion: Bool {
+		accessoryManager.loRaRegionCode(for: windowRadio) == RegionCodes.unset.rawValue
 	}
 
 	/// Returns `node` only while it is still a live SwiftData object (`modelContext != nil`),
@@ -510,15 +453,23 @@ struct Connect: View {
 							// firmware leaves the coordinator at .none, so the
 							// banner shows normally there too.
 							// A radio with no region cannot talk to anyone, so the setup row shouts
-							// until it has one. Then it stays as a quiet way back into the flow:
-							// Set Up Radio until the radio has been set up, Edit Radio Settings after.
-							// While the window's radio connects, the label comes from what the store
-							// had for it.
+							// until it has one, then stays as a quiet way back into the flow to edit its settings.
 							if !lockdown.isBlockingSession, let deviceNum = accessoryManager.nodeNum(for: windowRadio) {
 								Button {
 									openRadioSetup(deviceNum)
 								} label: {
-									radioSetupLabel(radioSetupEntry)
+									if isUnsetRegion {
+										VStack(alignment: .leading, spacing: 2) {
+											Label("Set Up Radio", systemImage: "globe.americas.fill")
+												.font(.title)
+											Text("Region not set")
+												.font(.caption)
+										}
+										.foregroundColor(.red)
+									} else {
+										Label("Edit Radio Settings", systemImage: "slider.horizontal.3")
+											.font(.callout)
+									}
 								}
 							}
 						} else {
@@ -623,11 +574,13 @@ struct Connect: View {
 						.onDisappear { accessoryManager.connectScreenDisappeared(connectScreenID) }
 					}
 
-					if let firmwareUpdateNotice, accessoryManager.isConnected {
+					if let firmwareUpdateNotice, isRadioConnected {
 						Section {
-							FirmwareUpdateConnectNotice(notice: firmwareUpdateNotice) {
-								openFirmwareUpdateDestination(firmwareUpdateNotice)
-							}
+							FirmwareUpdateConnectNotice(
+								notice: firmwareUpdateNotice,
+								onUpdate: startFirmwareUpdate,
+								onOpen: { openFirmwareUpdateDestination(firmwareUpdateNotice) }
+							)
 						}
 						.textCase(nil)
 					}
@@ -801,6 +754,27 @@ struct Connect: View {
 			}
 #endif
 		}
+		.hostedSheet(item: $firmwareUpdatePlan) { plan in
+			switch plan.file.firmwareType {
+			case .otaZip:
+				NRFDFUSheet(firmwareToFlash: plan.file.localUrl, bootloaderAdvice: plan.bootloaderAdvice, platformioTarget: plan.firmwareTarget)
+					.environment(\.firmwareUpdateRadio, plan.radio)
+					.environment(\.windowRadio, firmwareUpdateWindow)
+					.trackScreen(.nordicDFUUpdate)
+					// An update has to keep running and can't be backed out of mid-transfer, which a page
+					// on the cinema screen can't promise; it runs in the app window.
+					.hostedWindowOnly()
+			case .bin:
+				ESP32OTAIntroSheet(binFileURL: plan.file.localUrl)
+					.environment(\.firmwareUpdateRadio, plan.radio)
+					.environment(\.windowRadio, firmwareUpdateWindow)
+					.trackScreen(.esp32Update)
+					.hostedWindowOnly()
+			case .uf2:
+				// Never planned: the phone only installs DFU zips and OTA bins.
+				EmptyView()
+			}
+		}
 		.hostedSheet(isPresented: $showSecurityVersionNag) {
 			SecurityVersionNag(minimumSecureVersion: accessoryManager.securityVersion, version: radioSession?.device.firmwareVersion ?? "?.?.?")
 				.trackScreen(.firmwareSecurityWarning)
@@ -823,7 +797,6 @@ struct Connect: View {
 		.onAppear {
 			updateNymeaDiscovery()
 			refreshConnectedNodeState()
-			refreshStoredRadioSetupEntry()
 		}
 		.onDisappear { nymeaProvisioning.stopDiscovery() }
 		// A confirmed connect link for a TCP radio.
@@ -854,12 +827,7 @@ struct Connect: View {
 		.onChange(of: accessoryManager.nodeNum(for: windowRadio)) { oldNum, newNum in
 			windowRadioNumChanged(from: oldNum, to: newNum)
 		}
-		// The setup row's stored label also follows the connection's phase. The state changes with
-		// every node received while the database downloads; those are skipped.
-		.onChange(of: link.state) { oldState, state in
-			if case .retrievingDatabase = oldState, case .retrievingDatabase = state { return }
-			refreshStoredRadioSetupEntry()
-		}
+		.onChange(of: downloadedFirmwareUpdatePlan?.id) { _, _ in openDownloadedFirmwareUpdate() }
 	}
 
 	/// The cached branding for the currently connected event edition, or nil when on vanilla
@@ -895,10 +863,12 @@ struct Connect: View {
 	/// stays connected, so the box, its menu and Power Off would act on it while the window shows
 	/// another. They're dropped and loaded again for this radio, which happens once it's
 	/// subscribed. When a number arrives that isn't the last one the window had, the Power Off
-	/// confirmation and the security nag opened for the previous radio close too; the nag comes
-	/// back if this radio needs it. That covers a switch straight from one radio to another, and
-	/// one through nil while the new radio connects, as the launch switch to the radio used last
-	/// (T431) or the fall-back to another radio after a Disconnect from Shortcuts can be.
+	/// confirmation and the security nag opened for the previous radio close too, and an update
+	/// downloaded for it doesn't open; the nag comes back if this radio needs it. An update sheet
+	/// already open stays: it keeps to its own radio (`firmwareUpdateWindow`). That covers a switch
+	/// straight from one radio to another, and one through nil while the new radio connects, as
+	/// the launch switch to the radio used last (T431) or the fall-back to another radio after a
+	/// Disconnect from Shortcuts can be.
 	///
 	/// With one radio, and in a Mac radio window, the number goes to nil and back to the same one
 	/// as the radio drops and reconnects, and a first connect has no number before it: nothing is
@@ -914,11 +884,11 @@ struct Connect: View {
 				showingShutdownConfirm = false
 				pendingShutdownNodeNum = nil
 				showSecurityVersionNag = false
+				downloadedFirmwareUpdatePlan = nil
 			}
 			lastWindowRadioNum = newNum
 		}
 		refreshConnectedNodeState()
-		refreshStoredRadioSetupEntry()
 	}
 
 	@MainActor
@@ -955,6 +925,55 @@ struct Connect: View {
 	@MainActor
 	private func refreshFirmwareUpdateNotice() {
 		firmwareUpdateNotice = FirmwareUpdateNotifier.notice(accessoryManager: accessoryManager, window: windowRadio)
+	}
+
+	/// Downloads the newest stable build for the window's radio if needed, then opens the update
+	/// screen. Falls back to the Firmware Updates page when there's no file the phone can install.
+	@MainActor
+	private func startFirmwareUpdate() async throws {
+		guard let plan = FirmwareUpdateNotifier.updatePlan(accessoryManager: accessoryManager, window: windowRadio) else {
+			if let firmwareUpdateNotice {
+				openFirmwareUpdateDestination(firmwareUpdateNotice)
+			}
+			return
+		}
+		if plan.file.status != .downloaded {
+			try await plan.file.download()
+		}
+		// This copy of the view still has the window's radio from the tap, so the view as it is now
+		// decides whether the update opens.
+		downloadedFirmwareUpdatePlan = plan
+	}
+
+	/// Opens the update just downloaded. The download can outlast the connection, and on iPhone and
+	/// iPad the window can show another radio by now: if the radio it was for is gone or isn't the
+	/// window's any more, it's dropped, so one radio's firmware never goes to another.
+	@MainActor
+	private func openDownloadedFirmwareUpdate() {
+		guard let plan = downloadedFirmwareUpdatePlan else { return }
+		downloadedFirmwareUpdatePlan = nil
+		guard Self.opensDownloadedFirmwareUpdate(
+			forRadio: plan.nodeNum,
+			windowRadioNum: accessoryManager.nodeNum(for: windowRadio),
+			windowRadioConnected: isRadioConnected
+		), let updateWindow = Self.firmwareUpdateWindow(forRadio: plan.nodeNum, onDevice: radioSession?.device.id) else { return }
+		firmwareUpdateWindow = updateWindow
+		firmwareUpdatePlan = plan
+	}
+
+	/// Whether an update downloaded for radio `radioNum` opens: only while the window shows that
+	/// radio, connected. `main` checks the connected radio the same way.
+	static func opensDownloadedFirmwareUpdate(forRadio radioNum: Int64, windowRadioNum: Int64?, windowRadioConnected: Bool) -> Bool {
+		windowRadioConnected && windowRadioNum == radioNum
+	}
+
+	/// The window radio for the update sheet of radio `radioNum`, connected on device `deviceId`:
+	/// that radio by its number, in every window. `.firstRadio` would follow whichever radio is
+	/// first, which can be another once this one drops. The sheet keeps to it while it's released
+	/// for the update and when the window shows another radio; with one radio it reads as
+	/// `.firstRadio` does. Nil without a device, as a nil device id means the first radio.
+	static func firmwareUpdateWindow(forRadio radioNum: Int64, onDevice deviceId: UUID?) -> RadioWindow? {
+		deviceId.map { RadioWindow(deviceId: $0, nodeNum: radioNum) }
 	}
 
 	@MainActor
@@ -1043,38 +1062,114 @@ struct TransportIcon: View {
 
 private struct FirmwareUpdateConnectNotice: View {
 	let notice: FirmwareUpdateNotice
-	let action: () -> Void
+	/// Downloads the firmware and opens the update screen.
+	let onUpdate: () async throws -> Void
+	/// Opens Firmware Updates, or the Flasher for radios the phone can't update.
+	let onOpen: () -> Void
+
+	@State private var isDownloading = false
+	@State private var downloadFailed = false
 
 	var body: some View {
-		Button(action: action) {
-			HStack(alignment: .top, spacing: 12) {
-				Image(systemName: FirmwareUpdateNotice.symbolName)
-					.font(.title3)
-					.foregroundColor(.accentColor)
-					.padding(.top, 2)
-					.accessibilityHidden(true)
-				VStack(alignment: .leading, spacing: 2) {
-					Text("Firmware update available")
-						.font(.callout)
-						.fontWeight(.semibold)
-						.foregroundColor(.primary)
-					Text(notice.connectMessage)
+		switch notice.installMethod {
+		case .appOTA:
+			updateRow
+		case .flasher:
+			Button(action: onOpen) {
+				HStack(alignment: .top, spacing: 12) {
+					icon
+					text
+					Spacer(minLength: 8)
+					Image(systemName: "chevron.right")
 						.font(.footnote)
 						.foregroundColor(.secondary)
+						.padding(.top, 4)
+						.accessibilityHidden(true)
+				}
+				.padding(.vertical, 6)
+			}
+			.buttonStyle(.plain)
+			.accessibilityElement(children: .combine)
+			.accessibilityHint(notice.accessibilityHint)
+		}
+	}
+
+	private var updateRow: some View {
+		HStack(alignment: .top, spacing: 12) {
+			icon
+			VStack(alignment: .leading, spacing: 10) {
+				text
+					.accessibilityElement(children: .combine)
+				if downloadFailed {
+					Text("Couldn't download the firmware. Check your internet connection and try again.")
+						.font(.footnote)
+						.foregroundColor(.red)
 						.fixedSize(horizontal: false, vertical: true)
 				}
-				Spacer(minLength: 8)
-				Image(systemName: "chevron.right")
-					.font(.footnote)
-					.foregroundColor(.secondary)
-					.padding(.top, 4)
-					.accessibilityHidden(true)
+				HStack(spacing: 10) {
+					Button {
+						Task { await update() }
+					} label: {
+						if isDownloading {
+							HStack(spacing: 6) {
+								ProgressView()
+									.controlSize(.small)
+								Text("Downloading")
+							}
+						} else {
+							Text("Update")
+						}
+					}
+					.buttonStyle(.borderedProminent)
+					.tint(.accentFill)
+					.disabled(isDownloading)
+					Button(action: onOpen) {
+						Text("Other Versions")
+					}
+					.buttonStyle(.bordered)
+					.accessibilityHint(notice.accessibilityHint)
+				}
+				.controlSize(.small)
+				// Rounded rectangles, not capsules. Bordered styles also keep each tap to its
+				// own button; plain buttons in one list row would all fire together.
+				.buttonBorderShape(.roundedRectangle(radius: 8))
 			}
-			.padding(.vertical, 6)
+			Spacer(minLength: 0)
 		}
-		.buttonStyle(.plain)
-		.accessibilityElement(children: .combine)
-		.accessibilityHint(notice.accessibilityHint)
+		.padding(.vertical, 6)
+	}
+
+	private var icon: some View {
+		Image(systemName: FirmwareUpdateNotice.symbolName)
+			.font(.title3)
+			.foregroundColor(.accentColor)
+			.padding(.top, 2)
+			.accessibilityHidden(true)
+	}
+
+	private var text: some View {
+		VStack(alignment: .leading, spacing: 2) {
+			Text("Firmware update available")
+				.font(.callout)
+				.fontWeight(.semibold)
+				.foregroundColor(.primary)
+			Text(notice.connectMessage)
+				.font(.footnote)
+				.foregroundColor(.secondary)
+				.fixedSize(horizontal: false, vertical: true)
+		}
+	}
+
+	private func update() async {
+		isDownloading = true
+		downloadFailed = false
+		defer { isDownloading = false }
+		do {
+			try await onUpdate()
+		} catch is CancellationError {
+		} catch {
+			downloadFailed = true
+		}
 	}
 }
 
@@ -1525,9 +1620,11 @@ func disconnectFirstRadio(accessoryManager: AccessoryManager) async throws {
 /// Makes `device` the first radio (feature 022, T066).
 ///
 /// The store is shared by every radio, so a switch no longer backs up, clears and restores
-/// it: the first radio disconnects and `device` connects in its place. Additional radios
-/// stay connected. If `device` is one of them, it is disconnected first and reconnects as the
-/// first radio, and the previous first radio comes back as an additional one.
+/// it: the first radio disconnects and `device` connects in its place. The same radio reached
+/// another way, by its IP address instead of its hostname say, keeps its messages and nodes, as
+/// on `main` (#3139), and its window (W-03). Additional radios stay connected. If `device` is
+/// one of them, it is disconnected first and reconnects as the first radio, and the previous
+/// first radio comes back as an additional one.
 @MainActor
 func switchToDevice(
 	_ device: Device,
