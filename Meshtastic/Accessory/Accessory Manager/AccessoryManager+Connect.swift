@@ -68,7 +68,7 @@ extension AccessoryManager {
 		asFirst: Bool = true,
 		connectTimeout: Duration? = nil
 	) async throws {
-		Logger.transport.info("AccessoryManager.connect(to: \(device.name, privacy: .public), withConnection: \(withConnection != nil), wantConfig: \(wantConfig), wantDatabase: \(wantDatabase), versionCheck: \(versionCheck), refreshDeviceHardwareFromAPI: \(refreshDeviceHardwareFromAPI), first: \(asFirst))")
+		Logger.transport.notice("AccessoryManager.connect(to: \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)), withConnection: \(withConnection != nil), wantConfig: \(wantConfig), wantDatabase: \(wantDatabase), versionCheck: \(versionCheck), refreshDeviceHardwareFromAPI: \(refreshDeviceHardwareFromAPI), first: \(asFirst))")
 		// A radio writes to the store as soon as it connects; older data is brought in first.
 		await StoreUpgrade.waitUntilFinished()
 		// Prevent new connection if one is active
@@ -230,14 +230,14 @@ extension AccessoryManager {
 			}
 			await refreshKnownRadios()
 		} catch {
-			Logger.transport.error("🔗 [Connect] Error returned by connectionStepper: \(error, privacy: .public)")
+			Logger.transport.error("🔗 [Connect] Error returned by connectionStepper for \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)): \(error, privacy: .public)")
 			let failedStepper = attempt.stepper
 			attempt.stepper = nil
 			// A radio standing in for the preferred radio puts back what its connect changed of it,
 			// before the teardown restarts discovery (T469). Not after the user's Disconnect or
 			// Remove of it, which cancels it and puts the preferred radio back itself.
 			if attempt.isFirst, !attempt.isCancelled, connectCancelGeneration == cancelGeneration {
-				restorePreferredAfterFailedStandIn(device.id)
+				restorePreferredAfterFailedStandIn(device)
 			}
 			try await self.cleanUpAfterFailedConnect(attempt)
 			guard attempt.isFirst else {

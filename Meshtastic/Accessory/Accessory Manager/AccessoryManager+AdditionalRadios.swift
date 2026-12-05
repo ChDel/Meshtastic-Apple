@@ -262,7 +262,7 @@ extension AccessoryManager {
 		guard canConnectAnotherRadio else {
 			throw AccessoryError.connectionFailed(String.localizedStringWithFormat("You can connect up to %d radios at once.".localized, Self.maxConnectedRadios))
 		}
-		Logger.transport.info("🔗➕ [Additional] Connecting \(device.name, privacy: .public) alongside \(self.activeConnection?.device.name ?? "?", privacy: .public)")
+		Logger.transport.notice("🔗➕ [Additional] Connecting \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)) alongside \(self.activeConnection?.device.name ?? "?", privacy: .public)")
 		try await connect(to: device, asFirst: false, connectTimeout: connectTimeout)
 		Logger.transport.info("🔗➕ [Additional] \(device.name, privacy: .public) connected; \(self.connectedRadioCount) radios connected")
 	}
@@ -514,7 +514,7 @@ extension AccessoryManager {
 			func hold(_ reason: String) {
 				guard reason != lastHold else { return }
 				lastHold = reason
-				Logger.transport.info("🔗🔁 [Additional] Not connecting \(device.name, privacy: .public) now: \(reason, privacy: .public)")
+				Logger.transport.notice("🔗🔁 [Additional] Not connecting \(device.name, privacy: .public) now: \(reason, privacy: .public)")
 			}
 			while !Task.isCancelled {
 				guard let self else { return }
@@ -550,7 +550,7 @@ extension AccessoryManager {
 									return
 								}
 							} catch {
-								Logger.transport.info("🔗🔁 [Additional] Reconnect to \(device.name, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+								Logger.transport.notice("🔗🔁 [Additional] Reconnect to \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)) failed: \(error.localizedDescription, privacy: .public)")
 							}
 						} else {
 							hold("\(Self.maxConnectedRadios) radios are connected")
@@ -596,7 +596,7 @@ extension AccessoryManager {
 	func automaticConnectChanged() {
 		objectWillChange.send()
 		updateShownRadio()
-		Logger.transport.info("🔗🔁 [Additional] Automatically Connect \(self.bringsRadiosBack ? "on" : "off", privacy: .public); \(self.additionalRadioReconnects.count) radios waiting to come back")
+		Logger.transport.notice("🔗🔁 [Additional] Automatically Connect \(self.bringsRadiosBack ? "on" : "off", privacy: .public); \(self.additionalRadioReconnects.count) radios waiting to come back")
 		guard bringsRadiosBack else { return }
 		if !isSwitchingDevices, awaitsFirstRadio || !additionalRadioReconnects.isEmpty {
 			startDiscovery()
@@ -646,7 +646,7 @@ extension AccessoryManager {
 		userRequestedConnectionCancellation = standIn.userCancelled
 	}
 
-	/// After a connect of `deviceId` standing in for the preferred radio (`connectAsFirst`) failed
+	/// After a connect of `device` standing in for the preferred radio (`connectAsFirst`) failed
 	/// before Step 5 recorded it as the preferred radio, not by the user's Disconnect or Remove of
 	/// it, which `restorePreferred` handles: what its connect changed of the preferred radio goes
 	/// back (T469). The user's Disconnect of the preferred radio, which every first radio's connect
@@ -654,14 +654,14 @@ extension AccessoryManager {
 	/// back (W-02); and its number, which the stand-in's MyInfo made its own, is the preferred
 	/// radio's again, so discovery isn't held back by `isPreferredRadioConnectedAlongside`. Run by
 	/// the connect's failure path, before its teardown restarts discovery.
-	func restorePreferredAfterFailedStandIn(_ deviceId: UUID) {
-		guard let record = standIn(for: deviceId), PreferredRadio.peripheralId == record.preferredId,
-			  record.preferredId != deviceId.uuidString else { return }
+	func restorePreferredAfterFailedStandIn(_ device: Device) {
+		guard let record = standIn(for: device.id), PreferredRadio.peripheralId == record.preferredId,
+			  record.preferredId != device.id.uuidString else { return }
 		userRequestedConnectionCancellation = record.userCancelled
-		if PreferredRadio.nodeNum != record.preferredNum, PreferredRadio.nodeNum == knownNodeNums[deviceId] {
+		if PreferredRadio.nodeNum != record.preferredNum, PreferredRadio.nodeNum == knownNodeNums[device.id] {
 			PreferredRadio.nodeNum = record.preferredNum
 		}
-		Logger.transport.info("🔗🔁 [Additional] \(deviceId.uuidString, privacy: .public) didn't connect as the first radio; the preferred radio stays \(record.preferredNum.toHex(), privacy: .public)\(record.userCancelled ? ", disconnected by the user" : "", privacy: .public)")
+		Logger.transport.notice("🔗🔁 [Additional] \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)) didn't connect as the first radio; the preferred radio stays \(record.preferredId.isEmpty ? "none" : record.preferredId, privacy: .public) (\(record.preferredNum.toHex(), privacy: .public))\(record.userCancelled ? ", disconnected by the user" : "", privacy: .public)")
 	}
 
 	/// The user disconnected the preferred radio this session: `userRequestedConnectionCancellation`,
@@ -743,8 +743,14 @@ extension AccessoryManager {
 		if let preferredNum = awayPreferredRadio(replacedBy: device) {
 			await MeshPackets.shared.setRadioAutoConnect(nodeNum: preferredNum, true)
 		}
-		Logger.transport.info("🔗🔁 [Additional] No radio left for \(device.name, privacy: .public) to join; connecting it as the first radio")
-		try? await connect(to: device, connectTimeout: Self.additionalReconnectTimeout)
+		Logger.transport.notice("🔗🔁 [Additional] No radio left for \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)) to join; connecting it as the first radio")
+		do {
+			try await connect(to: device, connectTimeout: Self.additionalReconnectTimeout)
+		} catch {
+			// Mostly refused before its steps ran ("Already connected to a device", say): a failure
+			// in the steps is logged by `connect` itself. Kept by macOS (T469).
+			Logger.transport.notice("🔗🔁 [Additional] Connecting \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)) as the first radio threw: \(error.localizedDescription, privacy: .public)")
+		}
 	}
 
 	// MARK: - Remembered radios (T063)
@@ -764,27 +770,54 @@ extension AccessoryManager {
 	func awaitRememberedRadios() async {
 		let connectedNums = Set(connectedRadios.compactMap(\.num))
 		let remembered = await MeshPackets.shared.rememberedRadios(excluding: connectedNums)
-		// What brings back which radio, at launch and after each first radio's connect (T469).
+		// What brings back which radio, at launch and after each first radio's connect (T469): one
+		// line, kept by macOS, logged again only when it changes.
 		let preferredId = PreferredRadio.peripheralId
-		Logger.transport.info("🔗🔁 [Remembered] Preferred radio \(preferredId.isEmpty ? "none" : preferredId, privacy: .public) (\(PreferredRadio.nodeNum.toHex(), privacy: .public)); Automatically Connect \(UserDefaults.autoconnectOnDiscovery ? "on" : "off", privacy: .public); \(remembered.count) remembered radios not connected")
+		var radios: [String] = []
 		for radio in remembered {
 			guard radio.peripheralId != preferredId else {
-				Logger.transport.info("🔗🔁 [Remembered] \(radio.name, privacy: .public) is the preferred radio")
+				radios.append("\(radio.name) (\(radio.nodeNum.toHex()), \(radio.peripheralId), \(radio.transport.rawValue)): remembered, the preferred radio")
 				continue
 			}
 			guard let device = device(for: radio) ?? placeholderDevice(for: radio), !isRadioConnected(device.id) else {
-				Logger.transport.info("🔗🔁 [Remembered] \(radio.name, privacy: .public) (\(radio.peripheralId, privacy: .public)) is connecting, or has no device id")
+				radios.append("\(radio.name) (\(radio.nodeNum.toHex()), \(radio.peripheralId), \(radio.transport.rawValue)): remembered, connecting or without a device id")
 				continue
 			}
 			scheduleAdditionalRadioReconnect(device)
+			let wait = additionalRadioReconnects[device.id] != nil ? "waits for discovery to see it" : "not waited for, its pairing was lost"
+			radios.append("\(radio.name) (\(radio.nodeNum.toHex()), \(radio.peripheralId), \(radio.transport.rawValue)): remembered, \(wait)")
 		}
 		// The user's other radios, which only a Connect by hand brings back (W-02).
 		let accountedFor = Set(remembered.map(\.nodeNum)).union(connectedNums)
-		for (peripheralId, radioNum) in await MeshPackets.shared.radioPeripheralIds() where !accountedFor.contains(radioNum) && peripheralId != preferredId {
-			guard !isRadioConnected(nodeNum: radioNum) else { continue }
+		for record in await MeshPackets.shared.radioConnectRecords() {
+			let radioNum = record.nodeNum
+			guard radioNum != 0, let peripheralId = record.peripheralId, !peripheralId.isEmpty, peripheralId != preferredId,
+				  !accountedFor.contains(radioNum), !isRadioConnected(nodeNum: radioNum) else { continue }
 			let name = knownRadios.first { $0.nodeNum == radioNum }?.name ?? radioNum.toHex()
 			let reason = radioNum == PreferredRadio.nodeNum ? "it has the preferred radio's number, but another device" : "it isn't remembered"
-			Logger.transport.info("🔗🔁 [Remembered] \(name, privacy: .public) (\(radioNum.toHex(), privacy: .public), last on \(peripheralId, privacy: .public)) isn't brought back on its own: \(reason, privacy: .public)")
+			radios.append("\(name) (\(radioNum.toHex()), \(peripheralId), \(record.transport ?? "no transport")): not brought back on its own, \(reason)")
+		}
+		let summary = "Preferred radio \(preferredId.isEmpty ? "none" : preferredId) (\(PreferredRadio.nodeNum.toHex())); Automatically Connect \(UserDefaults.autoconnectOnDiscovery ? "on" : "off"); "
+			+ (radios.isEmpty ? "no other radio to bring back" : radios.sorted().joined(separator: "; "))
+		guard summary != loggedRememberedSummary else { return }
+		loggedRememberedSummary = summary
+		Logger.transport.notice("🔗🔁 [Remembered] \(summary, privacy: .public)")
+	}
+
+	/// At launch, once the store's radios are known: each of the user's radios (`knownRadios`) as
+	/// the auto-connect decisions see it, its stored `autoConnect`, `peripheralId` and transport, and
+	/// whether that device is the preferred radio's (T469). Kept by macOS.
+	func logUsersRadiosAtLaunch() async {
+		let records = await MeshPackets.shared.radioConnectRecords()
+		let preferredId = PreferredRadio.peripheralId
+		Logger.transport.notice("🔗🔁 [Launch] Preferred radio \(preferredId.isEmpty ? "none" : preferredId, privacy: .public) (\(PreferredRadio.nodeNum.toHex(), privacy: .public)); Automatically Connect \(UserDefaults.autoconnectOnDiscovery ? "on" : "off", privacy: .public); \(self.knownRadios.count) of the user's radios")
+		for radio in knownRadios {
+			let record = records.first { $0.nodeNum == radio.nodeNum }
+			let autoConnect = record.map { $0.autoConnect ? "true" : "false" } ?? "no record"
+			let peripheralId = record?.peripheralId ?? "none"
+			let transport = record?.transport ?? "none"
+			let isPreferred = !preferredId.isEmpty && peripheralId == preferredId
+			Logger.transport.notice("🔗🔁 [Launch] \(radio.name, privacy: .public) (\(radio.nodeNum.toHex(), privacy: .public)): autoConnect \(autoConnect, privacy: .public), peripheralId \(peripheralId, privacy: .public), transport \(transport, privacy: .public), \(isPreferred ? "is" : "isn't", privacy: .public) the preferred radio's id")
 		}
 	}
 

@@ -211,6 +211,20 @@ extension MeshPackets {
 		let transport: TransportType
 	}
 
+	/// A radio's stored device, transport and `autoConnect`, for the auto-connect log.
+	struct RadioConnectRecord: Sendable, Equatable {
+		let nodeNum: Int64
+		let peripheralId: String?
+		let transport: String?
+		let autoConnect: Bool
+	}
+
+	/// Every radio's stored `peripheralId`, `transport` and `autoConnect` (T469).
+	func radioConnectRecords() -> [RadioConnectRecord] {
+		let rows = (try? modelContext.fetch(FetchDescriptor<MyInfoEntity>())) ?? []
+		return rows.map { RadioConnectRecord(nodeNum: $0.myNodeNum, peripheralId: $0.peripheralId, transport: $0.transport, autoConnect: $0.autoConnect) }
+	}
+
 	/// Radios marked `autoConnect`, other than `excluding`.
 	func rememberedRadios(excluding: Set<Int64>) -> [RememberedRadio] {
 		let rows = (try? modelContext.fetch(FetchDescriptor<MyInfoEntity>(predicate: #Predicate { $0.autoConnect }))) ?? []

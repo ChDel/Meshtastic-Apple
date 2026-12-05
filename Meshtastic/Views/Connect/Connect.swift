@@ -1664,7 +1664,7 @@ func switchToDevice(
 	// Remembering it lets the connect below bring it back as an additional radio
 	// (`reconnectRememberedRadios`). A plain switch replaces a connected first radio instead.
 	if keepPreviousRadio, let previousNum = (isAlongside ? accessoryManager.activeConnection?.nodeNum : nil) ?? awayPreferredNum, previousNum != device.num {
-		Logger.transport.info("🔀 \(previousNum.toHex(), privacy: .public) stays remembered, to come back alongside \(device.name, privacy: .public)")
+		Logger.transport.notice("🔀 \(previousNum.toHex(), privacy: .public) stays remembered, to come back alongside \(device.name, privacy: .public)")
 		await MeshPackets.shared.setRadioAutoConnect(nodeNum: previousNum, true)
 	}
 	if isAlongside {

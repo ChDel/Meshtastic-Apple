@@ -80,7 +80,10 @@ extension AccessoryManager {
 						   UserDefaults.autoconnectOnDiscovery, PreferredRadio.peripheralId == newDevice.id.uuidString {
 							Logger.transport.debug("🔎 [Discovery] Found preferred peripheral \(newDevice.name)")
 							self.connectToPreferredDevice(device: newDevice)
+						} else {
+							self.logPreferredCheckFailure(newDevice.id)
 						}
+						self.logUnknownDevice(newDevice)
 						
 						// Update the list of discovered devices on the main thread for presentation
 						// in the user interface
@@ -90,7 +93,7 @@ extension AccessoryManager {
 						// Bonjour can still be connected.
 						self.recentlyDiscoveredDevices[newDevice.id] = newDevice
 						self.radioSeen(newDevice.id)
-						self.logSightingWithoutConnect(newDevice.id)
+						self.logSighting(newDevice.id)
 						
 					case .deviceLost(let deviceId):
 						devices = devices.filter { $0.id != deviceId }
@@ -100,7 +103,7 @@ extension AccessoryManager {
 					case .deviceReportedRssi(let deviceId, let newRssi):
 						// Seen advertising: a radio waiting to come back connects now.
 						radioSeen(deviceId)
-						logSightingWithoutConnect(deviceId)
+						logSighting(deviceId)
 						let now = ContinuousClock.now
 						guard Self.showsDiscoveryRssi(newRssi, at: now, after: shownDiscoveryRssi[deviceId]) else { break }
 						shownDiscoveryRssi[deviceId] = ShownRssi(rssi: newRssi, at: now)
@@ -167,15 +170,57 @@ extension AccessoryManager {
 		return preferredNum != 0 && additionalRadios.values.contains { $0.identifiedNodeNum == preferredNum }
 	}
 
-	/// Logs why discovery, seeing device `deviceId`, one of the user's radios, doesn't connect it
-	/// (T469). Each reason once per radio, not on every advertisement: debug lines aren't kept on
-	/// the Mac, and without this a radio left off reads the same in a log as one out of range.
-	func logSightingWithoutConnect(_ deviceId: UUID) {
-		guard knownNodeNums[deviceId] != nil, let reason = reasonNotConnecting(seen: deviceId),
-			  loggedSightingReasons[deviceId] != reason else { return }
-		loggedSightingReasons[deviceId] = reason
+	/// Logs which of discovery's preferred-radio auto-connect conditions kept it from connecting
+	/// device `deviceId`, one of the user's radios (known by its number, or the preferred radio's
+	/// id), as discovery reports it found or updated (T469). For the preferred radio's id, every
+	/// condition that failed, as named in the check; for another of the user's radios, only that
+	/// it isn't the preferred radio's id. Each reason once per radio and launch. Kept by macOS.
+	func logPreferredCheckFailure(_ deviceId: UUID) {
+		let preferredId = PreferredRadio.peripheralId
+		guard knownNodeNums[deviceId] != nil || preferredId == deviceId.uuidString else { return }
+		var failed: [String] = []
+		if preferredId != deviceId.uuidString {
+			failed.append("it isn't the preferred id, \(preferredId.isEmpty ? "none" : preferredId) (\(PreferredRadio.nodeNum.toHex()))")
+		} else {
+			if !shouldAutomaticallyConnectToPreferredPeripheralAfterError { failed.append("shouldAutomaticallyConnectToPreferredPeripheralAfterError is false") }
+			if userRequestedConnectionCancellation { failed.append("userRequestedConnectionCancellation is true") }
+			if autoReconnectSuspendedForSession { failed.append("autoReconnectSuspendedForSession is true") }
+			if isSwitchingDevices { failed.append("isSwitchingDevices is true") }
+			if !UserDefaults.autoconnectOnDiscovery { failed.append("autoconnectOnDiscovery is off") }
+		}
+		let reason = failed.joined(separator: "; ")
+		guard !failed.isEmpty, loggedPreferredCheckFailures[deviceId, default: []].insert(reason).inserted else { return }
 		let name = devices.first { $0.id == deviceId }?.name ?? "?"
-		Logger.transport.info("🔎 [Discovery] Sees \(name, privacy: .public) (\(deviceId.uuidString, privacy: .public)) but won't connect it: \(reason, privacy: .public)")
+		let radioNum = knownNodeNums[deviceId]?.toHex() ?? "number unknown"
+		Logger.transport.notice("🔎 [Discovery] Found \(name, privacy: .public) (\(deviceId.uuidString, privacy: .public), \(radioNum, privacy: .public)); the preferred-radio auto-connect doesn't connect it: \(reason, privacy: .public)")
+	}
+
+	/// Logs, once per launch, a device discovery found that isn't one of the user's radios by its
+	/// id (not in `knownNodeNums`) nor the preferred radio's id (T469): one of theirs that discovery
+	/// reports under another id than the store has, a changed Bluetooth identifier or another
+	/// transport, shows here. `knownNodeNums` is filled from the store a moment after launch; the
+	/// line says how many devices it knew.
+	func logUnknownDevice(_ device: Device) {
+		guard knownNodeNums[device.id] == nil, PreferredRadio.peripheralId != device.id.uuidString,
+			  loggedUnknownDevices.insert(device.id).inserted else { return }
+		Logger.transport.notice("🔎 [Discovery] Found \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public), \(device.transportType.rawValue, privacy: .public)), not a device any of the user's radios is known by (\(self.knownNodeNums.count) known)")
+	}
+
+	/// Logs what discovery seeing device `deviceId` (found, or advertising again) means for it
+	/// (T469). A radio a reconnect loop waits for: that it was seen, once per launch; its loop takes
+	/// it from there and logs its own reasons. One of the user's radios it doesn't connect: why
+	/// (`reasonNotConnecting`), each reason once per radio and launch. Not on every advertisement:
+	/// debug lines aren't kept on the Mac, and without this a radio left off reads the same in a
+	/// log as one out of range.
+	func logSighting(_ deviceId: UUID) {
+		if additionalRadioReconnects[deviceId] != nil, loggedWaitedSightings.insert(deviceId).inserted {
+			let name = devices.first { $0.id == deviceId }?.name ?? "?"
+			Logger.transport.notice("🔎 [Discovery] Sees \(name, privacy: .public) (\(deviceId.uuidString, privacy: .public)), which a reconnect waits for")
+		}
+		guard knownNodeNums[deviceId] != nil, let reason = reasonNotConnecting(seen: deviceId),
+			  loggedSightingReasons[deviceId, default: []].insert(reason).inserted else { return }
+		let name = devices.first { $0.id == deviceId }?.name ?? "?"
+		Logger.transport.notice("🔎 [Discovery] Sees \(name, privacy: .public) (\(deviceId.uuidString, privacy: .public)) but won't connect it: \(reason, privacy: .public)")
 	}
 
 	/// Why discovery seeing device `deviceId`, one of the user's radios, doesn't connect it. Nil when

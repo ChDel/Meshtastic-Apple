@@ -390,9 +390,18 @@ class AccessoryManager: ObservableObject {
 	var recentlyDiscoveredDevices: [UUID: Device] = [:]
 	/// The RSSI discovery last showed for each radio, and when (`showsDiscoveryRssi`).
 	var shownDiscoveryRssi: [UUID: ShownRssi] = [:]
-	/// Why discovery last didn't connect each of the user's radios it saw, as logged
-	/// (`logSightingWithoutConnect`): each reason is logged once per radio, not per advertisement.
-	var loggedSightingReasons: [UUID: String] = [:]
+	/// What discovery logged this launch about the radios it saw, so a log line isn't repeated per
+	/// advertisement or per retry (T469): why it didn't connect one of the user's radios
+	/// (`logSighting`), and why its preferred-radio auto-connect skipped one it found
+	/// (`logPreferredCheckFailure`), each reason once per radio; a radio a reconnect loop waits for
+	/// seen, and a device found that isn't one of the user's radios, once each.
+	var loggedSightingReasons: [UUID: Set<String>] = [:]
+	var loggedPreferredCheckFailures: [UUID: Set<String>] = [:]
+	var loggedWaitedSightings: Set<UUID> = []
+	var loggedUnknownDevices: Set<UUID> = []
+	/// The remembered radios' summary last logged (`awaitRememberedRadios`): it's logged again
+	/// only when it changes.
+	var loggedRememberedSummary: String?
 	/// The Connect screens showing (the Mac's Connect window, the Connect tab's radio list), which
 	/// keep discovery going (`stopDiscoveryWhenUnneeded`).
 	var connectScreens: Set<UUID> = []
@@ -1187,6 +1196,7 @@ class AccessoryManager: ObservableObject {
 			updateDevice(deviceId: deviceId, key: \.rssi, value: rssi)
 			
 		case .error(let error), .errorWithoutReconnect(let error):
+			let linkName = source.map { "\($0.device.name) (\($0.device.id.uuidString))" } ?? "no connection"
 			Task {
 				// Figure out if we'll reconnect
 				if case .errorWithoutReconnect = event {
@@ -1197,7 +1207,8 @@ class AccessoryManager: ObservableObject {
 					shouldAutomaticallyConnectToPreferredPeripheralAfterError = !autoReconnectSuspendedForSession
 				}
 				
-				Logger.transport.info("🚨 [Accessory] didReceive with failure: \(error.localizedDescription, privacy: .public) (willReconnect = \(self.shouldAutomaticallyConnectToPreferredPeripheralAfterError, privacy: .public))")
+				// Kept by macOS: it decides whether discovery brings the first radio back (T469).
+				Logger.transport.notice("🚨 [Accessory] didReceive with failure from \(linkName, privacy: .public): \(error.localizedDescription, privacy: .public) (willReconnect = \(self.shouldAutomaticallyConnectToPreferredPeripheralAfterError, privacy: .public))")
 
 				lastConnectionError = error
 				
@@ -1228,13 +1239,15 @@ class AccessoryManager: ObservableObject {
 				Logger.transport.info("[Accessory] Ignoring disconnect event during teardown.")
 				return
 			}
+			let linkName = source.map { "\($0.device.name) (\($0.device.id.uuidString))" } ?? "no connection"
 			Task {
 				// This is user-initiated, so don't reconnect
 				shouldAutomaticallyConnectToPreferredPeripheralAfterError = false
 				try? await self.closeConnection()
 				updateState(.discovering)
 			}
-			Logger.transport.info("[Accessory] Connection reported user-initiated disconnect.")
+			// Kept by macOS: it stops discovery bringing the first radio back (T469).
+			Logger.transport.notice("[Accessory] Connection reported user-initiated disconnect from \(linkName, privacy: .public); willReconnect = false")
 		}
 	}
 
