@@ -424,7 +424,7 @@ extension AccessoryManager {
 
 	/// `window`'s radio is on its way back on its own: connecting, waiting for discovery to see it,
 	/// or the first radio, which discovery connects when it sees it. On any device it's known by
-	/// (W-03).
+	/// (W-03). A wait doesn't count while Automatically Connect is off (`bringsRadiosBack`, T470).
 	func isComingBack(_ window: RadioWindow) -> Bool {
 		guard let deviceId = window.deviceId else { return false }
 		var ids: Set<UUID> = [deviceId]
@@ -433,7 +433,7 @@ extension AccessoryManager {
 			if knownNodeNums[deviceId] == nil { ids.insert(deviceId) }
 		}
 		return ids.contains { id in
-			connectAttempts[id] != nil || additionalRadioReconnects[id] != nil
+			connectAttempts[id] != nil || (bringsRadiosBack && additionalRadioReconnects[id] != nil)
 				|| (id.uuidString == PreferredRadio.peripheralId && awaitsFirstRadio)
 		}
 	}
@@ -687,9 +687,24 @@ extension AccessoryManager {
 		return target.flatMap(connectableDevice)
 	}
 
-	/// Radio `radioNum` dropped and is being tried again, on any device it's known by.
+	/// Radio `radioNum` dropped and is being tried again, on any device it's known by. Not while
+	/// Automatically Connect is off (`bringsRadiosBack`).
 	func isBeingBroughtBack(_ radioNum: Int64) -> Bool {
-		!RadioDeviceIds.devices(of: radioNum, among: additionalRadioReconnects.keys, nodeNums: knownNodeNums).isEmpty
+		bringsRadiosBack && !RadioDeviceIds.devices(of: radioNum, among: additionalRadioReconnects.keys, nodeNums: knownNodeNums).isEmpty
+	}
+
+	/// `radio`, which is off, is being tried again: on the device it's listed by, or another it's
+	/// known by. Its row then reads Reconnecting…, without Connect.
+	func isBeingBroughtBack(_ radio: OfflineRadio) -> Bool {
+		isBeingBroughtBack(radio.nodeNum) || (bringsRadiosBack && additionalRadioReconnects[radio.deviceId] != nil)
+	}
+
+	/// Whether the radios waiting to come back connect on their own now (T470). Not while
+	/// Automatically Connect is off: their waits go on without connecting, as `main` connects nothing
+	/// then, and each reads as off, with Connect, as a radio the user disconnected does (W-02).
+	/// Turned on again, they read as coming back, and connect (`automaticConnectChanged`).
+	var bringsRadiosBack: Bool {
+		UserDefaults.autoconnectOnDiscovery
 	}
 
 	/// The peripheral id of `window`'s radio, on the device it's on now (`currentDeviceId(for:)`).

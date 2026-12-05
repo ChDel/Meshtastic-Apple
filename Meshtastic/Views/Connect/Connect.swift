@@ -1624,7 +1624,9 @@ func disconnectFirstRadio(accessoryManager: AccessoryManager) async throws {
 /// another way, by its IP address instead of its hostname say, keeps its messages and nodes, as
 /// on `main` (#3139), and its window (W-03). Additional radios stay connected. If `device` is
 /// one of them, it is disconnected first and reconnects as the first radio, and the previous
-/// first radio comes back as an additional one.
+/// first radio comes back as an additional one. With none connected, the preferred radio, away,
+/// stays remembered too, whichever of the user's radios is picked, unless the user disconnected
+/// it (T469).
 @MainActor
 func switchToDevice(
 	_ device: Device,
@@ -1635,6 +1637,14 @@ func switchToDevice(
 	onRestoreComplete: (@MainActor () -> Void)? = nil
 ) async {
 	Logger.transport.info("🔀 Switching the first radio from \(accessoryManager.activeConnection?.device.name ?? "none", privacy: .public) to \(device.name, privacy: .public)")
+
+	// With no radio connected, the previous first radio is the preferred one, away. When the user
+	// has several radios, the pick joins it rather than replacing it (W-12, T469): it stays
+	// remembered, unless the user disconnected it. With one radio the pick replaces it, as on `main`.
+	let pickedNum = device.num ?? accessoryManager.knownNodeNums[device.id]
+	let isUsersRadio = accessoryManager.hasSeveralRadios || accessoryManager.knownRadios.contains { $0.nodeNum == pickedNum }
+	let awayPreferredNum = isUsersRadio ? accessoryManager.awayPreferredRadio(replacedBy: device) : nil
+	let isAlongside = accessoryManager.additionalRadios[device.id] != nil || accessoryManager.additionalRadioReconnects[device.id] != nil
 
 	// The user's explicit choice is the new preferred radio, recorded up front so an
 	// error-path auto-reconnect retries this radio rather than the previous one.
@@ -1650,13 +1660,14 @@ func switchToDevice(
 		}
 	}
 
-	if accessoryManager.additionalRadios[device.id] != nil || accessoryManager.additionalRadioReconnects[device.id] != nil {
-		// Making a radio connected alongside the first: the previous first radio stays in the
-		// set. Remembering it lets the connect below bring it back as an additional radio
-		// (`reconnectRememberedRadios`). A plain switch replaces it instead.
-		if keepPreviousRadio, let previousNum = accessoryManager.activeConnection?.nodeNum, previousNum != device.num {
-			await MeshPackets.shared.setRadioAutoConnect(nodeNum: previousNum, true)
-		}
+	// Making a radio connected alongside the first: the previous first radio stays in the set.
+	// Remembering it lets the connect below bring it back as an additional radio
+	// (`reconnectRememberedRadios`). A plain switch replaces a connected first radio instead.
+	if keepPreviousRadio, let previousNum = (isAlongside ? accessoryManager.activeConnection?.nodeNum : nil) ?? awayPreferredNum, previousNum != device.num {
+		Logger.transport.info("🔀 \(previousNum.toHex(), privacy: .public) stays remembered, to come back alongside \(device.name, privacy: .public)")
+		await MeshPackets.shared.setRadioAutoConnect(nodeNum: previousNum, true)
+	}
+	if isAlongside {
 		await accessoryManager.disconnectAdditionalRadio(device.id, byUser: true)
 	}
 	if accessoryManager.allowDisconnect {

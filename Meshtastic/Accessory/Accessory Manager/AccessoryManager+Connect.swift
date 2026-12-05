@@ -209,8 +209,12 @@ extension AccessoryManager {
 			// Connected as the first radio: a reconnect loop it had as a radio alongside is done, so a
 			// Disconnect from now on isn't undone by it (review V14 P1). Its entry goes, not cancelled:
 			// the loop may be the task running this connect. Its wake-up ends too, so one waiting for
-			// a sighting ends now rather than staying suspended (review V46-3).
-			if attempt.isFirst {
+			// a sighting ends now rather than staying suspended (review V46-3). The same for a radio
+			// connected alongside, by the user's Connect while its loop waited with Automatically
+			// Connect off, say (T470), unless it dropped again as its connect ended, which leaves
+			// bringing it back to the loop (T462).
+			let isConnectedAlongside = !attempt.isFirst && attempt.session != nil && additionalRadios[device.id] === attempt.session
+			if attempt.isFirst || isConnectedAlongside {
 				additionalRadioReconnects.removeValue(forKey: device.id)
 				radioSightings.removeValue(forKey: device.id)?.finish()
 			}
@@ -229,6 +233,12 @@ extension AccessoryManager {
 			Logger.transport.error("🔗 [Connect] Error returned by connectionStepper: \(error, privacy: .public)")
 			let failedStepper = attempt.stepper
 			attempt.stepper = nil
+			// A radio standing in for the preferred radio puts back what its connect changed of it,
+			// before the teardown restarts discovery (T469). Not after the user's Disconnect or
+			// Remove of it, which cancels it and puts the preferred radio back itself.
+			if attempt.isFirst, !attempt.isCancelled, connectCancelGeneration == cancelGeneration {
+				restorePreferredAfterFailedStandIn(device.id)
+			}
 			try await self.cleanUpAfterFailedConnect(attempt)
 			guard attempt.isFirst else {
 				// The caller (the reconnect loop, the Connect tab) decides what to do next.

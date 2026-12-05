@@ -32,9 +32,10 @@ struct OfflineRadioRow: View {
 		accessoryManager.connectTarget(for: radio)
 	}
 
-	/// It dropped and is being tried again, on any device it's known by.
+	/// It dropped and is being tried again, on any device it's known by. Not while Automatically
+	/// Connect is off, when nothing brings it back: it reads as off, with Connect (T470).
 	private var isBeingBroughtBack: Bool {
-		accessoryManager.additionalRadioReconnects[radio.deviceId] != nil || accessoryManager.isBeingBroughtBack(radio.nodeNum)
+		accessoryManager.isBeingBroughtBack(radio)
 	}
 
 	private var isAtRadioLimit: Bool {

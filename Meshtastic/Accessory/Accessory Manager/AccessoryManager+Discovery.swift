@@ -39,9 +39,9 @@ extension AccessoryManager {
 		if activeConnection == nil {
 			updateState(.discovering)
 			// No first radio: the remembered radios come back as they're seen, as at launch. Not
-			// after the user's Disconnect, nor during a switch or an update, when nothing connects
-			// on its own.
-			if !userRequestedConnectionCancellation, !isSwitchingDevices, !otaInProgress {
+			// after the user's Disconnect, also while a radio stands in for the radio disconnected
+			// (T469), nor during a switch or an update, when nothing connects on its own.
+			if !preferredRadioDisconnectedByUser, !isSwitchingDevices, !otaInProgress {
 				Task { await awaitRememberedRadios() }
 			}
 		}
@@ -90,6 +90,7 @@ extension AccessoryManager {
 						// Bonjour can still be connected.
 						self.recentlyDiscoveredDevices[newDevice.id] = newDevice
 						self.radioSeen(newDevice.id)
+						self.logSightingWithoutConnect(newDevice.id)
 						
 					case .deviceLost(let deviceId):
 						devices = devices.filter { $0.id != deviceId }
@@ -99,6 +100,7 @@ extension AccessoryManager {
 					case .deviceReportedRssi(let deviceId, let newRssi):
 						// Seen advertising: a radio waiting to come back connects now.
 						radioSeen(deviceId)
+						logSightingWithoutConnect(deviceId)
 						let now = ContinuousClock.now
 						guard Self.showsDiscoveryRssi(newRssi, at: now, after: shownDiscoveryRssi[deviceId]) else { break }
 						shownDiscoveryRssi[deviceId] = ShownRssi(rssi: newRssi, at: now)
@@ -152,7 +154,7 @@ extension AccessoryManager {
 	var awaitsFirstRadio: Bool {
 		guard !isConnected, !isPreferredRadioConnectedAlongside, let preferredId = UUID(uuidString: PreferredRadio.peripheralId) else { return false }
 		return additionalRadios[preferredId] == nil && UserDefaults.autoconnectOnDiscovery
-			&& shouldAutomaticallyConnectToPreferredPeripheralAfterError && !userRequestedConnectionCancellation
+			&& shouldAutomaticallyConnectToPreferredPeripheralAfterError && !preferredRadioDisconnectedByUser
 			&& !autoReconnectSuspendedForSession && !reconnectSuspendedRadios.contains(preferredId)
 	}
 
@@ -163,6 +165,42 @@ extension AccessoryManager {
 	var isPreferredRadioConnectedAlongside: Bool {
 		let preferredNum = PreferredRadio.nodeNum
 		return preferredNum != 0 && additionalRadios.values.contains { $0.identifiedNodeNum == preferredNum }
+	}
+
+	/// Logs why discovery, seeing device `deviceId`, one of the user's radios, doesn't connect it
+	/// (T469). Each reason once per radio, not on every advertisement: debug lines aren't kept on
+	/// the Mac, and without this a radio left off reads the same in a log as one out of range.
+	func logSightingWithoutConnect(_ deviceId: UUID) {
+		guard knownNodeNums[deviceId] != nil, let reason = reasonNotConnecting(seen: deviceId),
+			  loggedSightingReasons[deviceId] != reason else { return }
+		loggedSightingReasons[deviceId] = reason
+		let name = devices.first { $0.id == deviceId }?.name ?? "?"
+		Logger.transport.info("🔎 [Discovery] Sees \(name, privacy: .public) (\(deviceId.uuidString, privacy: .public)) but won't connect it: \(reason, privacy: .public)")
+	}
+
+	/// Why discovery seeing device `deviceId`, one of the user's radios, doesn't connect it. Nil when
+	/// it's connected or connecting on any device, when discovery's auto-connect connects it (the
+	/// preferred radio), or when a reconnect loop waits for it, which logs its own reasons.
+	func reasonNotConnecting(seen deviceId: UUID) -> String? {
+		guard let radioNum = knownNodeNums[deviceId], !isRadioConnected(deviceId), !isRadioConnected(nodeNum: radioNum) else { return nil }
+		guard UserDefaults.autoconnectOnDiscovery else { return "Automatically Connect is off in App Settings" }
+		if deviceIdsBeingRemoved.contains(deviceId) || radiosBeingRemoved.contains(radioNum) { return "it's being removed" }
+		if reconnectSuspendedRadios.contains(deviceId) { return "its pairing was lost this session" }
+		if radiosReleasedForUpdate.contains(deviceId) { return "it's out for a firmware update" }
+		let preferredId = PreferredRadio.peripheralId
+		if preferredId == deviceId.uuidString {
+			if preferredRadioDisconnectedByUser { return "it's the preferred radio, and Disconnect was used this session" }
+			if autoReconnectSuspendedForSession || !shouldAutomaticallyConnectToPreferredPeripheralAfterError { return "it's the preferred radio, and reconnecting it stopped after an error or an update" }
+			if isSwitchingDevices || otaInProgress { return "a radio switch or a firmware update is running" }
+			if isPreferredRadioConnectedAlongside { return "the preferred radio's number, \(PreferredRadio.nodeNum.toHex()), is connected alongside" }
+			if isConnected || isConnecting || hasFirstConnectInProgress { return "another radio is the first radio" }
+			return nil
+		}
+		if additionalRadioReconnects[deviceId] != nil || isBeingBroughtBack(radioNum) { return nil }
+		if radioNum == PreferredRadio.nodeNum {
+			return "it's the preferred radio by number, which discovery connects only on \(preferredId.isEmpty ? "no device" : preferredId)"
+		}
+		return "no reconnect waits for it and it isn't the preferred radio (\(preferredId.isEmpty ? "none" : preferredId)), so it isn't remembered: after a Disconnect, or as a radio only ever connected first"
 	}
 
 	/// A Connect screen shows: discovery goes on while it does.

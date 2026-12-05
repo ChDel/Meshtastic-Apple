@@ -36,11 +36,14 @@ struct AppSettings: View {
 	@AppStorage(NodeListPreferences.shouldShowSignal.rawValue) private var shouldShowSignal = true
 	@AppStorage("participateInDistributedTranslations") private var participateInDistributedTranslations = true
 
-	let autoconnectBinding = Binding<Bool>(get: {
-		return UserDefaults.autoconnectOnDiscovery
-	}, set: { newValue in
-		UserDefaults.autoconnectOnDiscovery = newValue
-	})
+	/// Automatically Connect. The manager is told, so the radios waiting to come back read as off
+	/// while it's off, and come back once it's on again (T470).
+	private var autoconnectBinding: Binding<Bool> {
+		Binding(get: { UserDefaults.autoconnectOnDiscovery }, set: { newValue in
+			UserDefaults.autoconnectOnDiscovery = newValue
+			accessoryManager.automaticConnectChanged()
+		})
+	}
 	var body: some View {
 		VStack {
 			Form {

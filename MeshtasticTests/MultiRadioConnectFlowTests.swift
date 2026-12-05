@@ -585,6 +585,131 @@ extension MultiRadioConnectFlowTests {
 		try await manager.disconnect()
 	}
 
+	@Test("Picking a radio being brought back, with none connected, keeps the preferred radio that dropped, to join when it's back (T469)")
+	func pickedRadioKeepsTheAwayPreferredRadio() async throws {
+		let saved = SavedDefaults()
+		defer { saved.restore() }
+		let radios = try await connectTwoRadios()
+		let manager = radios.manager
+		// A, the preferred radio, drops (not the user), then B, which waits to be seen.
+		try await manager.closeConnection()
+		await manager.disconnectAdditionalRadio(radios.secondDevice.id)
+		manager.scheduleAdditionalRadioReconnect(radios.secondDevice)
+		#expect(manager.connectedRadioCount == 0)
+
+		// The user picks B from the radios found.
+		await switchToDevice(radios.secondDevice, accessoryManager: manager, appState: manager.appState, router: Router())
+
+		#expect(manager.activeConnection?.device.id == radios.secondDevice.id)
+		#expect(PreferredRadio.peripheralId == radios.secondDevice.id.uuidString)
+		let firstNum = Int64(radios.firstNum)
+		let first = try PersistenceController.shared.context.fetch(FetchDescriptor<MyInfoEntity>(predicate: #Predicate { $0.myNodeNum == firstNum })).first
+		#expect(first?.autoConnect == true, "A stays one of the user's radios and joins B when it's back; otherwise it's neither preferred nor remembered, and nothing brings it back")
+		endDiscovery(manager)
+		try await manager.disconnect()
+	}
+
+	@Test("Picking another of the user's radios, with none connected, keeps the preferred radio that dropped, to join when it's back (T469)")
+	func pickedRadioWithoutAWaitKeepsTheAwayPreferredRadio() async throws {
+		let saved = SavedDefaults()
+		defer { saved.restore() }
+		let radios = try await connectTwoRadios()
+		let manager = radios.manager
+		// A, the preferred radio, drops (not the user), then B, which nothing brings back.
+		try await manager.closeConnection()
+		await manager.disconnectAdditionalRadio(radios.secondDevice.id)
+		#expect(manager.additionalRadioReconnects[radios.secondDevice.id] == nil)
+		#expect(manager.hasSeveralRadios)
+
+		// The user picks B from the radios found.
+		await switchToDevice(radios.secondDevice, accessoryManager: manager, appState: manager.appState, router: Router())
+
+		#expect(manager.activeConnection?.device.id == radios.secondDevice.id)
+		let firstNum = Int64(radios.firstNum)
+		let first = try PersistenceController.shared.context.fetch(FetchDescriptor<MyInfoEntity>(predicate: #Predicate { $0.myNodeNum == firstNum })).first
+		#expect(first?.autoConnect == true, "adding B doesn't replace A, which joins B when it's back")
+		endDiscovery(manager)
+		try await manager.disconnect()
+	}
+
+	@Test("A radio standing in for the dropped preferred radio whose connect fails after its MyInfo leaves the preferred radio's number as it was (T469)")
+	func failedStandInKeepsThePreferredRadioNumber() async throws {
+		let saved = SavedDefaults()
+		defer { saved.restore() }
+		let radios = try await connectTwoRadios()
+		let manager = radios.manager
+		try await manager.closeConnection()
+		await manager.disconnectAdditionalRadio(radios.secondDevice.id)
+		allowDiscovery(manager)
+		await manager.handshakeGate.acquire()
+		let standIn = Task { await manager.connectAsFirst(radios.secondDevice) }
+		try await waitUntil { manager.connectAttempts[radios.secondDevice.id] != nil }
+		// As B's MyInfo gives the preferred radio its number before Step 5 records B; then its
+		// connect fails, here at Step 1.
+		PreferredRadio.nodeNum = Int64(radios.secondNum)
+		radios.transport.failConnects(with: AccessoryError.connectionFailed("Out of range"))
+		manager.handshakeGate.release()
+		await standIn.value
+
+		#expect(manager.activeConnection == nil)
+		#expect(PreferredRadio.peripheralId == radios.firstDevice.id.uuidString)
+		#expect(PreferredRadio.nodeNum == Int64(radios.firstNum), "A is the preferred radio by number too, so B connected alongside wouldn't keep discovery from connecting A")
+		endDiscovery(manager)
+	}
+
+	@Test("A radio standing in for the preferred radio the user disconnected, whose connect fails, leaves that radio off (W-02, T469)")
+	func failedStandInKeepsTheUsersDisconnect() async throws {
+		let saved = SavedDefaults()
+		defer { saved.restore() }
+		let radios = try await connectTwoRadios()
+		let manager = radios.manager
+		// B drops; then the user disconnects A, the preferred radio, with nothing else connected.
+		await manager.disconnectAdditionalRadio(radios.secondDevice.id)
+		try await disconnectFirstRadio(accessoryManager: manager)
+		#expect(PreferredRadio.peripheralId == radios.firstDevice.id.uuidString)
+		#expect(manager.userRequestedConnectionCancellation)
+		allowDiscovery(manager)
+
+		// B comes back in A's place and fails at Step 1, then again on its loop's next try.
+		radios.transport.failConnects(with: AccessoryError.connectionFailed("Out of range"))
+		await manager.connectAsFirst(radios.secondDevice)
+		#expect(manager.activeConnection == nil)
+		#expect(manager.userRequestedConnectionCancellation, "discovery doesn't connect A when it sees it")
+		#expect(!manager.awaitsFirstRadio)
+		await manager.connectAsFirst(radios.secondDevice)
+		let firstNum = Int64(radios.firstNum)
+		let first = try PersistenceController.shared.context.fetch(FetchDescriptor<MyInfoEntity>(predicate: #Predicate { $0.myNodeNum == firstNum })).first
+		#expect(first?.autoConnect == false, "nor does the next radio standing in remember A for the next launch")
+		#expect(manager.userRequestedConnectionCancellation)
+		endDiscovery(manager)
+	}
+
+	@Test("Automatically Connect turned on again connects the preferred radio discovery lists, rather than waiting for discovery to report it anew (T470)")
+	func turningAutomaticConnectOnConnectsTheListedPreferredRadio() async throws {
+		let saved = SavedDefaults()
+		let autoconnect = UserDefaults.autoconnectOnDiscovery
+		defer {
+			saved.restore()
+			UserDefaults.autoconnectOnDiscovery = autoconnect
+		}
+		UserDefaults.autoconnectOnDiscovery = true
+		let manager = makeManager(ScriptedTransport(radio: ScriptedRadio(nodeNum: uniqueNodeNum())))
+		let only = device()
+		try await manager.connect(to: only)
+		// It drops, not by the user, and discovery lists it, as when it was seen while the setting was off.
+		try await manager.closeConnection()
+		manager.updateState(.discovering)
+		manager.devices = [only]
+		allowDiscovery(manager)
+		#expect(manager.awaitsFirstRadio)
+
+		manager.automaticConnectChanged()
+		try await waitUntil { manager.activeConnection?.device.id == only.id && manager.connectAttempts[only.id] == nil }
+		#expect(manager.activeConnection?.device.id == only.id)
+		endDiscovery(manager)
+		try await manager.disconnect()
+	}
+
 	@Test("A radio that dropped comes back as the first radio after the user disconnected the first one, which stays off")
 	func droppedRadioComesBackWithoutTheDisconnectedOne() async throws {
 		let saved = SavedDefaults()
@@ -801,6 +926,7 @@ extension MultiRadioConnectFlowTests {
 extension MultiRadioConnectFlowTests {
 	private struct TwoRadios {
 		let manager: AccessoryManager
+		let transport: ScriptedTransport
 		let first: ScriptedRadio
 		let second: ScriptedRadio
 		let firstDevice: Device
@@ -816,11 +942,12 @@ extension MultiRadioConnectFlowTests {
 		let first = ScriptedRadio(nodeNum: firstNum)
 		let second = ScriptedRadio(nodeNum: secondNum, firmwareVersion: "2.7.9.1234567")
 		let secondDevice = device()
-		let manager = makeManager(ScriptedTransport(radio: first, radiosByIdentifier: [secondDevice.identifier: second]))
+		let transport = ScriptedTransport(radio: first, radiosByIdentifier: [secondDevice.identifier: second])
+		let manager = makeManager(transport)
 		let firstDevice = device()
 		try await manager.connect(to: firstDevice)
 		try await manager.connectAdditionalRadio(secondDevice)
-		return TwoRadios(manager: manager, first: first, second: second, firstDevice: firstDevice, secondDevice: secondDevice, firstNum: firstNum, secondNum: secondNum)
+		return TwoRadios(manager: manager, transport: transport, first: first, second: second, firstDevice: firstDevice, secondDevice: secondDevice, firstNum: firstNum, secondNum: secondNum)
 	}
 
 	@Test("Showing another radio in the window reconnects neither radio, and each radio's events stay its own")

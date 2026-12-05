@@ -390,6 +390,9 @@ class AccessoryManager: ObservableObject {
 	var recentlyDiscoveredDevices: [UUID: Device] = [:]
 	/// The RSSI discovery last showed for each radio, and when (`showsDiscoveryRssi`).
 	var shownDiscoveryRssi: [UUID: ShownRssi] = [:]
+	/// Why discovery last didn't connect each of the user's radios it saw, as logged
+	/// (`logSightingWithoutConnect`): each reason is logged once per radio, not per advertisement.
+	var loggedSightingReasons: [UUID: String] = [:]
 	/// The Connect screens showing (the Mac's Connect window, the Connect tab's radio list), which
 	/// keep discovery going (`stopDiscoveryWhenUnneeded`).
 	var connectScreens: Set<UUID> = []
@@ -427,7 +430,8 @@ class AccessoryManager: ObservableObject {
 	/// A radio alongside connecting as the first radio in the preferred radio's place (T360), with
 	/// the preferred radio and the user-disconnect flag from before it started. The user's
 	/// Disconnect or Remove of it before it has connected puts them back (`restorePreferred`), so the
-	/// cancelled radio stays off and the preferred radio still comes back (review V16 S1, V17 U1).
+	/// cancelled radio stays off and the preferred radio still comes back (review V16 S1, V17 U1);
+	/// so does its connect failing (`restorePreferredAfterFailedStandIn`, T469).
 	var standInConnect: StandInConnect?
 
 	/// True while a device switch (backup → clear → restore → connect) is in flight.

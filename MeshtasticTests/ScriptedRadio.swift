@@ -198,7 +198,7 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
 	private let radio: ScriptedRadio
 	/// Radios for particular devices, by `Device.identifier`; others get `radio`.
 	private let radiosByIdentifier: [String: ScriptedRadio]
-	private let failure: Error?
+	private var failure: Error?
 	private let lock = NSLock()
 	private var attempts = 0
 
@@ -211,9 +211,17 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
 
 	var connectAttempts: Int { lock.withLock { attempts } }
 
+	/// Connects fail with `error` from now on; nil lets them through again.
+	func failConnects(with error: Error?) {
+		lock.withLock { failure = error }
+	}
+
 	func discoverDevices() async -> AsyncStream<DiscoveryEvent> { AsyncStream { $0.finish() } }
 	func connect(to device: Device) async throws -> any Connection {
-		lock.withLock { attempts += 1 }
+		let failure = lock.withLock {
+			attempts += 1
+			return self.failure
+		}
 		if let failure { throw failure }
 		return radiosByIdentifier[device.identifier] ?? radio
 	}

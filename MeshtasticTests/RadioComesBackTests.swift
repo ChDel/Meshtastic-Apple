@@ -160,4 +160,77 @@ struct RadioComesBackTests {
 		#expect(manager.discoveryTask == nil, "nothing waits any more")
 		try await cleanUp(manager, second: second)
 	}
+
+	@Test("While Automatically Connect is off, a radio waiting to come back reads as off, with Connect, and its wait goes on; on again, it reads as coming back (T470)")
+	func waitReadsOffWhileAutomaticConnectIsOff() {
+		let autoconnect = UserDefaults.autoconnectOnDiscovery
+		defer { UserDefaults.autoconnectOnDiscovery = autoconnect }
+		UserDefaults.autoconnectOnDiscovery = true
+		let manager = AccessoryManager(transports: [])
+		manager.isSwitchingDevices = true
+		let num = Int64(ConnectFlowSupport.uniqueNodeNum())
+		var dropped = ConnectFlowSupport.device()
+		dropped.num = num
+		manager.knownNodeNums[dropped.id] = num
+		let row = OfflineRadio(deviceId: dropped.id, nodeNum: num, name: "Dropped")
+		manager.scheduleAdditionalRadioReconnect(dropped)
+		#expect(manager.isBeingBroughtBack(row))
+		#expect(manager.isComingBack(dropped.id))
+		#expect(manager.radiosComingBack == [num])
+
+		// Off and on again with no suspension between: no other test runs meanwhile to see it off.
+		UserDefaults.autoconnectOnDiscovery = false
+		let rowReadsBack = manager.isBeingBroughtBack(row)
+		let radioReadsBack = manager.isBeingBroughtBack(num)
+		let windowReadsBack = manager.isComingBack(dropped.id)
+		let shownAsBack = manager.radiosComingBack
+		UserDefaults.autoconnectOnDiscovery = true
+		#expect(!rowReadsBack, "its row reads Not connected, with Connect")
+		#expect(!radioReadsBack)
+		#expect(!windowReadsBack)
+		#expect(shownAsBack.isEmpty)
+		#expect(manager.additionalRadioReconnects[dropped.id] != nil, "its wait goes on")
+		#expect(manager.isBeingBroughtBack(row), "on again, it reads as coming back")
+		manager.additionalRadioReconnects.values.forEach { $0.cancel() }
+	}
+
+	@Test("Automatically Connect turned on again connects a waiting radio that discovery lists, without waiting for its next sighting (T470)")
+	func turningAutomaticConnectOnResumesTheWait() async throws {
+		let saved = ConnectFlowSupport.SavedDefaults()
+		let autoconnect = UserDefaults.autoconnectOnDiscovery
+		defer {
+			saved.restore()
+			UserDefaults.autoconnectOnDiscovery = autoconnect
+		}
+		UserDefaults.autoconnectOnDiscovery = true
+		let (manager, second) = try await connectTwoRadios()
+		await manager.disconnectAdditionalRadio(second.id)
+		manager.scheduleAdditionalRadioReconnect(second)
+		try await Task.sleep(for: .milliseconds(100))
+		// Listed while its wait was parked until a sighting, as when the setting was off.
+		manager.devices = [second]
+		try await Task.sleep(for: .milliseconds(200))
+		#expect(manager.additionalRadios[second.id] == nil, "parked")
+
+		manager.automaticConnectChanged()
+		try await ConnectFlowSupport.waitUntil { manager.additionalRadios[second.id] != nil && manager.connectAttempts[second.id] == nil }
+		#expect(manager.additionalRadios[second.id] != nil, "connected")
+		try await cleanUp(manager, second: second)
+	}
+
+	@Test("A radio connected by hand while it waits to come back ends its wait, as one connected as the first radio does (T470)")
+	func connectingByHandEndsTheWait() async throws {
+		let saved = ConnectFlowSupport.SavedDefaults()
+		defer { saved.restore() }
+		let (manager, second) = try await connectTwoRadios()
+		await manager.disconnectAdditionalRadio(second.id)
+		// Its wait is parked: discovery doesn't list it.
+		manager.scheduleAdditionalRadioReconnect(second)
+
+		try await manager.connectAdditionalRadio(second)
+		#expect(manager.additionalRadios[second.id] != nil)
+		#expect(manager.additionalRadioReconnects[second.id] == nil, "nothing is left waiting for a radio that's connected")
+		#expect(manager.radioSightings[second.id] == nil)
+		try await cleanUp(manager, second: second)
+	}
 }
