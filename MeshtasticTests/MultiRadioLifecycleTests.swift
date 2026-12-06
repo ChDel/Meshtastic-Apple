@@ -336,7 +336,7 @@ struct MultiRadioConnectLifecycleTests {
 		}
 	}
 
-	@Test("A remembered radio waiting to be seen is connected when discovery finds it, while only radios other than the first are connected")
+	@Test("A remembered radio waiting to be seen is connected when discovery finds it, while only radios other than the first are connected: in the first radio's empty place (T472)")
 	func rememberedRadioComesBackWithoutTheFirst() async throws {
 		var tcpDevice = device("Radio C")
 		tcpDevice.num = 0x0C0D
@@ -349,7 +349,7 @@ struct MultiRadioConnectLifecycleTests {
 		manager.scheduleAdditionalRadioReconnect(tcpDevice)
 
 		try await waitFor { manager.connectAttempts[tcpDevice.id] != nil }
-		#expect(manager.connectAttempts[tcpDevice.id]?.isFirst == false, "alongside the radio that's connected")
+		#expect(manager.connectAttempts[tcpDevice.id]?.isFirst == true, "as the first radio, whose place the drop left empty, not alongside the radio that's connected")
 		manager.additionalRadioReconnects.values.forEach { $0.cancel() }
 		manager.stopDiscovery()
 	}
@@ -967,6 +967,29 @@ struct MultiRadioRememberedTests {
 		let rows = try context.fetch(FetchDescriptor<MyInfoEntity>())
 		#expect(rows.allSatisfy { $0.lastConnected != nil })
 		#expect(rows.first { $0.myNodeNum == radioA }?.transport == TransportType.ble.rawValue)
+	}
+
+	@Test("The first launch with T472 remembers every one of the user's radios once, also one only ever connected first; a Disconnect afterwards holds")
+	func usersRadiosRememberedOnce() async throws {
+		let (packets, container) = try await makePackets()
+		let radioC: Int64 = 0x0C0C_0C0C
+		try seedMyInfo([radioA, radioB, radioC], in: container)
+		// A was only ever connected as the first radio, which wasn't remembered; B was disconnected by
+		// the user. C never connected with this version, so it isn't one of the user's radios.
+		await packets.noteRadioConnected(nodeNum: radioA, transport: .ble, autoConnect: nil)
+		await packets.noteRadioConnected(nodeNum: radioB, transport: .tcp, autoConnect: false)
+		let suite = "usersRadiosRemembered-\(UUID().uuidString)"
+		let defaults = try #require(UserDefaults(suiteName: suite))
+		defer { defaults.removePersistentDomain(forName: suite) }
+
+		await AccessoryManager.rememberUsersRadiosOnce(using: packets, defaults: defaults)
+		#expect(Set(await packets.rememberedRadios(excluding: []).map(\.nodeNum)) == [radioA, radioB])
+		#expect(defaults.usersRadiosRemembered)
+
+		// Once: the user's Disconnect from then on holds.
+		await packets.setRadioAutoConnect(nodeNum: radioB, false)
+		await AccessoryManager.rememberUsersRadiosOnce(using: packets, defaults: defaults)
+		#expect(await packets.rememberedRadios(excluding: []).map(\.nodeNum) == [radioA])
 	}
 
 	@Test("An ACK matches the message the delivering radio sent")

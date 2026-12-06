@@ -167,6 +167,9 @@ struct MeshtasticAppleApp: App {
 			// Not in a test host: a test's radios would set it for every other test.
 			if !Self.isRunningTests {
 				ShownRadio.followsConnections = true
+				// Every one of the user's radios is remembered once, before anything reads which
+				// are (T472). Not in a test host, whose store the tests share.
+				manager.beginRememberedRadiosMigration()
 			}
 			// The launch work on the store waits for the upgrade, as connecting does (T462). On the
 			// first launch with the app group the old store is recovered then, so the radios, rows
@@ -206,9 +209,9 @@ struct MeshtasticAppleApp: App {
 				// Each radio's node number, for a window whose radio isn't connected yet (review V11 W7).
 				await manager.seedKnownNodeNums()
 				await manager.refreshKnownRadios()
-				// A preferred radio older builds left on a device it isn't known by (T471).
-				await manager.repairPreferredRadio()
-				// How each of the user's radios stands for auto-connect, for a log macOS keeps (T469).
+				// How each of the user's radios stands for auto-connect, for a log macOS keeps (T469),
+				// once they've been remembered (T472).
+				await manager.rememberedRadiosMigration?.value
 				await manager.logUsersRadiosAtLaunch()
 				await Self.mergeBackupsAndBackfill(manager: manager)
 				// `main`'s archives whose channel one of several radios has go back into it, also

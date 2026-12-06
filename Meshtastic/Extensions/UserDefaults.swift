@@ -360,6 +360,38 @@ extension UserDefaults {
 	}
 
 	private static let channelConversationsKeyCheckDoneName = "channelConversationsKeyCheckDone"
+
+	/// Feature 022 (T472): every one of the user's radios was remembered once, at the first launch
+	/// with a build where only the user's Disconnect keeps a radio from coming back
+	/// (`AccessoryManager.rememberUsersRadiosOnce`). Before, a radio only ever connected as the first
+	/// radio wasn't remembered, and the store can't tell that from a Disconnect.
+	var usersRadiosRemembered: Bool {
+		get { bool(forKey: Self.usersRadiosRememberedName) }
+		set { self.set(newValue, forKey: Self.usersRadiosRememberedName) }
+	}
+
+	private static let usersRadiosRememberedName = "usersRadiosRemembered"
+
+	/// Feature 022 (T472): the radios the user disconnected, by node number, until the user connects
+	/// them again. Kept apart from `MyInfoEntity.autoConnect`, which is false in a store from `main`
+	/// or an older build for radios the user never disconnected, also in a restored backup: only this
+	/// keeps a single radio off at launch (`AccessoryManager.keepOnlyRadioOffIfDisconnected`).
+	/// Written with `autoConnect` (`MeshPackets.setRadioAutoConnect`, `noteRadioConnected`).
+	var radiosDisconnectedByUser: Set<Int64> {
+		get { Set(((array(forKey: Self.radiosDisconnectedByUserName) as? [NSNumber]) ?? []).map(\.int64Value)) }
+		set { self.set(newValue.sorted().map { NSNumber(value: $0) }, forKey: Self.radiosDisconnectedByUserName) }
+	}
+
+	/// Records whether the user disconnected radio `radioNum`, or connected it again.
+	func noteRadio(_ radioNum: Int64, disconnectedByUser disconnected: Bool) {
+		var radios = radiosDisconnectedByUser
+		let changed = disconnected ? radios.insert(radioNum).inserted : radios.remove(radioNum) != nil
+		if changed {
+			radiosDisconnectedByUser = radios
+		}
+	}
+
+	private static let radiosDisconnectedByUserName = "radiosDisconnectedByUser"
 }
 
 enum TestIntEnum: Int, Decodable {

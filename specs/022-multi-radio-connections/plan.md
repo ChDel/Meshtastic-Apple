@@ -323,8 +323,9 @@ radio is the focused one, so nothing changes for the user.
 6. **No app-wide focus.** `activeConnection` and `additionalRadios` become one dictionary of
    sessions. `focusConnectedRadio`, `+FocusHandover`, `restoreDisplacedPreferred`,
    `PreferredRadio.connectFirstOverride`, `radiosFocusedThisRun` and the manager's focus-compat
-   properties from step 1 go. `PreferredRadio` becomes the radios to reconnect
-   (`MyInfoEntity.autoConnect`). BLE restore restores every radio iOS hands back the same way.
+   properties from step 1 go. Which radios reconnect is `MyInfoEntity.autoConnect` (not
+   disconnected by the user), not `PreferredRadio`, which stays the single radio's and the services'
+   default (T472). BLE restore restores every radio iOS hands back the same way.
 7. **Services** (W-08 to W-11): ask once per radio at its first connect whether to make it the
    Siri and CarPlay default; a `RadioEntity` (App Intents) so commands name a radio; a "set the
    default radio" command; TAK and Watch use their chosen radio or the only one connected.
@@ -496,10 +497,11 @@ the slowest 0.36 s, in the background pass only.
   the last one (`PreferredRadio`); with several connected, none, and every radio's data shows.
   `AccessoryManager` sets it when a radio connects, finishes its handshake or disconnects, shortly
   after, with what's connected then.
-  - A radio the app is bringing back after a drop still counts: the first radio while it
-    reconnects on its own, the others while they wait in their reconnect loops. So only a
-    disconnect, a removal or a switch changes what's shown (review V56-5). A radio away for good
-    counts until the user disconnects or removes it, as `main` keeps trying (owner, 2026-10-12).
+  - A radio the app is bringing back after a drop still counts: with one radio while discovery
+    brings it back, with several every radio while it waits to come back on its own (T472). So
+    only a disconnect, a removal or a switch changes what's shown (review V56-5). A radio away for
+    good counts until the user disconnects or removes it, as `main` keeps trying (owner,
+    2026-10-12).
   - None while the store holds one radio, so nothing is filtered, as on `main` (review V56-1).
 - Received by (T452): `receivedBy` on messages, positions, telemetry, PAX (which also gets
   `packetId`), waypoints and trace routes. It lists the radios that received the row
@@ -551,10 +553,18 @@ the slowest 0.36 s, in the background pass only.
 
 ### Layer 2b: several radios at once (T453; after layer 2a)
 - A session per radio and the handshake gate. Every radio reconnects as `main`'s does (T419–T432):
-  after a drop, at launch, and on a restore.
+  after a drop, at launch, and on a restore. With several radios every radio the user hasn't
+  disconnected comes back on its own wait, all at once, with no main or preferred radio deciding the
+  order: whichever connects first takes the first place and the others join it, and a first place
+  a drop left empty is taken by the next radio to connect (T472). The user's Disconnect holds until
+  their Connect, also across launches and with one radio; one radio otherwise reconnects as on
+  `main`. Each off radio's row shows its real state: Connecting…, Not seen yet, Couldn't connect, or
+  Not connected.
 - Screens show every radio's data together: one node list with Heard By, shared channel timelines,
   Via. The Connect screen's Add a Radio, notifications per radio. On iPhone and iPad, one window that
-  switches radios and follows the radio used last. The scanning rule (T412–T418).
+  switches radios and follows the radio used last, and shows another connected radio when the
+  first one dropped and isn't back within a minute. The scanning rule (T412–T418), and in the
+  background as on `main`: only for a radio that drops there (T472).
 - The services per radio (V55-2): MQTT per radio, the phone's position to every radio, and the radio
   chosen for TAK, CarPlay & Siri and the Watch (the Choose Radios sheet, W-15).
 - The Mac uses the iPhone and iPad one-window model until layer 3 (`RadioWindows.areEnabled` off

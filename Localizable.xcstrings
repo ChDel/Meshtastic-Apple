@@ -71735,7 +71735,19 @@
         }
       }
     },
+    "%@ (Connecting…)" : {
+      "comment" : "Radios/Window menu item: radio name, connecting",
+      "extractionState" : "manual"
+    },
+    "%@ (Couldn't Connect)" : {
+      "comment" : "Radios/Window menu item: radio name, last connect failed",
+      "extractionState" : "manual"
+    },
     "%@ (Not Connected)" : {
+      "extractionState" : "manual"
+    },
+    "%@ (Not Seen Yet)" : {
+      "comment" : "Radios/Window menu item: radio name, waiting to be seen",
       "extractionState" : "manual"
     },
     "%@ (slot %d)" : {
@@ -115782,6 +115794,9 @@
         }
       }
     },
+    "Connecting… (attempt %lld of %lld)" : {
+      "comment" : "A radio's row while its connect is retrying"
+    },
     "Connection Attempt %lld of %lld" : {
       "localizations" : {
         "de" : {
@@ -118750,6 +118765,9 @@
     },
     "Couldn't Connect" : {
 
+    },
+    "Couldn't connect: %@" : {
+      "comment" : "An off radio's row: its last connect failed, and why"
     },
     "Couldn’t Import Offline Map" : {
       "localizations" : {
@@ -255655,6 +255673,9 @@
     },
     "Not connected · Looking for it…" : {
 
+    },
+    "Not seen yet" : {
+      "comment" : "Off radio's row: the app waits to see it nearby, to reconnect it"
     },
     "Not encrypted" : {
       "comment" : "VoiceOver label for an unencrypted contact",

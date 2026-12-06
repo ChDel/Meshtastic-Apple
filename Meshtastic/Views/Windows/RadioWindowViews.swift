@@ -513,10 +513,11 @@ struct RadioListWindow: View {
 	/// This window as the one connect links come to (`WindowRouters.registerConnectWindow`).
 	@State private var connectWindowToken: UUID?
 
-	/// Neither connected nor one of the user's radios that's off, which are listed above by any
-	/// device they're known by (W-03), nor one being removed. A serial port or manual TCP address
-	/// an off radio is known by is still offered, but for the one it's listed by: another radio may
-	/// be on it now (`RadioDeviceIds.isByAddress`).
+	/// Neither connected, also on another device it's known by (T472), nor one of the user's radios
+	/// that's off, which are listed above by any device they're known by (W-03), nor one being
+	/// removed. A serial port or manual TCP address a radio is known by is still offered, but for
+	/// the one an off radio is listed by: another radio may be on it now
+	/// (`RadioDeviceIds.isByAddress`).
 	private var addableDevices: [Device] {
 		let discovered = accessoryManager.devices.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 		let manual = manualConnections.connectionsList.filter { saved in !discovered.contains { $0.id == saved.id } }
@@ -524,7 +525,8 @@ struct RadioListWindow: View {
 		let offlineIds = Set(offline.map(\.deviceId))
 		let offlineNums = Set(offline.map(\.nodeNum))
 		return (discovered + manual).filter {
-			!accessoryManager.isRadioConnected($0.id) && !offlineIds.contains($0.id) && !accessoryManager.deviceIdsBeingRemoved.contains($0.id)
+			!accessoryManager.isRadioConnected($0.id) && !accessoryManager.isOtherDeviceOfConnectedRadio($0)
+				&& !offlineIds.contains($0.id) && !accessoryManager.deviceIdsBeingRemoved.contains($0.id)
 				&& (RadioDeviceIds.isByAddress($0) || !offlineNums.contains(accessoryManager.knownNodeNums[$0.id] ?? 0))
 		}
 	}
@@ -574,9 +576,11 @@ struct RadioListWindow: View {
 	var body: some View {
 		NavigationStack {
 			List {
-				if !accessoryManager.connectedRadios.isEmpty || !accessoryManager.offlineKnownRadios.isEmpty {
+				if !accessoryManager.connectedRadios.isEmpty || !accessoryManager.connectingRadios.isEmpty || !accessoryManager.offlineKnownRadios.isEmpty {
 					Section(header: Text("Your Radios").font(.title)) {
-						ForEach(accessoryManager.connectedRadios, id: \.id) { device in
+						// A radio whose connect is running is listed as connecting from its start,
+						// also while it waits for another radio's handshake (T472).
+						ForEach(accessoryManager.connectedRadios + accessoryManager.connectingRadios, id: \.id) { device in
 							ConnectedRadioRow(device: device) {
 								openRadioWindow(device.id)
 							}
@@ -742,9 +746,20 @@ private struct ConnectedRadioRow: View {
 		return num
 	}
 
+	/// Connected, or connecting with the attempt it's on when it's retrying (T472).
+	private func status(_ link: RadioLinkStatus) -> Text {
+		if link.isConnected { return Text("Connected") }
+		if case .retrying(let attempt, let maxAttempts) = link.state {
+			return Text("Connecting… (attempt \(attempt) of \(maxAttempts))", comment: "A radio's row while its connect is retrying")
+		}
+		return Text("Connecting…")
+	}
+
 	var body: some View {
 		let link = accessoryManager.linkStatus(of: device.id)
-		let name = device.longName ?? device.name
+		// The store's name for one of the user's radios before its connect has its long name,
+		// rather than its Bluetooth advertising name.
+		let name = device.longName ?? accessoryManager.radioName(of: device.id) ?? device.name
 		HStack(spacing: 12) {
 			Image(systemName: link.isConnected ? "antenna.radiowaves.left.and.right.circle.fill" : "antenna.radiowaves.left.and.right")
 				.font(.title2)
@@ -755,7 +770,7 @@ private struct ConnectedRadioRow: View {
 					.font(.headline)
 				HStack(spacing: 6) {
 					TransportIcon(transportType: device.transportType)
-					Text(link.isConnected ? "Connected" : "Connecting…")
+					status(link)
 						.font(.caption)
 						.foregroundStyle(.secondary)
 				}
@@ -829,17 +844,34 @@ struct RadioWindowCommands: Commands {
 		let title: String
 	}
 
-	/// The user's radios, connected or off, whose window isn't on screen, opened for the device
-	/// they're on or another they're known by (W-03).
+	/// The user's radios, connected, connecting or off, whose window isn't on screen, opened for
+	/// the device they're on or another they're known by (W-03).
 	private var hiddenRadioWindows: [HiddenRadioWindow] {
 		let nodeNums = accessoryManager.radioNumsNow
 		let connected = accessoryManager.connectedRadios.filter { !tracker.hasWindowShown(for: $0.id, nodeNums: nodeNums) }.map {
 			HiddenRadioWindow(id: $0.id, title: $0.longName ?? $0.name)
 		}
-		let off = accessoryManager.offlineKnownRadios.filter { !tracker.hasWindowShown(for: $0.deviceId, nodeNums: nodeNums) }.map {
-			HiddenRadioWindow(id: $0.deviceId, title: String.localizedStringWithFormat("%@ (Not Connected)".localized, $0.name))
+		let connecting = accessoryManager.connectingRadios.filter { !tracker.hasWindowShown(for: $0.id, nodeNums: nodeNums) }.map {
+			HiddenRadioWindow(id: $0.id, title: connectingTitle($0))
 		}
-		return connected + off
+		let off = accessoryManager.offlineKnownRadios.filter { !tracker.hasWindowShown(for: $0.deviceId, nodeNums: nodeNums) }.map {
+			HiddenRadioWindow(id: $0.deviceId, title: offTitle($0))
+		}
+		return connected + connecting + off
+	}
+
+	/// A connecting radio's menu item, by the store's name for it (T472).
+	private func connectingTitle(_ device: Device) -> String {
+		String.localizedStringWithFormat("%@ (Connecting…)".localized, accessoryManager.radioName(of: device.id) ?? device.name)
+	}
+
+	/// An off radio's menu item, with what it's doing, as its row says (T472).
+	private func offTitle(_ radio: OfflineRadio) -> String {
+		switch accessoryManager.status(of: radio) {
+		case .notSeenYet: String.localizedStringWithFormat("%@ (Not Seen Yet)".localized, radio.name)
+		case .couldNotConnect: String.localizedStringWithFormat("%@ (Couldn't Connect)".localized, radio.name)
+		case .notConnected: String.localizedStringWithFormat("%@ (Not Connected)".localized, radio.name)
+		}
 	}
 
 	/// Opens radio `deviceId`'s window, or brings to the front the one it has, also for another
@@ -898,8 +930,13 @@ struct RadioWindowCommands: Commands {
 						openRadioWindow(device.id)
 					}
 				}
+				ForEach(accessoryManager.connectingRadios, id: \.id) { device in
+					Button(connectingTitle(device)) {
+						openRadioWindow(device.id)
+					}
+				}
 				ForEach(accessoryManager.offlineKnownRadios) { radio in
-					Button(String.localizedStringWithFormat("%@ (Not Connected)".localized, radio.name)) {
+					Button(offTitle(radio)) {
 						openRadioWindow(radio.deviceId)
 					}
 				}

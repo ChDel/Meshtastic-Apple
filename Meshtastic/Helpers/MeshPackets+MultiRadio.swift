@@ -139,6 +139,10 @@ extension MeshPackets {
 
 	// MARK: - Remembered radios
 
+	// `MyInfoEntity.autoConnect` says the user hasn't disconnected the radio (T472): every connect
+	// sets it, the user's Disconnect clears it until the user connects the radio again, and nothing
+	// else does. Remove forgets the radio.
+
 	/// Records a finished connection on the radio's `MyInfoEntity`: when, over what, and
 	/// whether to bring it back automatically (`autoConnect`, nil leaves it as it is).
 	func noteRadioConnected(nodeNum: Int64, transport: TransportType, autoConnect: Bool?) {
@@ -158,8 +162,8 @@ extension MeshPackets {
 	}
 
 	/// Remembers the radios on `peripheralIds` to come back alongside the first one: radios iOS
-	/// restored that aren't the first radio's restore (T190). A radio only ever connected first isn't
-	/// remembered otherwise, and the remembered-radio reconnect is what claims restored radios.
+	/// restored that aren't the first radio's restore (T190). The remembered-radio reconnect is what
+	/// claims restored radios.
 	func rememberRadios(peripheralIds: [String]) {
 		guard !peripheralIds.isEmpty else { return }
 		let myInfos = (try? modelContext.fetch(FetchDescriptor<MyInfoEntity>())) ?? []
@@ -195,6 +199,29 @@ extension MeshPackets {
 		}
 	}
 
+	/// Marks every one of the user's radios (connected with this version) as not disconnected by
+	/// the user, for the one-time remembering at launch (T472): before it, a radio only ever
+	/// connected as the first radio wasn't remembered, and nothing tells that apart from the user's
+	/// Disconnect. Returns the radios it changed, by name, or nil on a stand-in for the store
+	/// (`PersistenceController.isStandIn`), which would record it done for a store it never read.
+	func rememberEveryUsersRadio() -> [String]? {
+		guard !PersistenceController.isStandIn(modelContainer) else { return nil }
+		let rows = (try? modelContext.fetch(FetchDescriptor<MyInfoEntity>(predicate: #Predicate { $0.myNodeNum != 0 && $0.lastConnected != nil && !$0.autoConnect }))) ?? []
+		guard !rows.isEmpty else { return [] }
+		var changed: [String] = []
+		for row in rows {
+			row.autoConnect = true
+			let name = row.myInfoNode?.user?.longName ?? row.bleName ?? row.myNodeNum.toHex()
+			changed.append("\(name) (\(row.myNodeNum.toHex()))")
+		}
+		savePendingChanges()
+		return changed.sorted()
+	}
+
+	/// Whether radio `nodeNum` comes back on its own: false only for the user's Disconnect, or a
+	/// radio that's gone (a removal, a factory reset that cleared its bonds); true for the user's
+	/// Connect (T472). The app sets it through `AccessoryManager.setRadioRemembered`, which records
+	/// the user's Disconnect on its own too.
 	func setRadioAutoConnect(nodeNum: Int64, _ autoConnect: Bool) {
 		var descriptor = FetchDescriptor<MyInfoEntity>(predicate: #Predicate { $0.myNodeNum == nodeNum })
 		descriptor.fetchLimit = 1

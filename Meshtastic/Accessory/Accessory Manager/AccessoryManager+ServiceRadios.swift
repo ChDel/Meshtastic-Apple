@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import OSLog
 import SwiftData
 
 /// A service that works through one radio (D-12, T102): with several radios known, the radio the
@@ -129,21 +130,53 @@ extension AccessoryManager {
 	}
 
 	/// Reloads `knownRadios` from the store: at launch, after a connect and after a removal. With
-	/// it, the device each radio last connected on (`radioLastDeviceIds`).
+	/// it, the device each radio last connected on (`radioLastDeviceIds`) and its transport
+	/// (`radioLastTransports`). The first load this launch, once the user's radios were remembered
+	/// (`rememberedRadiosMigration`), also decides whether a single radio the user disconnected
+	/// stays off (`keepOnlyRadioOffIfDisconnected`), then lets discovery's auto-connect of the
+	/// preferred radio go ahead (`preferredAutoConnectDecided`).
 	func refreshKnownRadios() async {
+		if !knownRadiosLoaded {
+			await rememberedRadiosMigration?.value
+		}
 		let radios = await MeshPackets.shared.radiosConnectedWithThisVersion()
 		var lastDeviceIds: [Int64: UUID] = [:]
-		for (peripheralId, nodeNum) in await MeshPackets.shared.radioPeripheralIds() {
-			if let id = UUID(uuidString: peripheralId) {
-				lastDeviceIds[nodeNum] = id
-			}
+		var lastTransports: [Int64: TransportType] = [:]
+		let records = await MeshPackets.shared.radioConnectRecords()
+		for record in records {
+			guard record.nodeNum != 0, let peripheralId = record.peripheralId, let id = UUID(uuidString: peripheralId) else { continue }
+			lastDeviceIds[record.nodeNum] = id
+			lastTransports[record.nodeNum] = record.transport.flatMap(TransportType.init(rawValue:))
 		}
+		radioLastTransports = lastTransports
 		if lastDeviceIds != radioLastDeviceIds {
 			radioLastDeviceIds = lastDeviceIds
 		}
 		if radios != knownRadios {
 			knownRadios = radios
 		}
+		if !knownRadiosLoaded {
+			knownRadiosLoaded = true
+			keepOnlyRadioOffIfDisconnected(records)
+			preferredAutoConnectDecided()
+		}
+	}
+
+	/// With one radio, the user's Disconnect holds across launches, as with several (T472): at the
+	/// first load of the store's radios this launch, a preferred radio the user disconnected
+	/// (`radiosDisconnectedByUser`, not `autoConnect`, false in a store from `main` for a radio never
+	/// disconnected) isn't connected by discovery, as after a Disconnect within the session, until the
+	/// user connects it, which clears this (`connect(to:)`) and the record (`connectPickedRadio`). Its
+	/// number is the preferred radio's, or else the one stored for its device. Not while a radio is
+	/// connected or connecting: the user's Connect, or iOS's restore of it.
+	func keepOnlyRadioOffIfDisconnected(_ records: [MeshPackets.RadioConnectRecord], disconnected: Set<Int64> = UserDefaults.standard.radiosDisconnectedByUser) {
+		guard !reconnectsEveryRadio, activeConnection == nil, connectAttempts.isEmpty else { return }
+		let preferredId = PreferredRadio.peripheralId
+		let radioNum = PreferredRadio.nodeNum != 0 ? PreferredRadio.nodeNum
+			: records.first(where: { !preferredId.isEmpty && $0.peripheralId == preferredId })?.nodeNum
+		guard let radioNum, disconnected.contains(radioNum) else { return }
+		userRequestedConnectionCancellation = true
+		Logger.transport.notice("🔗 [Launch] The only radio, \(radioNum.toHex(), privacy: .public), was disconnected by the user: it stays off until Connect (T472)")
 	}
 
 	/// Refreshes the Messages sharing snapshot for the CarPlay & Siri radio, after that choice

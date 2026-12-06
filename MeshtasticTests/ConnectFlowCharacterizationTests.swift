@@ -133,9 +133,13 @@ struct ConnectFlowCharacterizationTests {
 	func lostBondStopsRetries() async throws {
 		let saved = SavedDefaults()
 		defer { saved.restore() }
-		let radio = ScriptedRadio(nodeNum: uniqueNodeNum())
+		let num = uniqueNodeNum()
+		let radio = ScriptedRadio(nodeNum: num)
 		let transport = ScriptedTransport(radio: radio, failure: AccessoryError.bondLost)
 		let manager = makeManager(transport)
+		// The user's only radio, as on `main`; with several, the session's reconnect stays on for the
+		// others (T472), whatever radios other tests left in the shared store.
+		manager.knownRadios = [StoredRadio(nodeNum: Int64(num), name: "Only")]
 
 		try? await manager.connect(to: device())
 
@@ -235,9 +239,12 @@ struct ConnectFlowCharacterizationTests {
 	func linkErrorTearsDown() async throws {
 		let saved = SavedDefaults()
 		defer { saved.restore() }
-		let radio = ScriptedRadio(nodeNum: uniqueNodeNum())
+		let num = uniqueNodeNum()
+		let radio = ScriptedRadio(nodeNum: num)
 		let manager = makeManager(ScriptedTransport(radio: radio))
 		try await manager.connect(to: device())
+		// The user's only radio, as on `main`, whatever radios other tests left in the shared store.
+		manager.knownRadios = [StoredRadio(nodeNum: Int64(num), name: "Only")]
 
 		await radio.emit(.error(AccessoryError.disconnected("Link lost")))
 		try await waitUntil { manager.activeConnection == nil && manager.state == .discovering }
@@ -253,9 +260,12 @@ struct ConnectFlowCharacterizationTests {
 	func linkDisconnectTearsDown() async throws {
 		let saved = SavedDefaults()
 		defer { saved.restore() }
-		let radio = ScriptedRadio(nodeNum: uniqueNodeNum())
+		let num = uniqueNodeNum()
+		let radio = ScriptedRadio(nodeNum: num)
 		let manager = makeManager(ScriptedTransport(radio: radio))
 		try await manager.connect(to: device())
+		// The user's only radio, as on `main`, whatever radios other tests left in the shared store.
+		manager.knownRadios = [StoredRadio(nodeNum: Int64(num), name: "Only")]
 
 		await radio.emit(.disconnected(shouldReconnect: false))
 		try await waitUntil { manager.activeConnection == nil && manager.state == .discovering }

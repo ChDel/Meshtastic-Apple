@@ -153,6 +153,73 @@ struct DiscoveryAfterConnectScreenTests {
 		manager.connectScreenDisappeared(screen)
 		#expect(manager.discoveryTask == nil, "it stops with the screen")
 	}
+
+	@Test("With several radios in the background, scanning pauses unless a radio that was connected there, or when the app went there, waits for it, as on main (T472)")
+	func pauseDecision() {
+		let away: Int64 = 0x0B0B, back: Int64 = 0x0A0A
+		func pauses(_ inBackground: Bool = true, several: Bool = true, waiting: [Int64?]) -> Bool {
+			AccessoryManager.pausesScanning(inBackground: inBackground, severalRadios: several, waiting: waiting, connectedInBackground: [back])
+		}
+		#expect(pauses(waiting: [away]), "only a radio that dropped in the foreground, or never connected, waits")
+		#expect(pauses(waiting: []), "none waits")
+		#expect(!pauses(waiting: [away, back]), "a radio that dropped in the background")
+		#expect(!pauses(waiting: [away, nil]), "a wait whose radio isn't known")
+		#expect(!pauses(false, waiting: [away]), "in the foreground")
+		#expect(!pauses(several: false, waiting: [away]), "with one radio main's rule applies")
+	}
+
+	@Test("With several radios, entering the background stops scanning; there it goes on only for a radio connected when the app went there that drops, and in the foreground for every radio again; never on the Mac (T472)")
+	func backgroundScanForAwayRadios() {
+		let manager = AccessoryManager(transports: [ScriptedDiscoveryTransport(events: [])])
+		// Nothing connects on its own here.
+		manager.isSwitchingDevices = true
+		manager.knownRadios = [StoredRadio(nodeNum: 0x0A0A, name: "Back"), StoredRadio(nodeNum: 0x0B0B, name: "Away")]
+		let away = Device(id: UUID(), name: "Away", transportType: .tcp, identifier: "away.local:4403", num: 0x0B0B)
+		var back = Device(id: UUID(), name: "Back", transportType: .tcp, identifier: "back.local:4403", num: 0x0A0A)
+		back.connectionState = .connected
+		manager.knownNodeNums[away.id] = 0x0B0B
+		manager.knownNodeNums[back.id] = 0x0A0A
+		// Away dropped in the foreground, or never connected; Back is connected.
+		manager.scheduleAdditionalRadioReconnect(away)
+		manager.additionalRadios[back.id] = RadioSession(device: back, connection: ScriptedRadio(nodeNum: 0x0A0A))
+		manager.startDiscovery()
+		defer {
+			manager.isInBackground = false
+			manager.additionalRadioReconnects.values.forEach { $0.cancel() }
+			manager.stopDiscovery()
+		}
+		#expect(manager.discoveryTask != nil)
+
+		manager.isInBackground = true
+		manager.appDidEnterBackground()
+		#if targetEnvironment(macCatalyst)
+		#expect(manager.discoveryTask != nil, "the Mac keeps scanning while a window is open")
+		#else
+		#expect(manager.discoveryTask == nil, "entering the background, as main does")
+		#expect(manager.radiosConnectedWhenBackgrounded == [0x0A0A])
+		#expect(manager.additionalRadioReconnects[away.id] != nil, "its wait goes on")
+		manager.startDiscovery()
+		#expect(manager.discoveryTask == nil, "not started again in the background for it")
+
+		// Back drops in the background: it's looked for there.
+		manager.additionalRadios.removeValue(forKey: back.id)
+		manager.scheduleAdditionalRadioReconnect(back)
+		manager.startDiscovery()
+		#expect(manager.discoveryTask != nil, "a radio that dropped in the background")
+		manager.stopDiscoveryWhenUnneeded()
+		#expect(manager.discoveryTask != nil)
+		// Back again: only Away waits.
+		manager.additionalRadioReconnects.removeValue(forKey: back.id)?.cancel()
+		manager.stopDiscoveryWhenUnneeded()
+		#expect(manager.discoveryTask == nil)
+
+		manager.isInBackground = false
+		manager.appDidBecomeActive()
+		#expect(manager.discoveryTask != nil, "in the foreground it looks for every radio again")
+		#expect(!manager.scanPausedInBackground)
+		#expect(manager.radiosConnectedWhenBackgrounded.isEmpty)
+		#endif
+	}
 }
 
 @MainActor

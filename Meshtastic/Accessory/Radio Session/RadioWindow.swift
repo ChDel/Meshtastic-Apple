@@ -190,6 +190,17 @@ enum RadioDeviceIds {
 	}
 }
 
+/// What an off radio's row says (T472): the real state of its reconnect.
+enum OfflineRadioStatus: Equatable {
+	/// Waiting to come back, and discovery doesn't see it on any device it's known by.
+	case notSeenYet
+	/// Its last connect failed, with why. It's tried again when it's seen, while it waits.
+	case couldNotConnect(String)
+	/// Nothing brings it back on its own (the user disconnected it, or Automatically Connect is
+	/// off), or discovery sees it and its wait is about to connect it.
+	case notConnected
+}
+
 /// One of the user's radios that's off (W-02): its window shows it with Connect and Remove Radio,
 /// and the Mac lists it with the connected radios.
 struct OfflineRadio: Identifiable, Equatable, Sendable {
@@ -368,9 +379,14 @@ extension AccessoryManager {
 	/// dropping keeps it, shown reconnecting (D-19, review V48-1). Before any radio has connected,
 	/// once the waited one is back, or for one that isn't coming back on its own (one the user
 	/// disconnected, W-02), as with no wait.
-	func oneWindowRadio(picked: RadioWindow?, waitingFor waiting: RadioWindow? = nil) -> RadioWindow {
+	///
+	/// A first radio that dropped, or is back from a firmware update, is shown coming back for
+	/// `firstPlaceWindowGrace` from then (`now`); after that, while its place is still empty,
+	/// another connected radio, so the window can work and send, until a radio is first again
+	/// (T472).
+	func oneWindowRadio(picked: RadioWindow?, waitingFor waiting: RadioWindow? = nil, now: ContinuousClock.Instant = .now) -> RadioWindow {
 		if let waiting, session(for: waiting) == nil, isComingBack(waiting), connectedRadioCount > 0 {
-			return oneWindowRadio(picked: nil)
+			return oneWindowRadio(picked: nil, now: now)
 		}
 		if let picked, picked.deviceId != nil, currentDeviceId(for: picked).map({ $0 != activeConnection?.device.id }) ?? true {
 			if isAround(picked) {
@@ -385,16 +401,17 @@ extension AccessoryManager {
 				return picked
 			}
 		}
-		if activeConnection == nil, userRequestedConnectionCancellation, !firstRadioReleasedForUpdate,
+		let firstPlaceLongEmpty = firstPlaceEmptiedAt.map { now - $0 >= Self.firstPlaceWindowGrace } ?? true
+		if activeConnection == nil, userRequestedConnectionCancellation || firstPlaceLongEmpty, !firstRadioReleasedForUpdate,
 		   let other = connectedRadioAfterFirst {
 			return RadioWindow(deviceId: other.id)
 		}
 		return .firstRadio
 	}
 
-	/// `oneWindowRadio(picked:waitingFor:)` for radios kept by device alone.
-	func oneWindowRadio(stored: UUID?, waitingFor waiting: UUID? = nil) -> RadioWindow {
-		oneWindowRadio(picked: stored.map { RadioWindow(deviceId: $0) }, waitingFor: waiting.map { RadioWindow(deviceId: $0) })
+	/// `oneWindowRadio(picked:waitingFor:now:)` for radios kept by device alone.
+	func oneWindowRadio(stored: UUID?, waitingFor waiting: UUID? = nil, now: ContinuousClock.Instant = .now) -> RadioWindow {
+		oneWindowRadio(picked: stored.map { RadioWindow(deviceId: $0) }, waitingFor: waiting.map { RadioWindow(deviceId: $0) }, now: now)
 	}
 
 	/// `window`'s radio is connected, connecting or being brought back, on any device it's known by,
@@ -485,7 +502,7 @@ extension AccessoryManager {
 	}
 
 	/// The devices connected or connecting, the first radio's first, then by id.
-	private var liveDeviceIds: [UUID] {
+	var liveDeviceIds: [UUID] {
 		let first = activeConnection?.device.id
 		let others = Set(additionalRadios.keys).union(connectAttempts.keys).subtracting([first].compactMap { $0 })
 		return [first].compactMap { $0 } + others.sorted { $0.uuidString < $1.uuidString }
@@ -518,6 +535,14 @@ extension AccessoryManager {
 	func noteRadioRenumbered(from oldNum: Int64, to newNum: Int64, store: UserDefaults = .standard) {
 		if knownNodeNums.values.contains(oldNum) {
 			knownNodeNums = knownNodeNums.mapValues { $0 == oldNum ? newNum : $0 }
+		}
+		// Connected in the background; disconnected by the user: by its new number (T472).
+		if radiosConnectedWhenBackgrounded.remove(oldNum) != nil {
+			radiosConnectedWhenBackgrounded.insert(newNum)
+		}
+		if store.radiosDisconnectedByUser.contains(oldNum) {
+			store.noteRadio(oldNum, disconnectedByUser: false)
+			store.noteRadio(newNum, disconnectedByUser: true)
 		}
 		RadioRenumbers.note(from: oldNum, to: newNum, store: store)
 		appState?.radioWindowTracker.radioRenumbered(from: oldNum, to: newNum)
@@ -693,28 +718,44 @@ extension AccessoryManager {
 		bringsRadiosBack && !RadioDeviceIds.devices(of: radioNum, among: additionalRadioReconnects.keys, nodeNums: knownNodeNums).isEmpty
 	}
 
-	/// `radio`, which is off, is being tried again: on the device it's listed by, or another it's
-	/// known by. Its row then reads Reconnecting…, without Connect. With several radios, so does
-	/// the preferred radio while discovery would connect it when it sees it, at launch too
-	/// (`preferredRadioComingBack`, T471), as a remembered radio's wait does, unless it can be
-	/// connected now another way than its preferred device: over Bluetooth with the preferred
-	/// device its unplugged serial port, say. One radio's row is as before, Not connected with
-	/// Connect, the closest to `main`'s list of radios found.
-	func isBeingBroughtBack(_ radio: OfflineRadio) -> Bool {
-		if isBeingBroughtBack(radio.nodeNum) || (bringsRadiosBack && additionalRadioReconnects[radio.deviceId] != nil) { return true }
-		guard hasSeveralRadios, preferredRadioComingBack == radio.nodeNum
-			|| (awaitsFirstRadio && radio.deviceId.uuidString == PreferredRadio.peripheralId) else { return false }
-		return connectTarget(for: radio).map { $0.id.uuidString == PreferredRadio.peripheralId } ?? true
+	/// The device to connect `radio`, which is off, with when discovery doesn't list it: its
+	/// Bluetooth peripheral, by the id CoreBluetooth knows it by, when that's the device it last
+	/// connected on (T472). The connect then goes through as soon as the radio is in range, bounded
+	/// so a radio that isn't doesn't hold the scan paused. Nil for a radio last connected over serial
+	/// or TCP, which discovery has to see first; a saved manual TCP address is `connectTarget`'s.
+	func bluetoothTarget(for radio: OfflineRadio) -> Device? {
+		guard radioLastTransports[radio.nodeNum] == .ble, let id = radioLastDeviceIds[radio.nodeNum], knownNodeNums[id] == radio.nodeNum else { return nil }
+		return Device(id: id, name: radio.name, transportType: .ble, identifier: id.uuidString, num: radio.nodeNum)
 	}
 
-	/// The preferred radio while discovery would connect it as the first radio when it sees it
-	/// (`awaitsFirstRadio`, which Automatically Connect being off rules out, as `bringsRadiosBack`):
-	/// the radio its device is known as. None when no radio is known by that device, an older serial
-	/// port or TCP address, say: discovery may never see it, and the radio's row keeps Connect for
-	/// the devices it's known by (T471).
-	var preferredRadioComingBack: Int64? {
-		guard awaitsFirstRadio, let deviceId = UUID(uuidString: PreferredRadio.peripheralId) else { return nil }
-		return knownNodeNums[deviceId]
+	/// What `radio`, which is off, is doing, for its row (T472): the real state, not what the app
+	/// means to do. Why its last connect failed, until the next one starts or the user disconnects
+	/// it. Otherwise, while it's waiting to come back (a wait, or with one radio discovery's
+	/// auto-connect of the preferred radio), whether discovery sees it on a device it's known by.
+	/// Not connected when nothing brings it back: the user disconnected it, or Automatically Connect
+	/// is off (T470). A connect that's running lists the radio as connecting instead
+	/// (`connectingRadios`), not as off.
+	func status(of radio: OfflineRadio) -> OfflineRadioStatus {
+		let ids = Set(RadioDeviceIds.devices(of: radio.nodeNum, among: knownNodeNums.keys, nodeNums: knownNodeNums)).union([radio.deviceId])
+		if let error = ids.sorted(by: { $0.uuidString < $1.uuidString }).lazy.compactMap({ self.radioConnectErrors[$0] }).first {
+			return .couldNotConnect(error.localizedDescription)
+		}
+		let isWaiting = ids.contains { additionalRadioReconnects[$0] != nil }
+			|| (awaitsFirstRadio && UUID(uuidString: PreferredRadio.peripheralId).map(ids.contains) == true)
+		guard bringsRadiosBack, isWaiting else { return .notConnected }
+		return devices.contains { ids.contains($0.id) } ? .notConnected : .notSeenYet
+	}
+
+	/// The radios whose connect is running but that aren't connected: waiting for the handshake gate
+	/// or for the transport, or between tries, the first radio's too, whose attempt keeps its session
+	/// while its link is down. Listed with the connected ones, as connecting, rather than not at all
+	/// (T472). Once its link is up a radio is in `connectedRadios`.
+	var connectingRadios: [Device] {
+		let listed = Set(connectedRadios.map(\.id))
+		return connectAttempts.values
+			.filter { !$0.isCancelled && !listed.contains($0.device.id) }
+			.map(\.device)
+			.sorted { $0.name < $1.name }
 	}
 
 	/// Whether the radios waiting to come back connect on their own now (T470). Not while

@@ -135,7 +135,8 @@ struct RadioComesBackTests {
 		manager.scheduleAdditionalRadioReconnect(away)
 		#expect(manager.oneWindowRadio(stored: nil, waitingFor: away.id) == .firstRadio)
 
-		// The first radio drops, not by the user; the other stays connected.
+		// The first radio drops, not by the user, to come back; the other stays connected.
+		manager.isSwitchingDevices = false
 		try await manager.closeConnection()
 		#expect(manager.activeConnection == nil)
 		#expect(manager.additionalRadios[alongside.id] != nil)
@@ -162,8 +163,8 @@ struct RadioComesBackTests {
 		try await cleanUp(manager, second: second)
 	}
 
-	@Test("While Automatically Connect is off, a radio waiting to come back reads as off, with Connect, and its wait goes on; on again, it reads as coming back (T470)")
-	func waitReadsOffWhileAutomaticConnectIsOff() {
+	@Test("An off radio's row says what's happening: not seen yet while it waits, why its last connect failed, not connected once seen or when nothing brings it back, as with Automatically Connect off (T470, T472)")
+	func offRadioRowSaysWhatsHappening() {
 		let autoconnect = UserDefaults.autoconnectOnDiscovery
 		defer { UserDefaults.autoconnectOnDiscovery = autoconnect }
 		UserDefaults.autoconnectOnDiscovery = true
@@ -174,25 +175,106 @@ struct RadioComesBackTests {
 		dropped.num = num
 		manager.knownNodeNums[dropped.id] = num
 		let row = OfflineRadio(deviceId: dropped.id, nodeNum: num, name: "Dropped")
+		#expect(manager.status(of: row) == .notConnected, "nothing brings it back: Not connected, with Connect")
+
 		manager.scheduleAdditionalRadioReconnect(dropped)
-		#expect(manager.isBeingBroughtBack(row))
+		#expect(manager.status(of: row) == .notSeenYet, "waiting, and discovery doesn't see it: no Reconnecting…")
 		#expect(manager.isComingBack(dropped.id))
 		#expect(manager.radiosComingBack == [num])
+		manager.devices = [dropped]
+		#expect(manager.status(of: row) == .notConnected, "seen: its wait connects it")
+		manager.devices = []
+		manager.radioConnectErrors[dropped.id] = AccessoryError.connectionFailed("Out of range")
+		#expect(manager.status(of: row) == .couldNotConnect(AccessoryError.connectionFailed("Out of range").localizedDescription))
+		manager.radioConnectErrors[dropped.id] = nil
 
 		// Off and on again with no suspension between: no other test runs meanwhile to see it off.
 		UserDefaults.autoconnectOnDiscovery = false
-		let rowReadsBack = manager.isBeingBroughtBack(row)
+		let statusWhileOff = manager.status(of: row)
 		let radioReadsBack = manager.isBeingBroughtBack(num)
 		let windowReadsBack = manager.isComingBack(dropped.id)
 		let shownAsBack = manager.radiosComingBack
 		UserDefaults.autoconnectOnDiscovery = true
-		#expect(!rowReadsBack, "its row reads Not connected, with Connect")
+		#expect(statusWhileOff == .notConnected, "its row reads Not connected, with Connect")
 		#expect(!radioReadsBack)
 		#expect(!windowReadsBack)
 		#expect(shownAsBack.isEmpty)
 		#expect(manager.additionalRadioReconnects[dropped.id] != nil, "its wait goes on")
-		#expect(manager.isBeingBroughtBack(row), "on again, it reads as coming back")
+		#expect(manager.status(of: row) == .notSeenYet, "on again, it waits to be seen")
+
+		// A connect that's running lists it as connecting, from before it reaches the radio.
+		manager.connectAttempts[dropped.id] = ConnectAttempt(device: dropped, isFirst: false)
+		#expect(manager.connectingRadios.map(\.id) == [dropped.id])
+		// The first radio between tries keeps its session with its attempt while its link is down:
+		// still listed as connecting, with the try it's on.
+		let firstAttempt = ConnectAttempt(device: dropped, isFirst: true)
+		firstAttempt.session = RadioSession(device: dropped, connection: ScriptedRadio(nodeNum: UInt32(num)))
+		manager.connectAttempts[dropped.id] = firstAttempt
+		manager.updateState(.retrying(attempt: 2, maxAttempts: 2))
+		#expect(manager.connectingRadios.map(\.id) == [dropped.id])
+		#expect(manager.linkStatus(of: dropped.id).state == .retrying(attempt: 2, maxAttempts: 2))
+		manager.connectAttempts[dropped.id] = nil
 		manager.additionalRadioReconnects.values.forEach { $0.cancel() }
+	}
+
+	@Test("A connect of a radio clears why it last failed on every device it's known by, so its row doesn't read an older failure (T472)")
+	func connectClearsTheRadiosOlderFailures() async throws {
+		let saved = ConnectFlowSupport.SavedDefaults()
+		defer { saved.restore() }
+		let num = ConnectFlowSupport.uniqueNodeNum()
+		let manager = ConnectFlowSupport.makeManager(ScriptedTransport(radio: ScriptedRadio(nodeNum: num)))
+		let device = ConnectFlowSupport.device()
+		// Its Bluetooth peripheral, say, where its last connect failed.
+		let other = UUID()
+		manager.knownNodeNums[device.id] = Int64(num)
+		manager.knownNodeNums[other] = Int64(num)
+		manager.radioConnectErrors[other] = AccessoryError.connectionFailed("Out of range")
+
+		try await manager.connect(to: device)
+		#expect(manager.radioConnectErrors[other] == nil)
+		manager.additionalRadioReconnects.values.forEach { $0.cancel() }
+		try await manager.disconnect()
+	}
+
+	@Test("A radio that connects on one device ends its wait on another device it's known by at once, rather than at that device's next sighting, which kept discovery on (T472)")
+	func connectingEndsTheRadiosOtherWaits() async throws {
+		let saved = ConnectFlowSupport.SavedDefaults()
+		defer { saved.restore() }
+		let num = ConnectFlowSupport.uniqueNodeNum()
+		let manager = ConnectFlowSupport.makeManager(ScriptedTransport(radio: ScriptedRadio(nodeNum: num)))
+		let device = ConnectFlowSupport.device()
+		var other = ConnectFlowSupport.device()
+		other.num = Int64(num)
+		manager.knownNodeNums[device.id] = Int64(num)
+		manager.knownNodeNums[other.id] = Int64(num)
+		manager.scheduleAdditionalRadioReconnect(other)
+		#expect(manager.additionalRadioReconnects[other.id] != nil)
+
+		try await manager.connect(to: device)
+		#expect(manager.additionalRadioReconnects[other.id] == nil, "its wait on the other device ended")
+		manager.additionalRadioReconnects.values.forEach { $0.cancel() }
+		try await manager.disconnect()
+	}
+
+	@Test("Connect reaches an off radio discovery doesn't list by its Bluetooth peripheral id, not by a serial port or TCP address (T472)")
+	func connectReachesAnUnseenBluetoothRadio() {
+		let manager = AccessoryManager(transports: [])
+		let num = Int64(ConnectFlowSupport.uniqueNodeNum())
+		let peripheral = UUID()
+		manager.knownNodeNums[peripheral] = num
+		manager.radioLastDeviceIds[num] = peripheral
+		let row = OfflineRadio(deviceId: peripheral, nodeNum: num, name: "Unseen")
+		#expect(manager.connectTarget(for: row) == nil, "discovery doesn't list it")
+
+		manager.radioLastTransports[num] = .ble
+		let target = manager.bluetoothTarget(for: row)
+		#expect(target?.id == peripheral)
+		#expect(target?.transportType == .ble)
+		#expect(target?.identifier == peripheral.uuidString, "the id CoreBluetooth resolves without a scan")
+		manager.radioLastTransports[num] = .serial
+		#expect(manager.bluetoothTarget(for: row) == nil)
+		manager.radioLastTransports[num] = .tcp
+		#expect(manager.bluetoothTarget(for: row) == nil)
 	}
 
 	@Test("Automatically Connect turned on again connects a waiting radio that discovery lists, without waiting for its next sighting (T470)")
@@ -272,94 +354,59 @@ struct RadioComesBackTests {
 		return row
 	}
 
-	@Test("A preferred radio left on a device it isn't known by is put back on the one it last connected on, and comes back through discovery alone (T471)")
-	func stalePreferredRadioIsRepaired() async throws {
-		let saved = ConnectFlowSupport.SavedDefaults()
-		let autoconnect = UserDefaults.autoconnectOnDiscovery
-		defer {
-			saved.restore()
-			UserDefaults.autoconnectOnDiscovery = autoconnect
-		}
-		UserDefaults.autoconnectOnDiscovery = true
-		let radioNum = ConnectFlowSupport.uniqueNodeNum()
-		let manager = ConnectFlowSupport.makeManager(ScriptedTransport(radio: ScriptedRadio(nodeNum: radioNum)))
-		let radio = ConnectFlowSupport.device()
-		_ = try insertRadio(Int64(radioNum), on: radio.id, transport: .tcp)
-		// An older build left the preferred radio's number on a device no radio is known by.
-		let staleId = UUID().uuidString
-		PreferredRadio.peripheralId = staleId
-		PreferredRadio.nodeNum = Int64(radioNum)
-		await manager.seedKnownNodeNums()
-		await manager.refreshKnownRadios()
-		// Remembered, it waits as a radio that isn't the preferred one; discovery lists it already.
-		manager.devices = [radio]
-		manager.scheduleAdditionalRadioReconnect(radio)
+	/// Radios A and B, remembered in the store with A the preferred radio, each answering on its own
+	/// scripted device, which discovery lists or not.
+	private struct RememberedRadios {
+		let manager: AccessoryManager
+		let transport: ScriptedTransport
+		let devices: [Device]
+		let nums: [Int64]
+	}
 
-		await manager.repairPreferredRadio()
-		#expect(PreferredRadio.peripheralId == radio.id.uuidString)
-		#expect(PreferredRadio.nodeNum == Int64(radioNum))
-		#expect(manager.additionalRadioReconnects[radio.id] == nil, "one way back, discovery's, not also a wait")
-		try await ConnectFlowSupport.waitUntil { manager.activeConnection?.device.id == radio.id && manager.connectAttempts[radio.id] == nil }
-		#expect(manager.activeConnection?.device.id == radio.id, "listed already, it connects now")
+	private func twoRememberedRadios(listed: [Bool]) async throws -> RememberedRadios {
+		let firstNum = ConnectFlowSupport.uniqueNodeNum()
+		let nums = [Int64(firstNum), Int64(firstNum &+ 0x100)]
+		let devices = [ConnectFlowSupport.device(), ConnectFlowSupport.device()]
+		let transport = ScriptedTransport(radio: ScriptedRadio(nodeNum: firstNum), radiosByIdentifier: [
+			devices[1].identifier: ScriptedRadio(nodeNum: firstNum &+ 0x100)
+		])
+		let manager = ConnectFlowSupport.makeManager(transport)
+		for index in 0..<2 {
+			_ = try insertRadio(nums[index], on: devices[index].id, transport: .tcp)
+		}
+		PreferredRadio.set(Device(id: devices[0].id, name: "A", transportType: .tcp, identifier: devices[0].identifier, num: nums[0]))
+		// As at launch: each radio's number by its device, discovery runs, and nothing connects
+		// during a switch.
+		await manager.seedKnownNodeNums()
+		manager.devices = zip(devices, listed).filter(\.1).map(\.0)
+		manager.isSwitchingDevices = false
+		return RememberedRadios(manager: manager, transport: transport, devices: devices, nums: nums)
+	}
+
+	/// Polls `condition` for up to `seconds`, five by default: a radio that has to join another
+	/// waits for the retry pause first.
+	private func waitLonger(seconds: Int = 5, _ condition: () -> Bool) async throws {
+		for _ in 0..<(seconds * 100) where !condition() {
+			try await Task.sleep(for: .milliseconds(10))
+		}
+	}
+
+	/// Ends the test's radios, and leaves them off for other tests' launches in the shared store.
+	private func cleanUp(_ manager: AccessoryManager, nums: [Int64]) async throws {
+		manager.isSwitchingDevices = true
 		manager.additionalRadioReconnects.values.forEach { $0.cancel() }
-		try await manager.disconnect()
-		// Not waited for by other tests' launches.
-		await MeshPackets.shared.setRadioAutoConnect(nodeNum: Int64(radioNum), false)
-	}
-
-	@Test("A preferred number a stand-in left on another radio's device follows the device; a radio known only by a serial port, one the user disconnected, or a number that isn't one of the user's radios, is left as it is (T471)")
-	func preferredRadioRepairKeepsToDevicesThatNameARadio() async throws {
-		let saved = ConnectFlowSupport.SavedDefaults()
-		defer { saved.restore() }
-		let manager = AccessoryManager(transports: [])
-		manager.isSwitchingDevices = true
-		let first = Int64(ConnectFlowSupport.uniqueNodeNum()), standIn = first + 0x100, serial = first + 0x200, disconnected = first + 0x400
-		let firstId = UUID(), standInId = UUID(), serialId = UUID(), disconnectedId = UUID()
-		let rows = try [
-			insertRadio(first, on: firstId, transport: .ble, remembered: false),
-			insertRadio(standIn, on: standInId, transport: .ble),
-			insertRadio(serial, on: serialId, transport: .serial),
-			insertRadio(disconnected, on: disconnectedId, transport: .ble, remembered: false)
-		]
-		defer {
-			let context = PersistenceController.shared.context
-			for row in rows {
-				context.delete(row)
-			}
-			try? context.save()
+		manager.stopDiscovery()
+		for deviceId in Array(manager.additionalRadios.keys) {
+			await manager.disconnectAdditionalRadio(deviceId, byUser: true)
 		}
-		await manager.seedKnownNodeNums()
-		await manager.refreshKnownRadios()
-
-		// A stand-in's MyInfo gave the preferred radio its number, and its connect failed before Step 5.
-		PreferredRadio.peripheralId = firstId.uuidString
-		PreferredRadio.nodeNum = standIn
-		await manager.repairPreferredRadio()
-		#expect(PreferredRadio.peripheralId == firstId.uuidString)
-		#expect(PreferredRadio.nodeNum == first, "the radio discovery connects, rather than the stand-in's device")
-
-		// Last connected on a serial port, where another radio may be now (W-03).
-		let staleId = UUID().uuidString
-		PreferredRadio.peripheralId = staleId
-		PreferredRadio.nodeNum = serial
-		await manager.repairPreferredRadio()
-		#expect(PreferredRadio.peripheralId == staleId)
-
-		// The user disconnected it alongside on Bluetooth with nothing else connected: the preferred
-		// radio stayed on its earlier device, and it isn't remembered (W-02).
-		PreferredRadio.nodeNum = disconnected
-		await manager.repairPreferredRadio()
-		#expect(PreferredRadio.peripheralId == staleId, "discovery doesn't connect it on the device it was disconnected on")
-
-		// Not one of the user's radios, as `main`'s radio before it connects with this version.
-		PreferredRadio.nodeNum = first + 0x300
-		await manager.repairPreferredRadio()
-		#expect(PreferredRadio.peripheralId == staleId)
-		#expect(PreferredRadio.nodeNum == first + 0x300)
+		try await manager.disconnect()
+		for num in nums {
+			await MeshPackets.shared.setRadioAutoConnect(nodeNum: num, false)
+		}
 	}
 
-	@Test("With several radios, the preferred radio discovery would connect reads as coming back, at launch too, as a remembered radio's wait does; not while Automatically Connect is off, after the user's Disconnect, on a device it isn't known by, or while it can be connected another way; the only radio's row is as before (T471)")
-	func preferredRadioReadsAsComingBack() {
+	@Test("With several radios every remembered radio waits for discovery, the preferred one too, and all seen connect, whichever first; the others join it (T472)")
+	func everyRememberedRadioComesBack() async throws {
 		let saved = ConnectFlowSupport.SavedDefaults()
 		let autoconnect = UserDefaults.autoconnectOnDiscovery
 		defer {
@@ -367,47 +414,64 @@ struct RadioComesBackTests {
 			UserDefaults.autoconnectOnDiscovery = autoconnect
 		}
 		UserDefaults.autoconnectOnDiscovery = true
-		let manager = AccessoryManager(transports: [])
-		manager.isSwitchingDevices = true
-		let num = Int64(ConnectFlowSupport.uniqueNodeNum())
-		let bluetooth = UUID(), tcp = UUID()
-		manager.knownNodeNums[bluetooth] = num
-		manager.knownNodeNums[tcp] = num
-		manager.knownRadios = [StoredRadio(nodeNum: num, name: "Preferred"), StoredRadio(nodeNum: num + 1, name: "Other")]
-		PreferredRadio.peripheralId = bluetooth.uuidString
-		PreferredRadio.nodeNum = num
-		// Its row, listed by another device it's known by.
-		let row = OfflineRadio(deviceId: tcp, nodeNum: num, name: "Preferred")
-		#expect(manager.awaitsFirstRadio)
-		#expect(manager.isBeingBroughtBack(row), "its row reads Reconnecting…, as before its wait ended")
-		#expect(manager.radiosComingBack == [num], "its Mac window shows its data")
+		let radios = try await twoRememberedRadios(listed: [true, true])
+		let (manager, devices, nums) = (radios.manager, radios.devices, radios.nums)
 
-		// Discovery sees it on its other device, as over Bluetooth with the preferred device its
-		// unplugged serial port: Connect connects it there.
-		manager.devices = [Device(id: tcp, name: "Preferred", transportType: .tcp, identifier: "preferred.local:4403")]
-		#expect(!manager.isBeingBroughtBack(row), "Not connected, with Connect")
-		manager.devices = []
+		await manager.awaitRememberedRadios()
+		#expect(manager.reconnectsEveryRadio)
+		#expect(!manager.awaitsFirstRadio, "discovery doesn't connect the preferred radio on its own")
+		try await waitLonger { devices.allSatisfy { manager.isRadioConnected($0.id) } && manager.connectAttempts.isEmpty }
+		#expect(manager.connectedRadioCount == 2, "both connected, the preferred radio and the other")
+		#expect(devices.allSatisfy { manager.connectedRadios.map(\.id).contains($0.id) })
+		try await cleanUp(manager, nums: nums)
+	}
 
-		// Off and on again with no suspension between: no other test runs meanwhile to see it off.
-		UserDefaults.autoconnectOnDiscovery = false
-		let rowReadsBack = manager.isBeingBroughtBack(row)
-		let shownAsBack = manager.radiosComingBack
+	@Test("With several radios, the preferred radio not being seen doesn't hold the others back; it reads Not seen yet, with Connect (T472)")
+	func othersComeBackWithoutThePreferredRadio() async throws {
+		let saved = ConnectFlowSupport.SavedDefaults()
+		let autoconnect = UserDefaults.autoconnectOnDiscovery
+		defer {
+			saved.restore()
+			UserDefaults.autoconnectOnDiscovery = autoconnect
+		}
 		UserDefaults.autoconnectOnDiscovery = true
-		#expect(!rowReadsBack, "Not connected, with Connect (T470)")
-		#expect(shownAsBack.isEmpty)
+		let radios = try await twoRememberedRadios(listed: [false, true])
+		let (manager, devices, nums) = (radios.manager, radios.devices, radios.nums)
 
-		manager.userRequestedConnectionCancellation = true
-		#expect(!manager.isBeingBroughtBack(row), "off after the user's Disconnect (W-02)")
-		manager.userRequestedConnectionCancellation = false
+		await manager.awaitRememberedRadios()
+		try await waitLonger { manager.activeConnection?.device.id == devices[1].id && manager.connectAttempts.isEmpty }
+		#expect(manager.activeConnection?.device.id == devices[1].id, "B connected as the first radio")
+		#expect(manager.additionalRadioReconnects[devices[0].id] != nil, "A, the preferred radio, waits to be seen as B did")
+		let row = try #require(manager.offlineRadio(devices[0].id))
+		#expect(manager.status(of: row) == .notSeenYet)
+		#expect(row.nodeNum == nums[0])
+		try await cleanUp(manager, nums: nums)
+	}
 
-		// The user's only radio: its row is as before, Not connected with Connect.
-		manager.knownRadios = [StoredRadio(nodeNum: num, name: "Preferred")]
-		#expect(!manager.isBeingBroughtBack(row))
-		manager.knownRadios = [StoredRadio(nodeNum: num, name: "Preferred"), StoredRadio(nodeNum: num + 1, name: "Other")]
+	@Test("A radio in range whose connect as the first radio keeps failing doesn't keep the others from connecting: one that was to join it takes the first place (T472)")
+	func failingRadioDoesntStarveTheOthers() async throws {
+		let saved = ConnectFlowSupport.SavedDefaults()
+		let autoconnect = UserDefaults.autoconnectOnDiscovery
+		defer {
+			saved.restore()
+			UserDefaults.autoconnectOnDiscovery = autoconnect
+		}
+		UserDefaults.autoconnectOnDiscovery = true
+		let radios = try await twoRememberedRadios(listed: [true, false])
+		let (manager, devices, nums) = (radios.manager, radios.devices, radios.nums)
+		radios.transport.failConnects(to: devices[0], with: AccessoryError.connectionFailed("No answer"))
 
-		// A device no radio is known by, which discovery may never see: Connect stays for its others.
-		PreferredRadio.peripheralId = UUID().uuidString
-		#expect(!manager.isBeingBroughtBack(row))
-		#expect(manager.radiosComingBack.isEmpty)
+		// A, seen, connects as the first radio, and fails; B, seen meanwhile, waits to join it.
+		await manager.awaitRememberedRadios()
+		try await waitLonger { manager.connectAttempts[devices[0].id] != nil }
+		manager.devices.append(devices[1])
+		manager.radioSeen(devices[1].id)
+		try await waitLonger { manager.connectAttempts[devices[1].id] != nil }
+		#expect(manager.connectAttempts[devices[1].id]?.isFirst == false, "B joins A's connect")
+
+		try await waitLonger(seconds: 15) { manager.activeConnection?.device.id == devices[1].id && manager.connectAttempts[devices[1].id] == nil }
+		#expect(manager.activeConnection?.device.id == devices[1].id, "B took the first place once A's connect failed")
+		#expect(manager.additionalRadioReconnects[devices[0].id] != nil, "A goes on waiting")
+		try await cleanUp(manager, nums: nums)
 	}
 }

@@ -16,10 +16,12 @@ extension AccessoryManager {
 	/// connected, as they are. With `reconnect` (a NodeDB or config reset: the radio reboots and
 	/// comes back) it is tried again until it's back; without, it isn't remembered.
 	func takeRadioOffline(_ radioNum: Int64, reconnect: Bool) async {
+		// Without `reconnect` it isn't remembered: recorded once its connects are stopped, so a connect
+		// ending meanwhile doesn't remember it again after (`recordConnected`, T472).
 		guard let session = connectedSession(forRadio: radioNum) else {
 			if !reconnect {
-				await MeshPackets.shared.setRadioAutoConnect(nodeNum: radioNum, false)
 				await stopBringingBack(radioNum)
+				await setRadioRemembered(radioNum, false)
 			}
 			return
 		}
@@ -29,12 +31,8 @@ extension AccessoryManager {
 			if reconnect {
 				try? await session.connection.disconnect(withError: nil, shouldReconnect: true)
 			} else {
-				// A stand-in still connecting puts the preferred radio back, as Disconnect does
-				// (review V18 D1).
-				let standIn = standIn(for: device.id)
-				await MeshPackets.shared.setRadioAutoConnect(nodeNum: radioNum, false)
 				try? await disconnect()
-				restorePreferred(after: standIn)
+				await setRadioRemembered(radioNum, false)
 			}
 			return
 		}
@@ -77,12 +75,10 @@ extension AccessoryManager {
 			deviceIds.insert(id)
 		}
 		for deviceId in deviceIds {
-			// A connect of it as the first radio, which discovery starts when nothing else is
-			// connected (T360), is cancelled as Disconnect cancels it (review V15 Q1).
+			// A connect of it as the first radio, which discovery or its wait starts when nothing
+			// else is connected (T360), is cancelled as Disconnect cancels it (review V15 Q1).
 			if connectAttempts[deviceId]?.isFirst == true {
-				let standIn = standIn(for: deviceId)
 				try? await disconnect()
-				restorePreferred(after: standIn)
 			}
 			await disconnectAdditionalRadio(deviceId, byUser: true)
 		}
@@ -106,10 +102,7 @@ extension AccessoryManager {
 		var deviceIds = Set(knownNodeNums.filter { $0.value == radioNum }.map(\.key))
 			.union([connectedSession(forRadio: radioNum)?.device.id].compactMap { $0 })
 			.union(connectAttempts.values.filter { $0.device.num == radioNum || $0.session?.nodeNum == radioNum }.map(\.device.id))
-		// The preferred radio's device while it's this radio's, also while a radio standing in for
-		// it connects, whose MyInfo gives the preferred radio its own number (T471).
-		if PreferredRadio.nodeNum == radioNum || standInConnect?.preferredNum == radioNum,
-		   let preferred = UUID(uuidString: PreferredRadio.peripheralId), isStill(preferred, radio: radioNum) {
+		if PreferredRadio.nodeNum == radioNum, let preferred = UUID(uuidString: PreferredRadio.peripheralId), isStill(preferred, radio: radioNum) {
 			deviceIds.insert(preferred)
 		}
 		let wasConnected = connectedSession(forRadio: radioNum) != nil
@@ -141,12 +134,14 @@ extension AccessoryManager {
 		radioRemoved.send(RadioRemoval(nodeNum: radioNum, deviceIds: ownDevices))
 		// A renumber recorded for it doesn't name it any more (W-03).
 		RadioRenumbers.forget(radioNum)
+		// Nor the user's Disconnect: Remove forgets the radio (T472).
+		UserDefaults.standard.noteRadio(radioNum, disconnectedByUser: false)
 		// Handed on before its data is cleaned up, so what's kept goes to the new preferred radio
 		// (review V13 R13-2): the first radio, or with it removed another connected radio, as
-		// Disconnect on the first radio does (T352, review V13 Z2). After `takeRadioOffline`, so
-		// a stand-in's preferred radio is put back first (`restorePreferred`); the radio can't
-		// come back meanwhile, as `connect(to:)` refuses it. By its number, or by its device while
-		// a stand-in's MyInfo has given the preferred radio the stand-in's number (T471).
+		// Disconnect on the first radio does (T352, review V13 Z2). After `takeRadioOffline`; the
+		// radio can't come back meanwhile, as `connect(to:)` refuses it. By its number, or by its
+		// device while a failed connect's MyInfo has given the preferred radio another radio's
+		// number (T471).
 		if PreferredRadio.nodeNum == radioNum || UUID(uuidString: PreferredRadio.peripheralId).map(ownDevices.contains) == true {
 			if let next = activeConnection?.device ?? connectedRadioAfterFirst {
 				PreferredRadio.set(next)

@@ -322,6 +322,9 @@ class AccessoryManager: ObservableObject {
 	/// The device each radio in the store last connected on (its `peripheralId`), by node number:
 	/// the window a radio known on several devices has (W-03). Loaded with `knownRadios`.
 	@Published var radioLastDeviceIds: [Int64: UUID] = [:]
+	/// The transport of each radio's `radioLastDeviceIds` device, from the store: Connect reaches a
+	/// Bluetooth radio discovery hasn't seen by its peripheral id (T472). Loaded with `knownRadios`.
+	var radioLastTransports: [Int64: TransportType] = [:]
 	/// A radio the user disconnected, by device id. Its window stays, showing it off with Connect
 	/// (W-02); on the Mac it opens again the next time the radio connects, if it was closed. Sent
 	/// as the Disconnect starts, before the radio's link closes (review V28-1).
@@ -436,12 +439,34 @@ class AccessoryManager: ObservableObject {
 	/// the one window keeps showing it rather than another radio. Cleared when it connects again
 	/// or the user disconnects.
 	var firstRadioReleasedForUpdate = false
-	/// A radio alongside connecting as the first radio in the preferred radio's place (T360), with
-	/// the preferred radio and the user-disconnect flag from before it started. The user's
-	/// Disconnect or Remove of it before it has connected puts them back (`restorePreferred`), so the
-	/// cancelled radio stays off and the preferred radio still comes back (review V16 S1, V17 U1);
-	/// so does its connect failing (`restorePreferredAfterFailedStandIn`, T469).
-	var standInConnect: StandInConnect?
+	/// A radio waiting to come back that's connecting as the first radio (`connectAsFirst`), claimed
+	/// before its connect starts, so another wait seeing its radio at the same moment joins it
+	/// rather than also connecting as the first radio (T472).
+	var firstConnectClaim: UUID?
+	/// The one-time remembering of the user's radios at launch (`beginRememberedRadiosMigration`,
+	/// T472). The remembered radios are read once it's done.
+	var rememberedRadiosMigration: Task<Void, Never>?
+	/// `knownRadios` has been loaded from the store this launch: until then the app can't tell one
+	/// radio from several, and discovery doesn't auto-connect the preferred radio (T472).
+	var knownRadiosLoaded = false
+	/// With the app in the background, the radios connected when it went there, connected since, or
+	/// handed back by iOS's restore of the app (T472): one of these that dropped is looked for in the
+	/// background, as `main` looks for its radio after a drop there; the others only in the
+	/// foreground. Emptied in the foreground.
+	var radiosConnectedWhenBackgrounded: Set<Int64> = []
+	/// Discovery's scan is paused in the background, as no radio that dropped there waits for it
+	/// (`pausesScanningInBackground`, T472).
+	var scanPausedInBackground = false
+	/// iOS launched the app in the background, a Bluetooth radio having something to send, and no
+	/// scene has come to the foreground since: `isInBackground` follows the scene phase, which
+	/// reports nothing until it changes (T472).
+	var launchedInBackground = false
+	/// When the first radio's place last emptied without the user's Disconnect: a radio whose connect
+	/// had finished dropped, or came back from a firmware update (T472). The one window keeps showing it for
+	/// `firstPlaceWindowGrace`, then another connected radio (`oneWindowRadio`).
+	var firstPlaceEmptiedAt: ContinuousClock.Instant?
+	/// Redraws the windows once `firstPlaceWindowGrace` has passed, for the one window to move on.
+	var firstPlaceWindowGraceTask: Task<Void, Never>?
 
 	/// True while a device switch (backup → clear → restore → connect) is in flight.
 	/// Suppresses the discovery restart in `closeConnection()` and auto-connect on
@@ -924,16 +949,26 @@ class AccessoryManager: ObservableObject {
 
 		let closingNodeNum = activeConnection?.device.num ?? activeDeviceNum
 		// A drop the app will bring the radio back from, not the user's disconnect or a switch.
-		if activeConnection != nil, let closingNodeNum, !userRequestedConnectionCancellation,
-		   shouldAutomaticallyConnectToPreferredPeripheralAfterError, !isSwitchingDevices {
+		let isDropToBringBack = activeConnection != nil && closingNodeNum != nil && !userRequestedConnectionCancellation
+			&& shouldAutomaticallyConnectToPreferredPeripheralAfterError && !isSwitchingDevices
+		if isDropToBringBack {
 			firstRadioComingBack = closingNodeNum
 		}
 		// The connection's own state lives on its session (T069); keep hold of it while it's torn down.
 		let closing = activeConnection
+		// Its connect has ended, or has finished its steps and only records the radio now: a drop of
+		// a connected radio, brought back as any drop is, rather than a try or a failure of its
+		// connect, which that connect decides about (T472).
+		let wasConnected = closing.map { connectAttempts[$0.device.id]?.stepsFinished ?? true } ?? false
 
 		if let activeConnection {
 			updateDevice(deviceId: activeConnection.device.id, key: \.connectionState, value: .disconnected)
 			self.activeConnection = nil
+		}
+		// The one window's grace runs from a drop of a radio whose connect had finished its steps,
+		// not from each try or failure of a first connect (T472).
+		if isDropToBringBack, wasConnected {
+			noteFirstPlaceEmptied()
 		}
 		// Feature 022: other radios stay connected and keep their windows; this one is brought
 		// back by discovery, as a single radio is (D-19: nothing takes its place).
@@ -985,6 +1020,14 @@ class AccessoryManager: ObservableObject {
 		// still clearing/restoring the database — interleaving one radio's dump with another
 		// radio's data. The switch flow restarts discovery itself if its connect fails.
 		if !isSwitchingDevices {
+			// With several radios the first radio comes back on its own wait, as the others do,
+			// rather than through discovery's auto-connect of the preferred radio (T472), also when it
+			// drops as its connect is only recording it. Not a connect that failed: its own failure
+			// path decides (`connect(to:)`). Not during a firmware update, whose sheet brings
+			// discovery back when it's done.
+			if isDropToBringBack, reconnectsEveryRadio, !otaInProgress, wasConnected, let closing {
+				scheduleAdditionalRadioReconnect(closing.device)
+			}
 			self.startDiscovery()
 			// With other radios connected and the first one off on purpose (the user's Disconnect or
 			// Remove), nothing needs it (review V41-1).
@@ -1000,6 +1043,10 @@ class AccessoryManager: ObservableObject {
 		// when it was a radio alongside (review V14 P1).
 		if let disconnectedId {
 			additionalRadioReconnects.removeValue(forKey: disconnectedId)?.cancel()
+			// Its row reads Not connected, not why an earlier connect failed (T472).
+			if !forUpdate {
+				radioConnectErrors.removeValue(forKey: disconnectedId)
+			}
 		}
 		self.userRequestedConnectionCancellation = true
 		firstRadioComingBack = nil
@@ -1234,20 +1281,22 @@ class AccessoryManager: ObservableObject {
 				}
 			}
 			
-		case .disconnected:
+		case .disconnected(let shouldReconnect):
 			guard !shouldIgnoreTransientEvent else {
 				Logger.transport.info("[Accessory] Ignoring disconnect event during teardown.")
 				return
 			}
 			let linkName = source.map { "\($0.device.name) (\($0.device.id.uuidString))" } ?? "no connection"
+			// This is user-initiated, so don't reconnect. With several radios the first radio comes
+			// back when its link asks for it, as a radio alongside does (`didReceiveAdditional`, T472).
+			let willReconnect = reconnectsEveryRadio && shouldReconnect && !autoReconnectSuspendedForSession
 			Task {
-				// This is user-initiated, so don't reconnect
-				shouldAutomaticallyConnectToPreferredPeripheralAfterError = false
+				shouldAutomaticallyConnectToPreferredPeripheralAfterError = willReconnect
 				try? await self.closeConnection()
 				updateState(.discovering)
 			}
-			// Kept by macOS: it stops discovery bringing the first radio back (T469).
-			Logger.transport.notice("[Accessory] Connection reported user-initiated disconnect from \(linkName, privacy: .public); willReconnect = false")
+			// Kept by macOS: it decides whether the first radio is brought back (T469).
+			Logger.transport.notice("[Accessory] Connection reported a disconnect without an error from \(linkName, privacy: .public); willReconnect = \(willReconnect, privacy: .public)")
 		}
 	}
 
@@ -1985,13 +2034,21 @@ extension AccessoryManager {
 		if let connection = self.activeConnection?.connection {
 			Logger.transport.info("[AccessoryManager] informing active connection that we are entering the background")
 			Task { await connection.appDidEnterBackground() }
-		} else {
+		} else if !reconnectsEveryRadio {
 			Logger.transport.info("[AccessoryManager] suspending scanning while in the background")
 			stopDiscovery()
+		}
+		// With several radios, with a first radio or without, scanning stops, as on `main`: in the
+		// background only a radio connected now, or connecting, that then drops is looked for (T472).
+		if reconnectsEveryRadio {
+			radiosConnectedWhenBackgrounded = Set(liveDeviceIds.compactMap { radioNumsNow[$0] })
+			stopDiscoveryWhenUnneeded()
 		}
 	}
 	
 	func appDidBecomeActive() {
+		launchedInBackground = false
+		radiosConnectedWhenBackgrounded = []
 		if self.state == .uninitialized { return }
 		for session in additionalRadios.values {
 			let connection = session.connection
@@ -2006,6 +2063,12 @@ extension AccessoryManager {
 				self.startDiscovery()
 				self.stopDiscoveryWhenUnneeded()
 			}
+		}
+		// With several radios, scanning paused in the background starts again, also with a first
+		// radio connected (T472).
+		if reconnectsEveryRadio, discoveryTask == nil, scanPausedInBackground || !additionalRadioReconnects.isEmpty {
+			startDiscovery()
+			stopDiscoveryWhenUnneeded()
 		}
 	}
 }

@@ -36,6 +36,8 @@ extension AccessoryManager {
 			UserDefaults.setServiceRadio(0, for: service)
 		}
 		RadioRenumbers.forgetAll()
+		// No radio is the user's any more, nor disconnected by the user (T472).
+		UserDefaults.standard.radiosDisconnectedByUser = []
 		await forgetRadiosNotInStore()
 		clearNotifications()
 		// Repopulate device catalog immediately — no reconnect happens after a full reset.

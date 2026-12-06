@@ -177,6 +177,22 @@ extension AccessoryManager {
 			await disconnectAdditionalRadio(session.device.id)
 			return
 		}
+		// The same for a link connecting as the first radio, taking the place a drop left empty, on a
+		// serial port or manual TCP address where that radio was, say (T472): its connect fails, and
+		// isn't retried, the place stays empty, and nothing is written for the radio, which keeps its
+		// preferred device, stored device and connect record. Its wait on that device ends.
+		if isFirst, additionalRadios.values.contains(where: { $0.identifiedNodeNum == reportedNum }) {
+			Logger.transport.error("🔗 [Connect] \(session.device.name, privacy: .public) (\(session.device.id.uuidString, privacy: .public)) reports the node number of a radio connected alongside; its connect as the first radio fails")
+			additionalRadioReconnects.removeValue(forKey: session.device.id)
+			radioSightings.removeValue(forKey: session.device.id)?.finish()
+			let error = AccessoryError.connectionFailed("This radio is already connected")
+			if let stepper = connectAttempts[session.device.id]?.stepper, await stepper.cancelCurrentlyExecutingStep(withError: error, cancelFullProcess: true) {
+				return
+			}
+			try? await closeConnection()
+			additionalRadioReconnects.removeValue(forKey: session.device.id)
+			return
+		}
 
 		session.hasReportedNodeNum = true
 		updateDevice(deviceId: session.device.id, key: \.num, value: Int64(myNodeInfo.myNodeNum))

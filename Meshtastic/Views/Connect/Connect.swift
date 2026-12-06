@@ -104,6 +104,12 @@ struct Connect: View {
 		return accessoryManager.offlineRadio(preferred)
 	}
 
+	/// The window's radio's off row says why its last connect failed itself (T472).
+	private var offlineRowShowsError: Bool {
+		guard let offlineWindowRadio, case .couldNotConnect = accessoryManager.status(of: offlineWindowRadio) else { return false }
+		return true
+	}
+
 	/// Disconnects this window's radio. On iPhone and iPad with several radios the window keeps
 	/// showing it, off, until the user picks another (W-02); a single radio's window is as before.
 	/// `OneWindowRadioScope` keeps it for every Disconnect, told before the link closes (review
@@ -121,7 +127,7 @@ struct Connect: View {
 		Task {
 			await accessoryManager.disconnectRadio(radioDeviceId)
 			if let unconfirmedRadio {
-				await MeshPackets.shared.setRadioAutoConnect(nodeNum: unconfirmedRadio, false)
+				await accessoryManager.setRadioRemembered(unconfirmedRadio, false)
 				await accessoryManager.stopRadio(unconfirmedRadio, onDevicesOtherThan: radioDeviceId)
 			}
 		}
@@ -156,13 +162,15 @@ struct Connect: View {
 
 	/// Discovered radios that aren't connected yet (feature 022).
 	/// Radios that can be added while connected: the discovered ones, and saved manual
-	/// connections (a TCP radio Bonjour doesn't find), none of them already connected (T156), nor
-	/// the window's own radio that's off, which shows above with its own Connect, nor one being
-	/// removed.
+	/// connections (a TCP radio Bonjour doesn't find), none of them already connected (T156), also
+	/// on another device it's known by (T472), nor the window's own radio that's off, which shows
+	/// above with its own Connect, nor one being removed.
 	private var addableDevices: [Device] {
 		let discovered = sortedAvailableDevices
 		let manual = manualConnections.connectionsList.filter { saved in !discovered.contains { $0.id == saved.id } }
-		return (discovered + manual).filter { !accessoryManager.isRadioConnected($0.id) && isOfferedToConnect($0) }
+		return (discovered + manual).filter {
+			!accessoryManager.isRadioConnected($0.id) && !accessoryManager.isOtherDeviceOfConnectedRadio($0) && isOfferedToConnect($0)
+		}
 	}
 
 	/// The discovered radios with no radio connected, but for the window's own radio that's off,
@@ -512,7 +520,8 @@ struct Connect: View {
 								
 							} else {
 								
-								if let lastError = link.lastError {
+								// An off radio's row says why its last connect failed itself (T472).
+								if let lastError = link.lastError, !offlineRowShowsError {
 									Text(lastError.localizedDescription).font(.callout).foregroundColor(.red)
 								}
 								if let offlineWindowRadio {
@@ -1379,7 +1388,7 @@ func connectManually(
 }
 
 @MainActor
-func performRadioSwitch(_ device: Device, isSwitchingRadio: Binding<Bool>, accessoryManager: AccessoryManager, router: Router) async {
+func performRadioSwitch(_ device: Device, isSwitchingRadio: Binding<Bool>, accessoryManager: AccessoryManager, router: Router, connectTimeout: Duration? = nil) async {
 	isSwitchingRadio.wrappedValue = true
 
 	await switchToDevice(
@@ -1387,6 +1396,7 @@ func performRadioSwitch(_ device: Device, isSwitchingRadio: Binding<Bool>, acces
 		accessoryManager: accessoryManager,
 		appState: accessoryManager.appState,
 		router: router,
+		connectTimeout: connectTimeout,
 		onRestoreComplete: {
 			isSwitchingRadio.wrappedValue = false
 		}
@@ -1397,21 +1407,36 @@ extension AccessoryManager {
 	/// Connects `device`, picked by the user from the radios found or as one of theirs that's off
 	/// (W-02). With no radio connected it becomes the first radio, through a switch when another
 	/// radio is the preferred one. Otherwise it's added alongside the connected radios (W-12) and
-	/// shown (`selectWindowRadio`). A window showing another radio that's off shows `device` once
-	/// it's connected. Throws when a radio added alongside can't connect.
+	/// shown (`selectWindowRadio`). With several radios, one connecting as the first radio is
+	/// joined the same way, not switched away from: the switch would cancel that radio's connect as
+	/// if the user had disconnected it (T472). A window showing another radio that's off shows
+	/// `device` once it's connected. Throws when a radio added alongside can't connect.
+	///
+	/// The user's Connect undoes their Disconnect: the radio, `radioNum` or the one known on
+	/// `device`, comes back on its own again from now on, also at later launches, whether this
+	/// connect works or not (T472). `connectTimeout` bounds a connect to a radio discovery doesn't
+	/// list, reached by its Bluetooth peripheral id, which CoreBluetooth would otherwise wait for
+	/// indefinitely with the scan paused.
 	func connectPickedRadio(
 		_ device: Device,
+		radioNum: Int64? = nil,
+		connectTimeout: Duration? = nil,
 		isSwitchingRadio: Binding<Bool>,
 		router: Router,
 		windowRadio: RadioWindow,
 		selectWindowRadio: SelectWindowRadioAction
 	) async throws {
 		guard !isRadioConnected(device.id) else { return }
-		guard connectedRadioCount > 0 else {
+		// On a serial port or manual TCP address another radio may be on now (W-03): only the
+		// radio the caller names.
+		if let radio = radioNum ?? (RadioDeviceIds.isByAddress(device) ? nil : device.num ?? knownNodeNums[device.id]) {
+			await setRadioRemembered(radio, true)
+		}
+		guard connectedRadioCount > 0 || (reconnectsEveryRadio && hasRadioToJoin) else {
 			if PreferredRadio.peripheralId.count > 0 && device.id.uuidString != PreferredRadio.peripheralId {
-				await performRadioSwitch(device, isSwitchingRadio: isSwitchingRadio, accessoryManager: self, router: router)
+				await performRadioSwitch(device, isSwitchingRadio: isSwitchingRadio, accessoryManager: self, router: router, connectTimeout: connectTimeout)
 			} else {
-				try? await connect(to: device)
+				try? await connect(to: device, connectTimeout: connectTimeout)
 			}
 			if let shown = windowRadio.deviceId, shown != device.id, isRadioConnected(device.id) {
 				selectWindowRadio(device.id)
@@ -1419,8 +1444,16 @@ extension AccessoryManager {
 			return
 		}
 		guard canConnectAnotherRadio else { return }
-		try await addRadio(device)
-		selectWindowRadio(device.id)
+		try await addRadio(device, connectTimeout: connectTimeout)
+		if activeConnection?.device.id == device.id {
+			// The radio it was to join failed before its turn, and it took the first place
+			// (`addRadio`): shown as a first radio picked is.
+			if let shown = windowRadio.deviceId, shown != device.id {
+				selectWindowRadio(device.id)
+			}
+		} else if radioConnectErrors[device.id] == nil {
+			selectWindowRadio(device.id)
+		}
 	}
 }
 
@@ -1597,21 +1630,33 @@ func backupCurrentAndRestoreDatabase(
 // MARK: - Disconnect Helper
 
 /// Disconnect on the radio the app connected first (feature 022): it disconnects as a single
-/// radio does, and isn't remembered, so it doesn't come straight back. The other radios stay as
-/// they are; nothing takes its place (D-19). With another radio connected, that one becomes the
-/// preferred radio, so the next launch doesn't bring this one back either, as for any other radio
-/// (review V12 Y3); with one radio it stays the preferred one, as on `main`.
+/// radio does, and isn't remembered, so it doesn't come back on its own until the user connects
+/// it, also at later launches, with one radio as with several (W-02, T472). The other radios stay
+/// as they are; nothing takes its place (D-19). With another radio connected, that one becomes the
+/// preferred radio (review V12 Y3); with one radio it stays the preferred one.
 @MainActor
 func disconnectFirstRadio(accessoryManager: AccessoryManager) async throws {
-	// By its known number when its connect doesn't have it yet (review V17 U2).
+	// By its known number when its connect doesn't have it yet (review V17 U2), taken before the
+	// link goes.
 	let deviceId = accessoryManager.activeConnection?.device.id
 		?? accessoryManager.connectAttempts.values.first(where: \.isFirst)?.device.id
-	if let previousNum = accessoryManager.activeConnection?.nodeNum ?? deviceId.flatMap({ accessoryManager.knownNodeNums[$0] }) {
-		await MeshPackets.shared.setRadioAutoConnect(nodeNum: previousNum, false)
+	let previousNum = accessoryManager.activeConnection?.nodeNum ?? deviceId.flatMap { accessoryManager.knownNodeNums[$0] }
+	var disconnectError: Error?
+	do {
+		try await accessoryManager.disconnect()
+	} catch {
+		disconnectError = error
 	}
-	try await accessoryManager.disconnect()
+	// Recorded after `disconnect()` has stopped its connect, so a connect ending meanwhile doesn't
+	// remember the radio again after it (`recordConnected`, T472).
+	if let previousNum {
+		await accessoryManager.setRadioRemembered(previousNum, false)
+	}
 	if let other = accessoryManager.connectedRadioAfterFirst {
 		PreferredRadio.set(other)
+	}
+	if let disconnectError {
+		throw disconnectError
 	}
 }
 
@@ -1624,9 +1669,8 @@ func disconnectFirstRadio(accessoryManager: AccessoryManager) async throws {
 /// another way, by its IP address instead of its hostname say, keeps its messages and nodes, as
 /// on `main` (#3139), and its window (W-03). Additional radios stay connected. If `device` is
 /// one of them, it is disconnected first and reconnects as the first radio, and the previous
-/// first radio comes back as an additional one. With none connected, the preferred radio, away,
-/// stays remembered too, whichever of the user's radios is picked, unless the user disconnected
-/// it (T469).
+/// first radio comes back as an additional one. A radio away stays remembered: a pick or a switch
+/// never turns a radio's reconnect off, only the user's Disconnect does (T472).
 @MainActor
 func switchToDevice(
 	_ device: Device,
@@ -1634,16 +1678,11 @@ func switchToDevice(
 	appState: AppState,
 	keepPreviousRadio: Bool = true,
 	router: Router,
+	connectTimeout: Duration? = nil,
 	onRestoreComplete: (@MainActor () -> Void)? = nil
 ) async {
 	Logger.transport.info("🔀 Switching the first radio from \(accessoryManager.activeConnection?.device.name ?? "none", privacy: .public) to \(device.name, privacy: .public)")
 
-	// With no radio connected, the previous first radio is the preferred one, away. When the user
-	// has several radios, the pick joins it rather than replacing it (W-12, T469): it stays
-	// remembered, unless the user disconnected it. With one radio the pick replaces it, as on `main`.
-	let pickedNum = device.num ?? accessoryManager.knownNodeNums[device.id]
-	let isUsersRadio = accessoryManager.hasSeveralRadios || accessoryManager.knownRadios.contains { $0.nodeNum == pickedNum }
-	let awayPreferredNum = isUsersRadio ? accessoryManager.awayPreferredRadio(replacedBy: device) : nil
 	let isAlongside = accessoryManager.additionalRadios[device.id] != nil || accessoryManager.additionalRadioReconnects[device.id] != nil
 
 	// The user's explicit choice is the new preferred radio, recorded up front so an
@@ -1663,12 +1702,18 @@ func switchToDevice(
 	// Making a radio connected alongside the first: the previous first radio stays in the set.
 	// Remembering it lets the connect below bring it back as an additional radio
 	// (`reconnectRememberedRadios`). A plain switch replaces a connected first radio instead.
-	if keepPreviousRadio, let previousNum = (isAlongside ? accessoryManager.activeConnection?.nodeNum : nil) ?? awayPreferredNum, previousNum != device.num {
+	if keepPreviousRadio, isAlongside, let previousNum = accessoryManager.activeConnection?.nodeNum, previousNum != device.num {
 		Logger.transport.notice("🔀 \(previousNum.toHex(), privacy: .public) stays remembered, to come back alongside \(device.name, privacy: .public)")
-		await MeshPackets.shared.setRadioAutoConnect(nodeNum: previousNum, true)
+		await accessoryManager.setRadioRemembered(previousNum, true)
 	}
 	if isAlongside {
+		let pickedNum = accessoryManager.radioNumsNow[device.id] ?? device.num
 		await accessoryManager.disconnectAdditionalRadio(device.id, byUser: true)
+		// Disconnected only to connect again as the first radio: the user picked it, so it stays
+		// remembered, also if that connect fails (T472).
+		if let pickedNum {
+			await accessoryManager.setRadioRemembered(pickedNum, true)
+		}
 	}
 	if accessoryManager.allowDisconnect {
 		try? await accessoryManager.disconnect()
@@ -1678,7 +1723,7 @@ func switchToDevice(
 	onRestoreComplete?()
 
 	do {
-		try await accessoryManager.connect(to: device, refreshDeviceHardwareFromAPI: true)
+		try await accessoryManager.connect(to: device, refreshDeviceHardwareFromAPI: true, connectTimeout: connectTimeout)
 		Logger.transport.info("🔀 Connected to the new first radio")
 	} catch {
 		Logger.transport.error("🔀 Failed to connect to the new first radio: \(error.localizedDescription, privacy: .public)")

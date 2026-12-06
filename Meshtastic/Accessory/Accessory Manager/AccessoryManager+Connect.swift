@@ -14,6 +14,15 @@ import CoreBluetooth
 private let maxRetries = 2
 private let retryDelay: Duration = .seconds(2)
 
+/// A connect alongside found no radio left to join once it got its turn at the handshake gate: the
+/// radio it was to join failed or dropped meanwhile, or the first radio's place is empty after a
+/// drop (`firstPlaceIsEmpty`). The caller connects it as the first radio instead (T472).
+struct NoRadioToJoinError: LocalizedError {
+	var errorDescription: String? {
+		AccessoryError.connectionFailed("No radio left to join").errorDescription
+	}
+}
+
 /// One run of the connect steps for one radio (feature 022, T070). Holds the session Step 1
 /// makes, so every later step works on that radio's session and connection rather than on
 /// the first radio's.
@@ -32,6 +41,13 @@ final class ConnectAttempt {
 	var stepper: SequentialSteps?
 	/// Set when the radio is disconnected while its connect is still waiting to start.
 	var isCancelled = false
+	/// Its steps ran to the end: the radio is connected, and the rest of the connect only records
+	/// it. A drop from now on is a connected radio's, brought back as any drop is (T462, T472).
+	var stepsFinished = false
+	/// Stopped by the user's Disconnect, a factory reset or a removal, of this device or of its radio
+	/// on another (`disconnectAdditionalRadio(byUser:)`, `stopRadio`), not by a drop: its connect's
+	/// end doesn't remember the radio again (`recordConnected`, T472).
+	var stoppedByUser = false
 	/// Step 1's link is one iOS kept connected through a restore: the node database and the
 	/// version check are skipped, for every radio, as `main` does for its restored radio (#2584).
 	var isKeptByRestore = false
@@ -101,6 +117,11 @@ extension AccessoryManager {
 
 		let attempt = ConnectAttempt(device: device, isFirst: asFirst)
 		connectAttempts[device.id] = attempt
+		// Connected when iOS ended the app in the background: one of these that drops is looked for
+		// there (T472).
+		if device.wasRestored, let radioNum = device.num, radioNum != 0 {
+			radiosConnectedWhenBackgrounded.insert(radioNum)
+		}
 		// The radios restored alongside the first one connect alongside it now (review V45-4).
 		if asFirst {
 			claimRestoredRadios()
@@ -130,8 +151,17 @@ extension AccessoryManager {
 		if asFirst, activeConnection != nil {
 			throw AccessoryError.connectionFailed("Already connected to a device")
 		}
-		// Alongside any connected radio, the first one included or not (review V11 W2).
-		if !asFirst, !hasRadioToJoin || !canConnectAnotherRadio {
+		// Alongside any connected radio, the first one included or not (review V11 W2), or the first
+		// radio connecting; not a claim alone, whose connect may never start. The radio it was to
+		// join may have gone while it waited for the gate, its connect failing, say, or the first
+		// radio's place be empty after a drop: the caller connects it as the first radio instead
+		// (T472). Not another device of a radio that's connected, by its known number, checked
+		// without this connect's own attempt: it goes on alongside, where T154 disconnects it.
+		if !asFirst, !hasRadioConnectedOrConnectingFirst || (firstPlaceIsEmpty && !isKnownRadioConnected(device)) {
+			updateDevice(deviceId: device.id, key: \.connectionState, value: .disconnected)
+			throw NoRadioToJoinError()
+		}
+		if !asFirst, !canConnectAnotherRadio {
 			updateDevice(deviceId: device.id, key: \.connectionState, value: .disconnected)
 			throw AccessoryError.connectionFailed("No longer room for this radio")
 		}
@@ -147,9 +177,9 @@ extension AccessoryManager {
 			self.allowDisconnect = true
 			self.userRequestedConnectionCancellation = false
 			firstRadioReleasedForUpdate = false
-		} else {
-			radioConnectErrors.removeValue(forKey: device.id)
 		}
+		// A radio's row shows why its last connect failed until the next one starts (T472).
+		clearConnectErrors(of: device)
 
 		// On a first-ever BLE connection, iOS presents the pairing PIN sheet during
 		// characteristic subscription (Step 1). The user needs time to read and type a
@@ -194,6 +224,7 @@ extension AccessoryManager {
 		// Run the connection process
 		do {
 			try await attempt.stepper?.run()
+			attempt.stepsFinished = true
 			Logger.transport.debug("🔗 [Connect] ConnectionStepper completed.")
 			// The scan pause covers the whole handshake — pairing happens during the
 			// notify subscription, after the link comes up — so resume only now that
@@ -211,21 +242,28 @@ extension AccessoryManager {
 			// the loop may be the task running this connect. Its wake-up ends too, so one waiting for
 			// a sighting ends now rather than staying suspended (review V46-3). The same for a radio
 			// connected alongside, by the user's Connect while its loop waited with Automatically
-			// Connect off, say (T470), unless it dropped again as its connect ended, which leaves
-			// bringing it back to the loop (T462).
+			// Connect off, say (T470). Not when it dropped again as its connect ended, the first
+			// radio too, which leaves bringing it back to the wait its drop started (T462, T472).
+			let isConnectedFirst = attempt.isFirst && attempt.session != nil && activeConnection === attempt.session
 			let isConnectedAlongside = !attempt.isFirst && attempt.session != nil && additionalRadios[device.id] === attempt.session
-			if attempt.isFirst || isConnectedAlongside {
+			if isConnectedFirst || isConnectedAlongside {
 				additionalRadioReconnects.removeValue(forKey: device.id)
 				radioSightings.removeValue(forKey: device.id)?.finish()
+				// Its waits on the other devices it's known by end now too, rather than at their next
+				// sighting, keeping discovery on meanwhile (T472).
+				endOtherWaits(ofRadioOn: device)
 			}
-			if attempt.isFirst, let first = activeConnection, let nodeNum = first.nodeNum {
-				await MeshPackets.shared.noteRadioConnected(nodeNum: nodeNum, transport: first.device.transportType, autoConnect: nil)
+			clearConnectErrors(of: device)
+			// Connected in the background: if it drops there, it's looked for there (T472).
+			if isInBackgroundForScanning, let radioNum = radioNumsNow[device.id] ?? device.num, radioNum != 0 {
+				radiosConnectedWhenBackgrounded.insert(radioNum)
+			}
+			if attempt.isFirst, attempt.session?.nodeNum != nil {
+				await recordConnected(attempt)
 				await reconnectRememberedRadios()
-			} else if !attempt.isFirst, let session = attempt.session {
+			} else if !attempt.isFirst, attempt.session != nil {
 				// Remembered, so it comes back next time alongside the first radio.
-				if let nodeNum = session.nodeNum {
-					await MeshPackets.shared.noteRadioConnected(nodeNum: nodeNum, transport: device.transportType, autoConnect: true)
-				}
+				await recordConnected(attempt)
 				WatchSessionManager.shared.sendNodesToWatch()
 			}
 			await refreshKnownRadios()
@@ -233,16 +271,23 @@ extension AccessoryManager {
 			Logger.transport.error("🔗 [Connect] Error returned by connectionStepper for \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)): \(error, privacy: .public)")
 			let failedStepper = attempt.stepper
 			attempt.stepper = nil
-			// A radio standing in for the preferred radio puts back what its connect changed of it,
-			// before the teardown restarts discovery (T469). Not after the user's Disconnect or
-			// Remove of it, which cancels it and puts the preferred radio back itself.
-			if attempt.isFirst, !attempt.isCancelled, connectCancelGeneration == cancelGeneration {
-				restorePreferredAfterFailedStandIn(device)
-			}
 			try await self.cleanUpAfterFailedConnect(attempt)
+			let cancelledByUser = attempt.isCancelled || (attempt.isFirst && connectCancelGeneration != cancelGeneration)
+			// Its row says why, the first radio's too (T472). Not after the user's Disconnect or
+			// Remove, which cancelled it.
+			if !cancelledByUser {
+				radioConnectErrors[device.id] = error
+			}
+			// With several radios, one of the user's radios whose connect failed, not by the user's
+			// Disconnect or Remove, waits for discovery to see it again, as one that dropped does
+			// (T472), unless it's connected on another device it's known by. A wait running this
+			// connect goes on as it is.
+			if reconnectsEveryRadio, !cancelledByUser, !otaInProgress, !deviceIdsBeingRemoved.contains(device.id), !(appState?.isDatabaseResetting ?? false),
+			   let radioNum = radioNumsNow[device.id] ?? device.num, knownRadios.contains(where: { $0.nodeNum == radioNum }), !isRadioConnected(nodeNum: radioNum) {
+				scheduleAdditionalRadioReconnect(device)
+			}
 			guard attempt.isFirst else {
 				// The caller (the reconnect loop, the Connect tab) decides what to do next.
-				radioConnectErrors[device.id] = error
 				throw error
 			}
 			self.lastConnectionError = error
@@ -258,6 +303,24 @@ extension AccessoryManager {
 			self.connectionStepper = nil
 		}
 		attempt.stepper = nil
+	}
+
+	/// Records the radio `attempt` connected, its steps done (T472): when it connected, and that it
+	/// comes back on its own (`autoConnect`, `radiosDisconnectedByUser`), the first radio's too, from
+	/// its own session, also when it dropped as its connect ended. Every connect remembers the radio;
+	/// only the user's Disconnect keeps it from coming back. Not when the user's Disconnect, a
+	/// factory reset or a removal stopped it meanwhile (`stoppedByUser`; for the first radio also
+	/// `userRequestedConnectionCancellation` or `isCancelled`, which only `disconnect()` sets; not
+	/// `isCancelled` for one alongside, whose drop cancels its connect too): checked with nothing
+	/// awaited before the writes, and those set before they record the radio as not coming back, so
+	/// that record lands after these.
+	func recordConnected(_ attempt: ConnectAttempt) async {
+		guard let session = attempt.session, let nodeNum = session.nodeNum else { return }
+		let stopped = attempt.stoppedByUser || (attempt.isFirst && (userRequestedConnectionCancellation || attempt.isCancelled))
+		if !stopped {
+			UserDefaults.standard.noteRadio(nodeNum, disconnectedByUser: false)
+		}
+		await MeshPackets.shared.noteRadioConnected(nodeNum: nodeNum, transport: session.device.transportType, autoConnect: stopped ? nil : true)
 	}
 
 	/// The connect steps for one radio (T070/T071): the same for every radio, with the app-wide
@@ -316,7 +379,7 @@ extension AccessoryManager {
 					} else {
 						connection = try await self.connectTransport(transport, to: device, within: connectTimeout)
 						// The connect can take a while (BLE waits for the radio). Re-check what it assumed.
-						guard self.hasRadioToJoin, self.additionalRadios[device.id] == nil, self.canConnectAnotherRadio else {
+						guard self.hasRadioConnectedOrConnectingFirst, self.additionalRadios[device.id] == nil, self.canConnectAnotherRadio else {
 							try? await connection.disconnect(withError: nil, shouldReconnect: false)
 							throw AccessoryError.connectionFailed("No longer room for this radio")
 						}
@@ -358,11 +421,11 @@ extension AccessoryManager {
 					let terminal = error as? AccessoryError ?? AccessoryError.bondLost
 					self.suspendAutomaticReconnect(of: device.id)
 					// The first radio's lost pairing also stops discovery bringing it back, as on `main`
-					// (T462). Another radio's, or a stand-in's for the first, leaves that flag alone:
-					// it's the preferred radio's, and `reconnectSuspendedRadios` already keeps this one
-					// from being connected on its own. Its error shows as any failed connect's does
-					// (another radio's in `radioConnectErrors`).
-					if attempt.isFirst, self.standIn(for: device.id) == nil {
+					// (T462), with one radio. With several, each radio comes back on its own wait,
+					// and `reconnectSuspendedRadios` already keeps this one from being connected on
+					// its own; the session's flags, which would stop the next first radio's comeback
+					// too, are left alone (T472). Its error shows as any failed connect's does.
+					if attempt.isFirst, !self.reconnectsEveryRadio {
 						self.shouldAutomaticallyConnectToPreferredPeripheralAfterError = false
 						self.autoReconnectSuspendedForSession = true
 						self.lastConnectionError = terminal
@@ -564,11 +627,12 @@ extension AccessoryManager {
 				let session = try attempt.requireSession()
 				// App-wide: a connect with no other radio connected does it (T309).
 				let isOnlyRadio = self.isOnlyConnectedRadio(session)
-				if isOnlyRadio {
-					// Not while a radio waits for discovery to bring it back (review V45-2).
-					if self.additionalRadioReconnects.isEmpty { self.stopDiscovery() }
+				// Not while a radio waits for discovery to bring it back (review V45-2).
+				if isOnlyRadio, self.additionalRadioReconnects.isEmpty {
+					self.stopDiscovery()
 				// With other radios connected, discovery started by the first radio's drop, or left by
-				// a Connect screen, stops once nothing needs it (review V40-2).
+				// a Connect screen, stops once nothing needs it (review V40-2); in the background also
+				// unless a radio that dropped there waits for it (T472).
 				} else { self.stopDiscoveryWhenUnneeded() }
 				// Prune stale nodes now that the dump is in, instead of at the head of sendWantConfig
 				// where the fetch+delete+save serialized ahead of the whole handshake on the ingestion

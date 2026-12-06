@@ -199,6 +199,8 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
 	/// Radios for particular devices, by `Device.identifier`; others get `radio`.
 	private let radiosByIdentifier: [String: ScriptedRadio]
 	private var failure: Error?
+	/// Failures for particular devices, by `Device.identifier`, ahead of `failure`.
+	private var failuresByIdentifier: [String: Error] = [:]
 	private let lock = NSLock()
 	private var attempts = 0
 
@@ -216,11 +218,16 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
 		lock.withLock { failure = error }
 	}
 
+	/// Connects of `device` fail with `error` from now on; nil lets them through again.
+	func failConnects(to device: Device, with error: Error?) {
+		lock.withLock { failuresByIdentifier[device.identifier] = error }
+	}
+
 	func discoverDevices() async -> AsyncStream<DiscoveryEvent> { AsyncStream { $0.finish() } }
 	func connect(to device: Device) async throws -> any Connection {
 		let failure = lock.withLock {
 			attempts += 1
-			return self.failure
+			return failuresByIdentifier[device.identifier] ?? self.failure
 		}
 		if let failure { throw failure }
 		return radiosByIdentifier[device.identifier] ?? radio
@@ -279,12 +286,15 @@ enum ConnectFlowSupport {
 		let lastFirmwareAPIUpdate = UserDefaults.lastFirmwareAPIUpdate
 		/// Two-radio connects set it (`reconcileChannelConversations`).
 		let channelConversationsKeptByKey = UserDefaults.channelConversationsKeptByKey
+		/// The user's Disconnects the tests' radios record (T472).
+		let radiosDisconnectedByUser = UserDefaults.standard.radiosDisconnectedByUser
 
 		func restore() {
 			UserDefaults.preferredPeripheralId = preferredPeripheralId
 			UserDefaults.preferredPeripheralNum = preferredPeripheralNum
 			UserDefaults.lastFirmwareAPIUpdate = lastFirmwareAPIUpdate
 			UserDefaults.channelConversationsKeptByKey = channelConversationsKeptByKey
+			UserDefaults.standard.radiosDisconnectedByUser = radiosDisconnectedByUser
 		}
 	}
 

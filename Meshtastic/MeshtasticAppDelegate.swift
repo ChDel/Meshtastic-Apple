@@ -21,6 +21,13 @@ class MeshtasticAppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificat
 			return true
 		}
 		Logger.services.info("🚀 [App] Meshtstic Apple App launched!")
+		// iOS launched it in the background, a Bluetooth radio having something to send: scanning for
+		// radios that didn't drop in the background waits for the foreground (T472). The scene phase
+		// says so only once it changes.
+		if application.applicationState == .background {
+			Logger.services.notice("🚀 [App] Launched in the background")
+			AccessoryManager.shared.launchedInBackground = true
+		}
 		// Default User Default Values
 		UserDefaults.standard.register(defaults: ["meshMapRecentering": true])
 		UserDefaults.standard.register(defaults: ["meshMapShowNodeHistory": true])

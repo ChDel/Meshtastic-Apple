@@ -27,26 +27,32 @@ struct OfflineRadioRow: View {
 	var connectFailed: ((String) -> Void)?
 	@State private var isStartingConnect = false
 
-	/// Whichever of its devices can be connected now, the one it's listed by first (W-03).
-	private var device: Device? {
+	/// Whichever of its devices discovery lists now or is saved, the one it's listed by first
+	/// (W-03).
+	private var listedDevice: Device? {
 		accessoryManager.connectTarget(for: radio)
 	}
 
-	/// It dropped and is being tried again, on any device it's known by. Not while Automatically
-	/// Connect is off, when nothing brings it back: it reads as off, with Connect (T470).
-	private var isBeingBroughtBack: Bool {
-		accessoryManager.isBeingBroughtBack(radio)
+	/// The device Connect connects: a listed one, else its Bluetooth peripheral, which connects
+	/// once the radio is in range (T472).
+	private var device: Device? {
+		listedDevice ?? accessoryManager.bluetoothTarget(for: radio)
 	}
 
 	private var isAtRadioLimit: Bool {
 		accessoryManager.connectedRadioCount > 0 && !accessoryManager.canConnectAnotherRadio
 	}
 
-	private var status: LocalizedStringKey {
-		if isBeingBroughtBack {
-			return "Reconnecting…"
+	/// What it's doing now (T472): no Reconnecting… while nothing is being tried.
+	private var status: Text {
+		switch accessoryManager.status(of: radio) {
+		case .notSeenYet:
+			return Text("Not seen yet")
+		case .couldNotConnect(let reason):
+			return Text("Couldn't connect: \(reason)", comment: "An off radio's row: its last connect failed, and why")
+		case .notConnected:
+			return device == nil ? Text("Not connected · Looking for it…") : Text("Not connected")
 		}
-		return device == nil ? "Not connected · Looking for it…" : "Not connected"
 	}
 
 	var body: some View {
@@ -62,9 +68,10 @@ struct OfflineRadioRow: View {
 					if let device {
 						TransportIcon(transportType: device.transportType)
 					}
-					Text(status)
+					status
 						.font(.caption)
 						.foregroundStyle(.secondary)
+						.lineLimit(2)
 				}
 			}
 			Spacer()
@@ -76,7 +83,7 @@ struct OfflineRadioRow: View {
 			}
 			Button("Connect", action: connect)
 				.buttonStyle(.borderless)
-				.disabled(device == nil || isBeingBroughtBack || isStartingConnect || isAtRadioLimit)
+				.disabled(device == nil || isStartingConnect || isAtRadioLimit)
 				.accessibilityLabel(Text("Connect \(radio.name)"))
 			if let askToRemoveRadio, accessoryManager.canRemoveRadio(radio.nodeNum) {
 				Button("Remove", role: .destructive) {
@@ -91,11 +98,13 @@ struct OfflineRadioRow: View {
 
 	private func connect() {
 		guard let device else { return }
+		// Not listed: reached by its peripheral id, given up after a while (T472).
+		let connectTimeout = listedDevice == nil ? AccessoryManager.additionalReconnectTimeout : nil
 		isStartingConnect = true
 		Task {
 			defer { isStartingConnect = false }
 			do {
-				try await accessoryManager.connectPickedRadio(device, isSwitchingRadio: $isSwitchingRadio, router: router, windowRadio: windowRadio, selectWindowRadio: selectWindowRadio)
+				try await accessoryManager.connectPickedRadio(device, radioNum: radio.nodeNum, connectTimeout: connectTimeout, isSwitchingRadio: $isSwitchingRadio, router: router, windowRadio: windowRadio, selectWindowRadio: selectWindowRadio)
 				if accessoryManager.isRadioConnected(device.id) {
 					open?()
 				}
