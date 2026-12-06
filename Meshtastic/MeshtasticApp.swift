@@ -206,6 +206,8 @@ struct MeshtasticAppleApp: App {
 				// Each radio's node number, for a window whose radio isn't connected yet (review V11 W7).
 				await manager.seedKnownNodeNums()
 				await manager.refreshKnownRadios()
+				// A preferred radio older builds left on a device it isn't known by (T471).
+				await manager.repairPreferredRadio()
 				// How each of the user's radios stands for auto-connect, for a log macOS keeps (T469).
 				await manager.logUsersRadiosAtLaunch()
 				await Self.mergeBackupsAndBackfill(manager: manager)

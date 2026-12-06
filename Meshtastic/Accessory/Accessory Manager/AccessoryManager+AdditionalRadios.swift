@@ -108,13 +108,19 @@ extension AccessoryManager {
 
 	/// Radios the app is bringing back after a drop: the first one, while it reconnects on its
 	/// own, and the others waiting in their reconnect loops. None while Automatically Connect is
-	/// off, when nothing brings them back (T470).
+	/// off, when nothing brings them back (T470). The preferred radio counts while discovery would
+	/// connect it when it sees it, at launch too, as the remembered radios waiting there do: its
+	/// Mac window shows its data, and it counts for the radio shown, as `main` shows its radio's
+	/// data while it reconnects (D-22, review V57-1, T471).
 	var radiosComingBack: [Int64] {
 		guard bringsRadiosBack else { return [] }
 		var radios = additionalRadioReconnects.keys.compactMap { knownNodeNums[$0] }
 		if let first = firstRadioComingBack, activeConnection == nil,
 		   shouldAutomaticallyConnectToPreferredPeripheralAfterError, !userRequestedConnectionCancellation {
 			radios.append(first)
+		}
+		if let preferred = preferredRadioComingBack, !radios.contains(preferred) {
+			radios.append(preferred)
 		}
 		return radios
 	}
@@ -589,10 +595,10 @@ extension AccessoryManager {
 	/// wait on without connecting and their radios read as off, with Connect (`bringsRadiosBack`).
 	/// On again, they read as coming back, and what discovery lists now connects, as when discovery
 	/// first sees it: the preferred radio first, as discovery's own auto-connect would, and the
-	/// waits join it as discovery next sees their radios, rather than one taking its place; with
-	/// no preferred radio listed, a wait parked until a sighting is woken. The others go on waiting
-	/// to be seen; scanning starts again if it stopped while nothing could connect the first
-	/// radio. The views and the radio shown follow either way.
+	/// waits join it once it's connected (`awaitRememberedRadios`, T471), rather than one taking
+	/// its place; with no preferred radio listed, a wait parked until a sighting is woken. The
+	/// others go on waiting to be seen; scanning starts again if it stopped while nothing could
+	/// connect the first radio. The views and the radio shown follow either way.
 	func automaticConnectChanged() {
 		objectWillChange.send()
 		updateShownRadio()
@@ -658,7 +664,9 @@ extension AccessoryManager {
 		guard let record = standIn(for: device.id), PreferredRadio.peripheralId == record.preferredId,
 			  record.preferredId != device.id.uuidString else { return }
 		userRequestedConnectionCancellation = record.userCancelled
-		if PreferredRadio.nodeNum != record.preferredNum, PreferredRadio.nodeNum == knownNodeNums[device.id] {
+		// Not a radio removed meanwhile, or being removed (T471).
+		if PreferredRadio.nodeNum != record.preferredNum, PreferredRadio.nodeNum == knownNodeNums[device.id],
+		   knownRadios.contains(where: { $0.nodeNum == record.preferredNum }), !radiosBeingRemoved.contains(record.preferredNum) {
 			PreferredRadio.nodeNum = record.preferredNum
 		}
 		Logger.transport.notice("🔗🔁 [Additional] \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)) didn't connect as the first radio; the preferred radio stays \(record.preferredId.isEmpty ? "none" : record.preferredId, privacy: .public) (\(record.preferredNum.toHex(), privacy: .public))\(record.userCancelled ? ", disconnected by the user" : "", privacy: .public)")
@@ -766,7 +774,8 @@ extension AccessoryManager {
 	/// Every remembered radio that isn't connected waits for discovery to see it (review V45-3), as
 	/// `main`'s radio does at launch: with no radio connected the first one seen connects as the
 	/// first radio, the others alongside. The preferred radio comes back through discovery's own
-	/// auto-connect.
+	/// auto-connect. With a radio connected, a wait already running for a radio discovery lists
+	/// connects it now (T471).
 	func awaitRememberedRadios() async {
 		let connectedNums = Set(connectedRadios.compactMap(\.num))
 		let remembered = await MeshPackets.shared.rememberedRadios(excluding: connectedNums)
@@ -783,7 +792,14 @@ extension AccessoryManager {
 				radios.append("\(radio.name) (\(radio.nodeNum.toHex()), \(radio.peripheralId), \(radio.transport.rawValue)): remembered, connecting or without a device id")
 				continue
 			}
+			let hadWait = additionalRadioReconnects[device.id] != nil
 			scheduleAdditionalRadioReconnect(device)
+			// A wait parked while Automatically Connect was off, for a radio discovery lists, joins the
+			// radio connected now (T471): serial and Bonjour TCP report a radio found only once, and
+			// turning the setting on connected the preferred radio rather than waking the waits.
+			if hadWait, hasRadioToJoin, devices.contains(where: { $0.id == device.id }) {
+				radioSeen(device.id)
+			}
 			let wait = additionalRadioReconnects[device.id] != nil ? "waits for discovery to see it" : "not waited for, its pairing was lost"
 			radios.append("\(radio.name) (\(radio.nodeNum.toHex()), \(radio.peripheralId), \(radio.transport.rawValue)): remembered, \(wait)")
 		}
@@ -802,6 +818,74 @@ extension AccessoryManager {
 		guard summary != loggedRememberedSummary else { return }
 		loggedRememberedSummary = summary
 		Logger.transport.notice("🔗🔁 [Remembered] \(summary, privacy: .public)")
+	}
+
+	/// At launch, once the store's radios are known: a preferred radio whose device and number
+	/// disagree, as older builds could leave them (T471), is put right, so discovery's auto-connect,
+	/// `awaitsFirstRadio` and the remembered radios agree on which radio it is. For a number that's
+	/// one of the user's radios, on a device that radio isn't known by:
+	/// - a device another of the user's radios is known by, as a stand-in's MyInfo left it before
+	///   its connect failed: the number becomes that radio's, the one discovery connects;
+	/// - otherwise, while the radio is remembered (`MyInfoEntity.autoConnect`), the device becomes
+	///   the one it last connected on, when that names it (Bluetooth, Bonjour TCP), not a serial
+	///   port or manual TCP address (W-03). It then comes back as the preferred radio does, through
+	///   discovery alone: a wait for it as a remembered radio ends, and one discovery lists already
+	///   connects now, as discovery reports it once. Every way into this but the user's leaves the
+	///   radio remembered: it came back alongside on another device. One the user disconnected
+	///   alongside, with nothing else connected, keeps the preferred radio on its old device but
+	///   isn't remembered, and isn't moved to the device it was disconnected on (W-02).
+	/// Not with a radio connected or connecting as the first one, whose connect sets the preferred
+	/// radio, nor for a number that isn't one of the user's radios, such as `main`'s radio before
+	/// it connects with this version, nor with no preferred device. One radio's device and number
+	/// always agree.
+	func repairPreferredRadio() async {
+		let radioNum = PreferredRadio.nodeNum
+		guard radioNum > 0, !PreferredRadio.peripheralId.isEmpty, knownRadios.contains(where: { $0.nodeNum == radioNum }) else { return }
+		let records = await MeshPackets.shared.radioConnectRecords()
+		let oldId = PreferredRadio.peripheralId
+		guard PreferredRadio.nodeNum == radioNum, !oldId.isEmpty, !hasRadioToJoin, standInConnect == nil else { return }
+		let deviceId = UUID(uuidString: oldId)
+		if let deviceId, radioNumsNow[deviceId] == radioNum || isRadioConnected(deviceId) { return }
+		let record = records.first { $0.nodeNum == radioNum }
+		guard record?.peripheralId != oldId else { return }
+		if let deviceId, let other = knownNodeNums[deviceId], other != radioNum, knownRadios.contains(where: { $0.nodeNum == other }),
+		   let otherRecord = records.first(where: { $0.nodeNum == other && $0.peripheralId == oldId }),
+		   storedDeviceNamesRadio(deviceId, transport: otherRecord.transport) {
+			PreferredRadio.nodeNum = other
+			updateShownRadio()
+			Logger.transport.notice("🔗🔁 [Launch] Preferred radio repaired: \(oldId, privacy: .public) is \(other.toHex(), privacy: .public)'s device, so that radio is the preferred one, not \(radioNum.toHex(), privacy: .public)")
+			return
+		}
+		guard let storedId = record?.peripheralId, let newId = UUID(uuidString: storedId),
+			  storedDeviceNamesRadio(newId, transport: record?.transport), (radioNumsNow[newId] ?? radioNum) == radioNum else {
+			let lastDevice = "\(record?.peripheralId ?? "none") (\(record?.transport ?? "no transport"))"
+			Logger.transport.notice("🔗🔁 [Launch] Preferred radio \(oldId, privacy: .public) (\(radioNum.toHex(), privacy: .public)) isn't a device that radio is known by; left as it is: its last device, \(lastDevice, privacy: .public), doesn't name it")
+			return
+		}
+		guard record?.autoConnect == true else {
+			Logger.transport.notice("🔗🔁 [Launch] Preferred radio \(oldId, privacy: .public) (\(radioNum.toHex(), privacy: .public)) isn't a device that radio is known by; left as it is: the radio isn't remembered, as after the user's Disconnect, so it isn't moved to \(storedId, privacy: .public)")
+			return
+		}
+		PreferredRadio.peripheralId = storedId
+		Logger.transport.notice("🔗🔁 [Launch] Preferred radio repaired: \(radioNum.toHex(), privacy: .public) was on \(oldId, privacy: .public), a device it isn't known by; now on \(storedId, privacy: .public), the one it last connected on")
+		if connectAttempts[newId] == nil, let wait = additionalRadioReconnects.removeValue(forKey: newId) {
+			wait.cancel()
+			radioSightings.removeValue(forKey: newId)?.finish()
+		}
+		if awaitsFirstRadio, let listed = devices.first(where: { $0.id == newId }) {
+			connectToPreferredDevice(device: listed)
+		}
+	}
+
+	/// Whether stored device `deviceId` on `transport` names its radio: a Bluetooth peripheral or a
+	/// Bonjour TCP service, not a serial port or a saved manual TCP address, where another radio
+	/// may be now (`RadioDeviceIds.isByAddress`, W-03).
+	private func storedDeviceNamesRadio(_ deviceId: UUID, transport: String?) -> Bool {
+		switch transport.flatMap(TransportType.init(rawValue:)) {
+		case .ble: true
+		case .tcp: !ManualConnectionList.shared.connectionsList.contains { $0.id == deviceId }
+		case .serial, nil: false
+		}
 	}
 
 	/// At launch, once the store's radios are known: each of the user's radios (`knownRadios`) as

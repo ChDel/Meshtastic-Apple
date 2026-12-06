@@ -684,6 +684,38 @@ extension MultiRadioConnectFlowTests {
 		endDiscovery(manager)
 	}
 
+	@Test("Removing the away preferred radio while a radio standing in for it connects stops it being the preferred radio, also once that connect fails (T471)")
+	func removingTheAwayPreferredRadioDuringAStandIn() async throws {
+		let saved = SavedDefaults()
+		defer { saved.restore() }
+		let radios = try await connectTwoRadios()
+		let manager = radios.manager
+		// A, the preferred radio, drops (not the user), then B, which connects in A's place.
+		try await manager.closeConnection()
+		await manager.disconnectAdditionalRadio(radios.secondDevice.id)
+		allowDiscovery(manager)
+		await manager.handshakeGate.acquire()
+		let standIn = Task { await manager.connectAsFirst(radios.secondDevice) }
+		try await waitUntil { manager.connectAttempts[radios.secondDevice.id] != nil }
+		// As B's MyInfo gives the preferred radio its number before Step 5 records B.
+		PreferredRadio.nodeNum = Int64(radios.secondNum)
+
+		// The user removes A meanwhile; its data waits for B's handshake.
+		let firstNum = Int64(radios.firstNum)
+		let removal = Task { await manager.removeRadio(firstNum) }
+		try await waitUntil { manager.knownNodeNums[radios.firstDevice.id] == nil }
+		#expect(PreferredRadio.peripheralId != radios.firstDevice.id.uuidString, "discovery doesn't connect A once it's removed")
+
+		// B's connect then fails, here at Step 1.
+		radios.transport.failConnects(with: AccessoryError.connectionFailed("Out of range"))
+		manager.handshakeGate.release()
+		await standIn.value
+		await removal.value
+		#expect(PreferredRadio.peripheralId != radios.firstDevice.id.uuidString)
+		#expect(PreferredRadio.nodeNum != firstNum, "nor is A's number put back")
+		endDiscovery(manager)
+	}
+
 	@Test("Automatically Connect turned on again connects the preferred radio discovery lists, rather than waiting for discovery to report it anew (T470)")
 	func turningAutomaticConnectOnConnectsTheListedPreferredRadio() async throws {
 		let saved = SavedDefaults()

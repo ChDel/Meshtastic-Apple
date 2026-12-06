@@ -694,9 +694,27 @@ extension AccessoryManager {
 	}
 
 	/// `radio`, which is off, is being tried again: on the device it's listed by, or another it's
-	/// known by. Its row then reads Reconnecting…, without Connect.
+	/// known by. Its row then reads Reconnecting…, without Connect. With several radios, so does
+	/// the preferred radio while discovery would connect it when it sees it, at launch too
+	/// (`preferredRadioComingBack`, T471), as a remembered radio's wait does, unless it can be
+	/// connected now another way than its preferred device: over Bluetooth with the preferred
+	/// device its unplugged serial port, say. One radio's row is as before, Not connected with
+	/// Connect, the closest to `main`'s list of radios found.
 	func isBeingBroughtBack(_ radio: OfflineRadio) -> Bool {
-		isBeingBroughtBack(radio.nodeNum) || (bringsRadiosBack && additionalRadioReconnects[radio.deviceId] != nil)
+		if isBeingBroughtBack(radio.nodeNum) || (bringsRadiosBack && additionalRadioReconnects[radio.deviceId] != nil) { return true }
+		guard hasSeveralRadios, preferredRadioComingBack == radio.nodeNum
+			|| (awaitsFirstRadio && radio.deviceId.uuidString == PreferredRadio.peripheralId) else { return false }
+		return connectTarget(for: radio).map { $0.id.uuidString == PreferredRadio.peripheralId } ?? true
+	}
+
+	/// The preferred radio while discovery would connect it as the first radio when it sees it
+	/// (`awaitsFirstRadio`, which Automatically Connect being off rules out, as `bringsRadiosBack`):
+	/// the radio its device is known as. None when no radio is known by that device, an older serial
+	/// port or TCP address, say: discovery may never see it, and the radio's row keeps Connect for
+	/// the devices it's known by (T471).
+	var preferredRadioComingBack: Int64? {
+		guard awaitsFirstRadio, let deviceId = UUID(uuidString: PreferredRadio.peripheralId) else { return nil }
+		return knownNodeNums[deviceId]
 	}
 
 	/// Whether the radios waiting to come back connect on their own now (T470). Not while

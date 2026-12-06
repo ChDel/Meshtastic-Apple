@@ -106,7 +106,10 @@ extension AccessoryManager {
 		var deviceIds = Set(knownNodeNums.filter { $0.value == radioNum }.map(\.key))
 			.union([connectedSession(forRadio: radioNum)?.device.id].compactMap { $0 })
 			.union(connectAttempts.values.filter { $0.device.num == radioNum || $0.session?.nodeNum == radioNum }.map(\.device.id))
-		if PreferredRadio.nodeNum == radioNum, let preferred = UUID(uuidString: PreferredRadio.peripheralId), isStill(preferred, radio: radioNum) {
+		// The preferred radio's device while it's this radio's, also while a radio standing in for
+		// it connects, whose MyInfo gives the preferred radio its own number (T471).
+		if PreferredRadio.nodeNum == radioNum || standInConnect?.preferredNum == radioNum,
+		   let preferred = UUID(uuidString: PreferredRadio.peripheralId), isStill(preferred, radio: radioNum) {
 			deviceIds.insert(preferred)
 		}
 		let wasConnected = connectedSession(forRadio: radioNum) != nil
@@ -142,8 +145,9 @@ extension AccessoryManager {
 		// (review V13 R13-2): the first radio, or with it removed another connected radio, as
 		// Disconnect on the first radio does (T352, review V13 Z2). After `takeRadioOffline`, so
 		// a stand-in's preferred radio is put back first (`restorePreferred`); the radio can't
-		// come back meanwhile, as `connect(to:)` refuses it.
-		if PreferredRadio.nodeNum == radioNum {
+		// come back meanwhile, as `connect(to:)` refuses it. By its number, or by its device while
+		// a stand-in's MyInfo has given the preferred radio the stand-in's number (T471).
+		if PreferredRadio.nodeNum == radioNum || UUID(uuidString: PreferredRadio.peripheralId).map(ownDevices.contains) == true {
 			if let next = activeConnection?.device ?? connectedRadioAfterFirst {
 				PreferredRadio.set(next)
 			} else {
