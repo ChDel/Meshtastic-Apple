@@ -63,6 +63,8 @@ extension AccessoryManager {
 					try Task.checkCancellation()
 					switch event {
 					case .deviceFound(let newDevice), .deviceUpdated(let newDevice):
+						// A port left alone that's back with another identity is tried again (T473).
+						self.noteReported(newDevice)
 						// Update existing device or add new
 						if let index = self.devices.firstIndex(where: { $0.id == newDevice.id }) {
 							// This device already exists.
@@ -72,6 +74,9 @@ extension AccessoryManager {
 							existing.identifier = newDevice.identifier
 							existing.connectionState = newDevice.connectionState
 							existing.rssi = newDevice.rssi
+							if newDevice.plugIdentity != nil {
+								existing.plugIdentity = newDevice.plugIdentity
+							}
 							self.devices[index] = existing
 						} else {
 							// This is a new device, add it to our list if we are in the foreground
@@ -86,12 +91,13 @@ extension AccessoryManager {
 						// connect must be the only one running, or its database clear/restore
 						// races a second node dump (nodes bleeding between radios). With several
 						// radios, nor ever: each comes back on its own wait, the preferred one too
-						// (T472); until the store's radios are known, the app can't tell.
+						// (T472); until the store's radios are known, the app can't tell. On any
+						// device the preferred radio has connected on (T473).
 						if self.knownRadiosLoaded, !self.reconnectsEveryRadio,
 						   self.shouldAutomaticallyConnectToPreferredPeripheralAfterError, !userRequestedConnectionCancellation,
 						   !self.autoReconnectSuspendedForSession,
 						   !self.isSwitchingDevices,
-						   UserDefaults.autoconnectOnDiscovery, PreferredRadio.peripheralId == newDevice.id.uuidString {
+						   UserDefaults.autoconnectOnDiscovery, self.isPreferredRadiosDevice(newDevice.id) {
 							Logger.transport.debug("🔎 [Discovery] Found preferred peripheral \(newDevice.name)")
 							self.connectToPreferredDevice(device: newDevice)
 						} else {
@@ -110,9 +116,7 @@ extension AccessoryManager {
 						self.logSighting(newDevice.id)
 						
 					case .deviceLost(let deviceId):
-						devices = devices.filter { $0.id != deviceId }
-						recentlyDiscoveredDevices.removeValue(forKey: deviceId)
-						shownDiscoveryRssi.removeValue(forKey: deviceId)
+						self.discoveryLost(deviceId)
 					
 					case .deviceReportedRssi(let deviceId, let newRssi):
 						// Seen advertising: a radio waiting to come back connects now.
@@ -240,9 +244,37 @@ extension AccessoryManager {
 	/// discovery already found it, as Bluetooth reports a radio found only once (T472). Also when
 	/// discovery found it with the app in the background, which doesn't list it (`devices`).
 	func preferredAutoConnectDecided() {
-		guard !reconnectsEveryRadio, !isSwitchingDevices, awaitsFirstRadio, let preferredId = UUID(uuidString: PreferredRadio.peripheralId),
-			  let found = devices.first(where: { $0.id == preferredId }) ?? recentlyDiscoveredDevices[preferredId] else { return }
+		guard !reconnectsEveryRadio, !isSwitchingDevices, awaitsFirstRadio, let found = preferredRadioDeviceFound(includingBackground: true) else { return }
 		connectToPreferredDevice(device: found)
+	}
+
+	/// Whether device `deviceId` is the preferred radio's, for discovery's auto-connect with one
+	/// radio: its preferred device, as on `main`, or another it has connected on, its Bluetooth
+	/// peripheral while the preferred device is the serial port it was last plugged into, say (T473).
+	/// A serial port or manual TCP address it was last known on counts too, but whatever answers
+	/// there now connects only if it's that radio or another of the user's radios the user hasn't
+	/// disconnected (`mayConnectOnItsOwn`), its preferred device included, unlike `main`.
+	func isPreferredRadiosDevice(_ deviceId: UUID) -> Bool {
+		if deviceId.uuidString == PreferredRadio.peripheralId { return true }
+		let preferredNum = PreferredRadio.nodeNum
+		return preferredNum != 0 && knownNodeNums[deviceId] == preferredNum
+	}
+
+	/// The device discovery lists that its auto-connect would connect the preferred radio on, with
+	/// one radio: its preferred device first, as on `main`, else another of its devices (T473).
+	/// With `includingBackground`, also one discovery found with the app in the background, which
+	/// isn't listed. Not a port or address left alone until it's unplugged (`devicesLeftUntilLost`).
+	func preferredRadioDeviceFound(includingBackground: Bool = false) -> Device? {
+		let background = includingBackground ? recentlyDiscoveredDevices.values.sorted { $0.id.uuidString < $1.id.uuidString } : []
+		let found = devices + background
+		let tried = found.filter { !isLeftAlone($0.id) }
+		return tried.first { $0.id.uuidString == PreferredRadio.peripheralId } ?? tried.first { isPreferredRadiosDevice($0.id) }
+	}
+
+	/// Whether radio `radioNum`, last on `peripheralId`, is the preferred radio: by that device, as on
+	/// `main`, or by its number, as it can come back on another device it has connected on (T473).
+	func isPreferredRadio(_ radioNum: Int64, peripheralId: String) -> Bool {
+		(!peripheralId.isEmpty && peripheralId == PreferredRadio.peripheralId) || (radioNum != 0 && radioNum == PreferredRadio.nodeNum)
 	}
 
 	/// The preferred radio is connected alongside, on its own device or another it's known by: over
@@ -257,15 +289,16 @@ extension AccessoryManager {
 	/// Logs which of discovery's preferred-radio auto-connect conditions kept it from connecting
 	/// device `deviceId`, one of the user's radios (known by its number, or the preferred radio's
 	/// id), as discovery reports it found or updated (T469). With one radio only: with several, each
-	/// comes back on its own wait, which logs its own reasons (T472). For the preferred radio's id,
-	/// every condition that failed, as named in the check; for another of the user's radios, only
-	/// that it isn't the preferred radio's id. Each reason once per radio and launch. Kept by macOS.
+	/// comes back on its own wait, which logs its own reasons (T472). For one of the preferred
+	/// radio's devices (`isPreferredRadiosDevice`, T473), every condition that failed, as named in the
+	/// check; for another of the user's radios, only that it isn't the preferred radio's. Each reason
+	/// once per radio and launch. Kept by macOS.
 	func logPreferredCheckFailure(_ deviceId: UUID) {
 		let preferredId = PreferredRadio.peripheralId
 		guard knownRadiosLoaded, !reconnectsEveryRadio, knownNodeNums[deviceId] != nil || preferredId == deviceId.uuidString else { return }
 		var failed: [String] = []
-		if preferredId != deviceId.uuidString {
-			failed.append("it isn't the preferred id, \(preferredId.isEmpty ? "none" : preferredId) (\(PreferredRadio.nodeNum.toHex()))")
+		if !isPreferredRadiosDevice(deviceId) {
+			failed.append("it isn't a device of the preferred radio, \(preferredId.isEmpty ? "none" : preferredId) (\(PreferredRadio.nodeNum.toHex()))")
 		} else {
 			if !shouldAutomaticallyConnectToPreferredPeripheralAfterError { failed.append("shouldAutomaticallyConnectToPreferredPeripheralAfterError is false") }
 			if userRequestedConnectionCancellation { failed.append("userRequestedConnectionCancellation is true") }
@@ -316,11 +349,11 @@ extension AccessoryManager {
 		guard let radioNum = knownNodeNums[deviceId], !isRadioConnected(deviceId), !isRadioConnected(nodeNum: radioNum) else { return nil }
 		guard UserDefaults.autoconnectOnDiscovery else { return "Automatically Connect is off in App Settings" }
 		if deviceIdsBeingRemoved.contains(deviceId) || radiosBeingRemoved.contains(radioNum) { return "it's being removed" }
-		if reconnectSuspendedRadios.contains(deviceId) { return "its pairing was lost this session" }
+		if reconnectSuspendedRadios.contains(deviceId) || isPairingLost(ofRadio: radioNum) { return "its pairing was lost this session" }
+		if isLeftAlone(deviceId) { return "nothing there it may connect on its own answered; tried again once it's unplugged and back" }
 		if radiosReleasedForUpdate.contains(deviceId) { return "it's out for a firmware update" }
 		if additionalRadioReconnects[deviceId] != nil || isBeingBroughtBack(radioNum) { return nil }
-		let preferredId = PreferredRadio.peripheralId
-		if !reconnectsEveryRadio, preferredId == deviceId.uuidString {
+		if !reconnectsEveryRadio, isPreferredRadiosDevice(deviceId) {
 			if !knownRadiosLoaded { return "the store's radios aren't loaded yet" }
 			if userRequestedConnectionCancellation { return "it's the preferred radio, and Disconnect was used this session" }
 			if autoReconnectSuspendedForSession || !shouldAutomaticallyConnectToPreferredPeripheralAfterError { return "it's the preferred radio, and reconnecting it stopped after an error or an update" }
@@ -330,6 +363,47 @@ extension AccessoryManager {
 			return nil
 		}
 		return "no wait for it: the user disconnected it, and only Connect brings it back"
+	}
+
+	/// Discovery lost device `deviceId`: it's no longer listed. A serial port or manual TCP address
+	/// left alone (`devicesLeftUntilLost`), unplugged, say, is tried on its own again once it's found
+	/// again (T473).
+	func discoveryLost(_ deviceId: UUID) {
+		devices = devices.filter { $0.id != deviceId }
+		recentlyDiscoveredDevices.removeValue(forKey: deviceId)
+		shownDiscoveryRssi.removeValue(forKey: deviceId)
+		if stopLeavingAlone(deviceId) {
+			Logger.transport.notice("🔎 [Discovery] Lost \(deviceId.uuidString, privacy: .public), left alone until now: tried on its own again once it's back (T473)")
+		}
+	}
+
+	/// Discovery reports `device` found or updated: a port left alone that comes with another
+	/// identity than it had then (`Device.plugIdentity`) was unplugged and plugged in again, also
+	/// while discovery wasn't running to see it go, or holds something else now. It's tried on its
+	/// own again; with the same identity, as when discovery only started again, it stays left
+	/// alone (T473).
+	func noteReported(_ device: Device) {
+		guard devicesLeftUntilLost.contains(device.id), let identity = device.plugIdentity,
+			  identity != leftAlonePlugIdentities[device.id], stopLeavingAlone(device.id) else { return }
+		Logger.transport.notice("🔎 [Discovery] \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)) was plugged in again: tried on its own again (T473)")
+	}
+
+	/// Whether nothing connects device `deviceId` on its own now (`devicesLeftUntilLost`, T473): it
+	/// was left alone, and discovery lists it with the identity it had then, or not at all. Listed
+	/// with another, it was unplugged and plugged in again.
+	func isLeftAlone(_ deviceId: UUID) -> Bool {
+		guard devicesLeftUntilLost.contains(deviceId) else { return false }
+		guard let current = (devices.first { $0.id == deviceId } ?? recentlyDiscoveredDevices[deviceId])?.plugIdentity else { return true }
+		return current == leftAlonePlugIdentities[deviceId]
+	}
+
+	/// Device `deviceId` is no longer left alone. Returns whether it was.
+	@discardableResult
+	func stopLeavingAlone(_ deviceId: UUID) -> Bool {
+		leftAlonePlugIdentities.removeValue(forKey: deviceId)
+		guard devicesLeftUntilLost.remove(deviceId) != nil else { return false }
+		objectWillChange.send()
+		return true
 	}
 
 	/// A Connect screen shows: discovery goes on while it does.

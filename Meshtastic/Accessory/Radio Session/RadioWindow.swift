@@ -140,6 +140,191 @@ enum RadioRenumbers {
 	}
 }
 
+/// Every device each of the user's radios has connected on, with its transport, the last one
+/// first, kept across launches (T473). The store keeps only the last one
+/// (`MyInfoEntity.peripheralId`), so a radio last connected over USB came back on its serial port
+/// only, not over Bluetooth once the cable was out. A device is one radio's: the last one that
+/// reported its number on it. Another radio plugged into a serial port, or at a manual TCP
+/// address, takes that device over. Kept in step with the store: a radio removed, or factory reset
+/// with its bonds cleared, is forgotten, and so is one the store no longer has after Clear App
+/// Data or a restore. A renumbered radio keeps its devices under its new number. Kept in the
+/// manager's `radioDevicesStore`.
+enum RadioDevices {
+	/// How a device reaches its radio.
+	enum Kind: String, Sendable {
+		case ble
+		/// Found by Bonjour: its id names the radio.
+		case tcp
+		/// A saved address: its id names the address (`RadioDeviceIds.isByAddress`).
+		case manualTCP
+		/// A port: its id names the port (`RadioDeviceIds.isByAddress`).
+		case serial
+		/// From a store that didn't keep the transport (`main`), and not a Bluetooth id: a serial
+		/// port's or a TCP address's hash, say. Learned when it connects again.
+		case unknown
+
+		init(_ device: Device) {
+			switch device.transportType {
+			case .ble: self = .ble
+			case .tcp: self = device.isManualConnection ? .manualTCP : .tcp
+			case .serial: self = .serial
+			}
+		}
+
+		/// Its transport; nil while it's unknown.
+		var transport: TransportType? {
+			switch self {
+			case .ble: return .ble
+			case .tcp, .manualTCP: return .tcp
+			case .serial: return .serial
+			case .unknown: return nil
+			}
+		}
+	}
+
+	struct Entry: Equatable, Sendable {
+		let id: UUID
+		let kind: Kind
+	}
+
+	private static let key = "radioDevices"
+
+	/// Each radio's devices by its number, as "id kind" strings.
+	private static func stored(in store: any RadioDevicesStore) -> [String: [String]] {
+		store.dictionary(forKey: key) as? [String: [String]] ?? [:]
+	}
+
+	private static func save(_ devices: [String: [String]], in store: any RadioDevicesStore) {
+		if devices.isEmpty {
+			store.removeObject(forKey: key)
+		} else {
+			store.set(devices, forKey: key)
+		}
+	}
+
+	private static func entry(_ text: String) -> Entry? {
+		let parts = text.split(separator: " ")
+		guard parts.count == 2, let id = UUID(uuidString: String(parts[0])), let kind = Kind(rawValue: String(parts[1])) else { return nil }
+		return Entry(id: id, kind: kind)
+	}
+
+	private static func text(_ entry: Entry) -> String {
+		"\(entry.id.uuidString) \(entry.kind.rawValue)"
+	}
+
+	/// Whether `id` looks like a peripheral id CoreBluetooth gives, a random (version 4) UUID; the
+	/// ids the app hashes for serial ports and TCP addresses mostly don't. For a stored device with
+	/// no transport, from `main` (T473).
+	static func looksLikeBluetoothId(_ id: UUID) -> Bool {
+		let bytes = id.uuid
+		return bytes.6 >> 4 == 4 && bytes.8 & 0xC0 == 0x80
+	}
+
+	/// Every radio's devices, by its number.
+	static func all(store: any RadioDevicesStore) -> [Int64: [Entry]] {
+		var result: [Int64: [Entry]] = [:]
+		for (radio, texts) in stored(in: store) {
+			guard let radioNum = Int64(radio) else { continue }
+			result[radioNum] = texts.compactMap(entry)
+		}
+		return result
+	}
+
+	/// Radio `radioNum`'s devices, the one it connected on last first.
+	static func devices(of radioNum: Int64, store: any RadioDevicesStore) -> [Entry] {
+		(stored(in: store)[String(radioNum)] ?? []).compactMap(entry)
+	}
+
+	/// The radio device `id` is remembered for.
+	static func radio(of id: UUID, store: any RadioDevicesStore) -> Int64? {
+		let text = id.uuidString
+		return stored(in: store).first { $0.value.contains { $0.hasPrefix(text) } }.flatMap { Int64($0.key) }
+	}
+
+	/// Radio `radioNum` reported its number on `device`: that device is its, the last it connected
+	/// on, and no other radio's any more.
+	static func note(_ device: Device, for radioNum: Int64, store: any RadioDevicesStore) {
+		note(Entry(id: device.id, kind: Kind(device)), for: radioNum, store: store)
+	}
+
+	static func note(_ entry: Entry, for radioNum: Int64, store: any RadioDevicesStore) {
+		guard radioNum != 0 else { return }
+		var devices = stored(in: store)
+		let id = entry.id.uuidString
+		devices = devices.mapValues { $0.filter { !$0.hasPrefix(id) } }.filter { !$0.value.isEmpty }
+		devices[String(radioNum), default: []].insert(text(entry), at: 0)
+		save(devices, in: store)
+	}
+
+	/// What was known before this record (T473): radio `radioNum` connected on `entry`, its device
+	/// in the store, say. Added after its others, and only while no radio has that device.
+	static func seed(_ entry: Entry, for radioNum: Int64, store: any RadioDevicesStore) {
+		guard radioNum != 0 else { return }
+		var devices = stored(in: store)
+		let id = entry.id.uuidString
+		guard !devices.values.contains(where: { $0.contains { $0.hasPrefix(id) } }) else { return }
+		devices[String(radioNum), default: []].append(text(entry))
+		save(devices, in: store)
+	}
+
+	/// Radio `radioNum` is gone: removed, factory reset with its bonds cleared, or no longer in the
+	/// store.
+	static func forget(_ radioNum: Int64, store: any RadioDevicesStore) {
+		var devices = stored(in: store)
+		guard devices.removeValue(forKey: String(radioNum)) != nil else { return }
+		save(devices, in: store)
+	}
+
+	/// Clear App Data: no radio is known any more.
+	static func forgetAll(store: any RadioDevicesStore) {
+		store.removeObject(forKey: key)
+	}
+
+	/// Radio `oldNum` reports `newNum` now (a firmware update, 2.8): its devices are the new
+	/// number's, after any the new number has already.
+	static func renumber(from oldNum: Int64, to newNum: Int64, store: any RadioDevicesStore) {
+		var devices = stored(in: store)
+		guard oldNum != newNum, let moved = devices.removeValue(forKey: String(oldNum)) else { return }
+		let current = devices[String(newNum)] ?? []
+		devices[String(newNum)] = current + moved.filter { !current.contains($0) }
+		save(devices, in: store)
+	}
+
+	/// The store a new manager keeps the record in: the app's defaults; in a test run, one of the
+	/// manager's own in memory, so no test's radios reach the test host's defaults or another
+	/// test's manager.
+	static func storeForNewManager() -> any RadioDevicesStore {
+		let isTestRun = NSClassFromString("XCTestCase") != nil || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+		return isTestRun ? MemoryRadioDevicesStore() : UserDefaults.standard
+	}
+}
+
+/// Where `RadioDevices` keeps its record: `UserDefaults`, or memory.
+protocol RadioDevicesStore: AnyObject {
+	func dictionary(forKey defaultName: String) -> [String: Any]?
+	func set(_ value: Any?, forKey defaultName: String)
+	func removeObject(forKey defaultName: String)
+}
+
+extension UserDefaults: RadioDevicesStore {}
+
+/// A `RadioDevices` record kept in memory only: a manager's in a test run.
+final class MemoryRadioDevicesStore: RadioDevicesStore {
+	private var values: [String: Any] = [:]
+
+	func dictionary(forKey defaultName: String) -> [String: Any]? {
+		values[defaultName] as? [String: Any]
+	}
+
+	func set(_ value: Any?, forKey defaultName: String) {
+		values[defaultName] = value
+	}
+
+	func removeObject(forKey defaultName: String) {
+		values[defaultName] = nil
+	}
+}
+
 /// A radio has a device id for each way it connects (BLE, TCP, serial), all with its one node
 /// number. A window is matched to the radio's connection by that number (W-03).
 enum RadioDeviceIds {
@@ -440,12 +625,14 @@ extension AccessoryManager {
 	}
 
 	/// `window`'s radio is on its way back on its own: connecting, waiting for discovery to see it,
-	/// or the first radio, which discovery connects when it sees it. On any device it's known by
-	/// (W-03). A wait doesn't count while Automatically Connect is off (`bringsRadiosBack`, T470).
+	/// or the first radio, which discovery connects when it sees it, on any of its devices (T473).
+	/// On any device it's known by (W-03). A wait doesn't count while Automatically Connect is off
+	/// (`bringsRadiosBack`, T470).
 	func isComingBack(_ window: RadioWindow) -> Bool {
 		guard let deviceId = window.deviceId else { return false }
 		var ids: Set<UUID> = [deviceId]
 		if let radio = radioNum(of: window) {
+			if radio == PreferredRadio.nodeNum, awaitsFirstRadio { return true }
 			ids = Set(RadioDeviceIds.devices(of: radio, among: knownNodeNums.keys, nodeNums: knownNodeNums))
 			if knownNodeNums[deviceId] == nil { ids.insert(deviceId) }
 		}
@@ -545,6 +732,7 @@ extension AccessoryManager {
 			store.noteRadio(newNum, disconnectedByUser: true)
 		}
 		RadioRenumbers.note(from: oldNum, to: newNum, store: store)
+		RadioDevices.renumber(from: oldNum, to: newNum, store: radioDevicesStore)
 		appState?.radioWindowTracker.radioRenumbered(from: oldNum, to: newNum)
 		appState?.windows.radioRenumbered(from: oldNum, to: newNum)
 		radioRenumbered.send(RadioRenumber(from: oldNum, to: newNum))
@@ -719,12 +907,15 @@ extension AccessoryManager {
 	}
 
 	/// The device to connect `radio`, which is off, with when discovery doesn't list it: its
-	/// Bluetooth peripheral, by the id CoreBluetooth knows it by, when that's the device it last
-	/// connected on (T472). The connect then goes through as soon as the radio is in range, bounded
-	/// so a radio that isn't doesn't hold the scan paused. Nil for a radio last connected over serial
-	/// or TCP, which discovery has to see first; a saved manual TCP address is `connectTarget`'s.
+	/// Bluetooth peripheral, by the id CoreBluetooth knows it by (T472), the last one it connected
+	/// on over Bluetooth, also when it was connected over USB or TCP since (`RadioDevices`, T473).
+	/// The connect then goes through as soon as the radio is in range, bounded so a radio that isn't
+	/// doesn't hold the scan paused. Nil for a radio never connected over Bluetooth, which discovery
+	/// has to see first; a saved manual TCP address is `connectTarget`'s.
 	func bluetoothTarget(for radio: OfflineRadio) -> Device? {
-		guard radioLastTransports[radio.nodeNum] == .ble, let id = radioLastDeviceIds[radio.nodeNum], knownNodeNums[id] == radio.nodeNum else { return nil }
+		let remembered = RadioDevices.devices(of: radio.nodeNum, store: radioDevicesStore).first { $0.kind == .ble }?.id
+		let last = radioLastTransports[radio.nodeNum] == .ble ? radioLastDeviceIds[radio.nodeNum] : nil
+		guard let id = remembered ?? last, knownNodeNums[id] == radio.nodeNum else { return nil }
 		return Device(id: id, name: radio.name, transportType: .ble, identifier: id.uuidString, num: radio.nodeNum)
 	}
 
@@ -736,14 +927,19 @@ extension AccessoryManager {
 	/// is off (T470). A connect that's running lists the radio as connecting instead
 	/// (`connectingRadios`), not as off.
 	func status(of radio: OfflineRadio) -> OfflineRadioStatus {
-		let ids = Set(RadioDeviceIds.devices(of: radio.nodeNum, among: knownNodeNums.keys, nodeNums: knownNodeNums)).union([radio.deviceId])
+		// Every device it's known by, Bluetooth, USB and network (T473); not a serial port or manual
+		// TCP address another radio is connected on now (W-03).
+		let nums = radioNumsNow
+		let ids = Set(RadioDeviceIds.devices(of: radio.nodeNum, among: knownNodeNums.keys, nodeNums: nums))
+			.union([radio.deviceId].filter { (nums[$0] ?? radio.nodeNum) == radio.nodeNum })
 		if let error = ids.sorted(by: { $0.uuidString < $1.uuidString }).lazy.compactMap({ self.radioConnectErrors[$0] }).first {
 			return .couldNotConnect(error.localizedDescription)
 		}
 		let isWaiting = ids.contains { additionalRadioReconnects[$0] != nil }
-			|| (awaitsFirstRadio && UUID(uuidString: PreferredRadio.peripheralId).map(ids.contains) == true)
+			|| (awaitsFirstRadio && (radio.nodeNum == PreferredRadio.nodeNum || UUID(uuidString: PreferredRadio.peripheralId).map(ids.contains) == true))
 		guard bringsRadiosBack, isWaiting else { return .notConnected }
-		return devices.contains { ids.contains($0.id) } ? .notConnected : .notSeenYet
+		// A port or address left alone until it's unplugged isn't a sighting of it (T473).
+		return devices.contains { ids.contains($0.id) && !isLeftAlone($0.id) } ? .notConnected : .notSeenYet
 	}
 
 	/// The radios whose connect is running but that aren't connected: waiting for the handshake gate

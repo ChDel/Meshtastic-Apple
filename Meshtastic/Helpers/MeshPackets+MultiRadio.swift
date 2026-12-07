@@ -173,6 +173,13 @@ extension MeshPackets {
 		savePendingChanges()
 	}
 
+	/// The radio whose hardware id (`MyInfoEntity.deviceId`) is `hardwareId`: the same radio under
+	/// an older number after a renumber, say (T473).
+	func radioNum(hardwareId: Data) -> Int64? {
+		let rows = (try? modelContext.fetch(FetchDescriptor<MyInfoEntity>())) ?? []
+		return rows.first { $0.myNodeNum != 0 && $0.deviceId == hardwareId }?.myNodeNum
+	}
+
 	/// The peripheral radio `nodeNum` last connected from, if the store knows it.
 	func peripheralId(ofRadio nodeNum: Int64) -> String? {
 		var descriptor = FetchDescriptor<MyInfoEntity>(predicate: #Predicate { $0.myNodeNum == nodeNum })

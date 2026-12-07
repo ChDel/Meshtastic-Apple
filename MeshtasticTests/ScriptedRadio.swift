@@ -188,9 +188,10 @@ actor ScriptedRadio: Connection {
 	}
 }
 
-/// A TCP transport that hands out the scripted radio, or fails the way it's told to.
+/// A transport, TCP unless told otherwise, that hands out the scripted radio, or fails the way it's
+/// told to.
 final class ScriptedTransport: Transport, @unchecked Sendable {
-	let type: TransportType = .tcp
+	let type: TransportType
 	var status: TransportStatus { .ready }
 	let supportsManualConnection = false
 
@@ -204,7 +205,8 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
 	private let lock = NSLock()
 	private var attempts = 0
 
-	init(radio: ScriptedRadio, failure: Error? = nil, requiresPeriodicHeartbeat: Bool = false, radiosByIdentifier: [String: ScriptedRadio] = [:]) {
+	init(radio: ScriptedRadio, failure: Error? = nil, requiresPeriodicHeartbeat: Bool = false, radiosByIdentifier: [String: ScriptedRadio] = [:], type: TransportType = .tcp) {
+		self.type = type
 		self.radio = radio
 		self.failure = failure
 		self.requiresPeriodicHeartbeat = requiresPeriodicHeartbeat
@@ -298,10 +300,10 @@ enum ConnectFlowSupport {
 		}
 	}
 
-	static func makeManager(_ transport: ScriptedTransport) -> AccessoryManager {
+	static func makeManager(_ transport: ScriptedTransport, _ more: ScriptedTransport...) -> AccessoryManager {
 		// The firmware-update notifier would otherwise refresh from the network in Step 7.
 		UserDefaults.lastFirmwareAPIUpdate = Date()
-		let manager = AccessoryManager(transports: [transport])
+		let manager = AccessoryManager(transports: [transport] + more)
 		manager.isSwitchingDevices = true
 		manager.context = PersistenceController.shared.context
 		manager.appState = AppState()

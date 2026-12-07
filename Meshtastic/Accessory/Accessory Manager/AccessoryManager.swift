@@ -313,6 +313,17 @@ class AccessoryManager: ObservableObject {
 	/// Each radio's node number by device id, kept after it disconnects, so a window whose radio
 	/// is off still knows which radio it is (review V11 W7). Seeded at launch from the store.
 	var knownNodeNums: [UUID: Int64] = [:]
+	/// Where every device each radio has connected on is kept (`RadioDevices`, T473): the app's
+	/// defaults, or in a test run the manager's own memory.
+	var radioDevicesStore: any RadioDevicesStore = RadioDevices.storeForNewManager()
+	/// Serial ports and manual TCP addresses that an automatic connect found nothing on to connect
+	/// on its own: no radio answered, or the radio there isn't one it may connect (T473). Nothing
+	/// connects them on its own again until they're unplugged and plugged in again: discovery loses
+	/// them (`discoveryLost`), or reports them with another identity (`isLeftAlone`), as after a
+	/// replug while it wasn't running. The user's Connect still can.
+	var devicesLeftUntilLost: Set<UUID> = []
+	/// Each port's identity when it was left alone (`Device.plugIdentity`), by device id.
+	var leftAlonePlugIdentities: [UUID: String] = [:]
 	/// The radio the one window shows (iPhone, iPad), set by `OneWindowRadioScope`: it isn't
 	/// asked about by name, since the window shows its own sheets (T314).
 	var oneWindowShownRadio: UUID?
@@ -640,9 +651,14 @@ class AccessoryManager: ObservableObject {
 		   !isRadioConnected(preferredDevice.id), !isPreferredRadioConnectedAlongside,
 		   // Its pairing was lost, connecting alongside or standing in for the first radio (T462).
 		   // With one radio `autoReconnectSuspendedForSession` already stops discovery calling this.
-		   !reconnectSuspendedRadios.contains(preferredDevice.id) {
+		   !reconnectSuspendedRadios.contains(preferredDevice.id),
+		   // A port or address left alone until it's unplugged (T473).
+		   !isLeftAlone(preferredDevice.id) {
+			// On its own: on a port or address, only the preferred radio or another of the user's
+			// radios connects (`mayConnectOnItsOwn`, T473).
+			let radio = knownNodeNums[preferredDevice.id] ?? (PreferredRadio.nodeNum != 0 ? PreferredRadio.nodeNum : nil)
 			Task {
-				try await self.connect(to: preferredDevice)
+				try await self.connect(to: preferredDevice, startedBy: .automatic(radio: radio))
 			}
 		}
 	}
@@ -1184,6 +1200,11 @@ class AccessoryManager: ObservableObject {
 	/// against whichever radio is connected now. Errors and disconnects are still handled as
 	/// before, since the connect retry flow depends on them.
 	func didReceive(_ event: ConnectionEvent, from session: RadioSession? = nil) async {
+		// A radio refused on its own: nothing of it is stored while its link goes (T473).
+		if let session, session.isRefused {
+			Logger.transport.debug("[Accessory] Dropping an event from a radio refused on its own")
+			return
+		}
 		// Feature 022: an additional radio's events never reach the first radio's handling,
 		// where an error or disconnect would tear the first radio's connection down.
 		if let session, session !== activeConnection {

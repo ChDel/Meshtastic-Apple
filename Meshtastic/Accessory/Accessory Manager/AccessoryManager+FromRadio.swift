@@ -193,6 +193,29 @@ extension AccessoryManager {
 			additionalRadioReconnects.removeValue(forKey: session.device.id)
 			return
 		}
+		// Connected on its own on a serial port or manual TCP address, which answers for whatever is
+		// plugged in or there now: only the radio it's for, or another of the user's radios the user
+		// hasn't disconnected, connects (T473). A stranger's radio, or one the user disconnected, is
+		// left alone: its link goes, nothing is recorded for it (its devices, its connect, the
+		// preferred radio, its Disconnect), and the device isn't tried on its own again until it's
+		// unplugged. The user's Connect connects whatever radio it is.
+		if let attempt = connectAttempts[session.device.id], attempt.session === session, case .automatic(let expected) = attempt.start,
+		   RadioDeviceIds.isByAddress(session.device), !(await mayConnectOnItsOwn(reportedNum, for: expected, hardwareId: myNodeInfo.deviceID)) {
+			Logger.transport.notice("🔗 [Connect] \(session.device.name, privacy: .public) (\(session.device.id.uuidString, privacy: .public)) answered as \(reportedNum.toHex(), privacy: .public), not \(expected?.toHex() ?? "its radio", privacy: .public) nor another of the user's radios to connect on its own; left alone, nothing recorded (T473)")
+			attempt.isRefused = true
+			session.isRefused = true
+			leaveUntilLost(session.device)
+			let error = AccessoryError.connectionFailed("Not a radio to connect on its own")
+			if let stepper = attempt.stepper, await stepper.cancelCurrentlyExecutingStep(withError: error, cancelFullProcess: true) {
+				return
+			}
+			if isFirst {
+				try? await closeConnection()
+			} else {
+				await disconnectAdditionalRadio(session.device.id)
+			}
+			return
+		}
 
 		session.hasReportedNodeNum = true
 		updateDevice(deviceId: session.device.id, key: \.num, value: Int64(myNodeInfo.myNodeNum))
@@ -211,6 +234,9 @@ extension AccessoryManager {
 		// A radio reporting a number is that number now: a renumber recorded from it before, as
 		// for a radio removed since that comes back on older firmware, no longer applies (W-03).
 		RadioRenumbers.reported(reportedNum)
+		// Every device it has connected on is remembered, not only the last, so it comes back on
+		// whichever is seen first (T473).
+		RadioDevices.note(session.device, for: reportedNum, store: radioDevicesStore)
 		let myInfoId = await MeshPackets.shared.myInfoPacket(myInfo: myNodeInfo, peripheralId: connectedDeviceId)
 
 		// Move this radio's backup onto its device id if it is still filed under a node number, and

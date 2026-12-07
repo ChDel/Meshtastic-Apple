@@ -49,6 +49,10 @@ final class RadioSession: Identifiable {
 	/// the one the device was last known by, which on a serial port or a manual TCP address may
 	/// be another radio's (W-03).
 	var hasReportedNodeNum = false
+	/// Connected on its own on a serial port or manual TCP address, it reported a radio that may not
+	/// connect there on its own (`mayConnectOnItsOwn`, T473): every event after that MyInfo is
+	/// dropped, so nothing of that radio's is stored, its own NodeInfo included.
+	var isRefused = false
 	/// The node number of the radio on this connection, as far as it's known: what its MyInfo
 	/// reported; before that, the number its device was last known by, but not on a serial port
 	/// or a manual TCP address, where another radio may be now (`RadioDeviceIds.isByAddress`).

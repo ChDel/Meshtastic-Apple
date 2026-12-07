@@ -475,3 +475,483 @@ struct RadioComesBackTests {
 		try await cleanUp(manager, nums: nums)
 	}
 }
+
+// MARK: - Every device a radio connected on (T473)
+
+@MainActor
+extension RadioComesBackTests {
+
+	/// A radio reachable over Bluetooth and over a serial port (another radio there with `onPort`),
+	/// and `other` over TCP, each device on a transport of its kind.
+	private struct ThreeWays {
+		let manager: AccessoryManager
+		let ble: Device
+		let serial: Device
+		let tcp: Device
+		let serialTransport: ScriptedTransport
+	}
+
+	private func threeWays(_ radio: ScriptedRadio, onPort: ScriptedRadio? = nil, other: ScriptedRadio? = nil) -> ThreeWays {
+		let bleId = UUID()
+		let ble = Device(id: bleId, name: "Radio", transportType: .ble, identifier: bleId.uuidString)
+		let serial = Device(id: UUID(), name: "usbmodem", transportType: .serial, identifier: "/dev/cu.usbmodem-\(UUID().uuidString)")
+		let serialTransport = ScriptedTransport(radio: onPort ?? radio, type: .serial)
+		let manager = ConnectFlowSupport.makeManager(
+			ScriptedTransport(radio: other ?? radio),
+			ScriptedTransport(radio: radio, type: .ble),
+			serialTransport
+		)
+		return ThreeWays(manager: manager, ble: ble, serial: serial, tcp: ConnectFlowSupport.device(), serialTransport: serialTransport)
+	}
+
+	/// Radio `radioNum` as the bug left it (T473): connected over Bluetooth, then over USB, which the
+	/// store and the preferred radio keep, and remembered to come back. Its row has the hardware id
+	/// its scripted radio reports, as after a real connect, so another radio on its port isn't taken
+	/// for it renumbered.
+	private func rememberLastOverUSB(_ radioNum: Int64, _ ways: ThreeWays) throws {
+		let row = try insertRadio(radioNum, on: ways.serial.id, transport: .serial)
+		row.deviceId = withUnsafeBytes(of: UInt32(radioNum).bigEndian) { Data($0) } + Data(repeating: 0xD0, count: 12)
+		try PersistenceController.shared.context.save()
+		RadioDevices.note(ways.ble, for: radioNum, store: ways.manager.radioDevicesStore)
+		RadioDevices.note(ways.serial, for: radioNum, store: ways.manager.radioDevicesStore)
+		PreferredRadio.set(Device(id: ways.serial.id, name: "usbmodem", transportType: .serial, identifier: ways.serial.identifier, num: radioNum))
+	}
+
+	/// Radio `radioNum`, last connected over USB, waits to come back on its serial port and over
+	/// Bluetooth, and discovery lists the port, with whatever is plugged into it now.
+	private func waitWithThePortListed(_ radioNum: Int64, _ ways: ThreeWays) async throws {
+		try rememberLastOverUSB(radioNum, ways)
+		let manager = ways.manager
+		await manager.seedKnownNodeNums()
+		manager.isSwitchingDevices = false
+		manager.scheduleAdditionalRadioReconnect(ways.serial, radio: radioNum)
+		#expect(manager.additionalRadioReconnects[ways.ble.id] != nil, "it waits over Bluetooth too")
+		manager.devices = [ways.serial]
+		manager.radioSeen(ways.serial.id)
+	}
+
+	private func endRadios(_ manager: AccessoryManager, nums: [Int64]) async throws {
+		manager.isSwitchingDevices = true
+		manager.additionalRadioReconnects.values.forEach { $0.cancel() }
+		manager.stopDiscovery()
+		for deviceId in Array(manager.additionalRadios.keys) {
+			await manager.disconnectAdditionalRadio(deviceId)
+		}
+		try await manager.disconnect()
+		for num in nums {
+			await MeshPackets.shared.setRadioAutoConnect(nodeNum: num, false)
+		}
+	}
+
+	private func storedRow(_ radioNum: Int64) throws -> MyInfoEntity? {
+		try PersistenceController.shared.context.fetch(FetchDescriptor<MyInfoEntity>(predicate: #Predicate { $0.myNodeNum == radioNum })).first
+	}
+
+	@Test("With several radios, one connected over Bluetooth, then over USB, comes back over Bluetooth once the cable is out: it waits on every device it has connected on (T473)")
+	func radioComesBackOverBluetoothAfterUSB() async throws {
+		let saved = ConnectFlowSupport.SavedDefaults()
+		let autoconnect = UserDefaults.autoconnectOnDiscovery
+		defer {
+			saved.restore()
+			UserDefaults.autoconnectOnDiscovery = autoconnect
+		}
+		UserDefaults.autoconnectOnDiscovery = true
+		let firstNum = ConnectFlowSupport.uniqueNodeNum()
+		let radioNum = Int64(firstNum &+ 0x100)
+		let ways = threeWays(ScriptedRadio(nodeNum: firstNum &+ 0x100), other: ScriptedRadio(nodeNum: firstNum))
+		let manager = ways.manager
+		try await manager.connect(to: ways.tcp)
+		try await manager.connectAdditionalRadio(ways.ble)
+		await manager.disconnectAdditionalRadio(ways.ble.id)
+		try await manager.connectAdditionalRadio(ways.serial)
+		// Radios other tests left remembered in the shared store aren't waited for.
+		manager.additionalRadioReconnects.values.forEach { $0.cancel() }
+		manager.additionalRadioReconnects.removeAll()
+		#expect(RadioDevices.devices(of: radioNum, store: manager.radioDevicesStore).map(\.id) == [ways.serial.id, ways.ble.id], "both remembered, the last first")
+		let session = try #require(manager.additionalRadios[ways.serial.id])
+
+		// The cable is out, and discovery sees the radio over Bluetooth.
+		manager.isSwitchingDevices = false
+		await manager.didReceiveAdditional(.disconnected(shouldReconnect: true), session: session)
+		#expect(manager.additionalRadioReconnects[ways.serial.id] != nil)
+		#expect(manager.additionalRadioReconnects[ways.ble.id] != nil, "it waits over Bluetooth too")
+		manager.devices = [ways.ble]
+		manager.radioSeen(ways.ble.id)
+		try await ConnectFlowSupport.waitUntil { manager.additionalRadios[ways.ble.id] != nil && manager.connectAttempts.isEmpty }
+		#expect(manager.connectedSession(forRadio: radioNum)?.device.id == ways.ble.id, "back over Bluetooth")
+		#expect(manager.additionalRadioReconnects[ways.serial.id] == nil, "its wait on the port is over")
+		try await endRadios(manager, nums: [Int64(firstNum), radioNum])
+	}
+
+	@Test("After a relaunch, with several radios, one last connected over USB comes back over the Bluetooth it connected on before (T473)")
+	func radioComesBackOverBluetoothAfterARelaunch() async throws {
+		let saved = ConnectFlowSupport.SavedDefaults()
+		let autoconnect = UserDefaults.autoconnectOnDiscovery
+		defer {
+			saved.restore()
+			UserDefaults.autoconnectOnDiscovery = autoconnect
+		}
+		UserDefaults.autoconnectOnDiscovery = true
+		let num = ConnectFlowSupport.uniqueNodeNum()
+		let radioNum = Int64(num)
+		let ways = threeWays(ScriptedRadio(nodeNum: num))
+		let manager = ways.manager
+		try rememberLastOverUSB(radioNum, ways)
+		// Another of the user's radios, which the user disconnected.
+		let otherNum = Int64(num &+ 0x100)
+		_ = try insertRadio(otherNum, on: UUID(), transport: .tcp, remembered: false)
+
+		// The launch: the store has its serial port only; discovery lists its Bluetooth peripheral.
+		await manager.seedKnownNodeNums()
+		#expect(manager.knownNodeNums[ways.ble.id] == radioNum)
+		manager.isSwitchingDevices = false
+		manager.devices = [ways.ble]
+		await manager.awaitRememberedRadios()
+		#expect(manager.reconnectsEveryRadio)
+		try await waitLonger { manager.activeConnection?.device.id == ways.ble.id && manager.connectAttempts.isEmpty }
+		#expect(manager.activeConnection?.device.id == ways.ble.id, "back over Bluetooth")
+		#expect(manager.additionalRadioReconnects[ways.serial.id] == nil, "its wait on the port is over")
+		try await endRadios(manager, nums: [radioNum])
+	}
+
+	@Test("With one radio, one connected over Bluetooth, then over USB, comes back over Bluetooth through discovery's auto-connect once the cable is out, unlike main (T473)")
+	func onlyRadioComesBackOverBluetoothAfterUSB() async throws {
+		let saved = ConnectFlowSupport.SavedDefaults()
+		let autoconnect = UserDefaults.autoconnectOnDiscovery
+		defer {
+			saved.restore()
+			UserDefaults.autoconnectOnDiscovery = autoconnect
+		}
+		UserDefaults.autoconnectOnDiscovery = true
+		let num = ConnectFlowSupport.uniqueNodeNum()
+		let radioNum = Int64(num)
+		let ways = threeWays(ScriptedRadio(nodeNum: num))
+		let manager = ways.manager
+		try await manager.connect(to: ways.ble)
+		try await manager.closeConnection()
+		try await manager.connect(to: ways.serial)
+		#expect(PreferredRadio.peripheralId == ways.serial.id.uuidString, "the preferred device is the port, as on main")
+
+		// The cable is out: discovery lists the radio over Bluetooth, and connects it.
+		try await manager.closeConnection()
+		manager.updateState(.discovering)
+		manager.knownRadios = [StoredRadio(nodeNum: radioNum, name: "Only")]
+		#expect(manager.awaitsFirstRadio)
+		#expect(manager.isPreferredRadiosDevice(ways.ble.id), "its Bluetooth peripheral is the preferred radio's too")
+		manager.isSwitchingDevices = false
+		manager.devices = [ways.ble]
+		manager.preferredAutoConnectDecided()
+		try await ConnectFlowSupport.waitUntil { manager.activeConnection?.device.id == ways.ble.id && manager.connectAttempts.isEmpty }
+		#expect(manager.activeConnection?.device.id == ways.ble.id, "back over Bluetooth")
+		try await endRadios(manager, nums: [radioNum])
+	}
+
+	@Test("After a relaunch, with one radio, one last connected over USB comes back over the Bluetooth it connected on before (T473)")
+	func onlyRadioComesBackOverBluetoothAfterARelaunch() async throws {
+		let saved = ConnectFlowSupport.SavedDefaults()
+		let autoconnect = UserDefaults.autoconnectOnDiscovery
+		defer {
+			saved.restore()
+			UserDefaults.autoconnectOnDiscovery = autoconnect
+		}
+		UserDefaults.autoconnectOnDiscovery = true
+		let num = ConnectFlowSupport.uniqueNodeNum()
+		let radioNum = Int64(num)
+		let ways = threeWays(ScriptedRadio(nodeNum: num))
+		let manager = ways.manager
+		try rememberLastOverUSB(radioNum, ways)
+
+		await manager.seedKnownNodeNums()
+		manager.knownRadios = [StoredRadio(nodeNum: radioNum, name: "Only")]
+		manager.isSwitchingDevices = false
+		manager.devices = [ways.ble]
+		manager.preferredAutoConnectDecided()
+		try await ConnectFlowSupport.waitUntil { manager.activeConnection?.device.id == ways.ble.id && manager.connectAttempts.isEmpty }
+		#expect(manager.activeConnection?.device.id == ways.ble.id, "back over Bluetooth")
+		try await endRadios(manager, nums: [radioNum])
+	}
+
+	@Test("Another of the user's radios plugged into a radio's old serial port connects there as itself, and the radio goes on waiting over Bluetooth (T473, W-03)")
+	func usersRadioOnAnotherRadiosPortConnectsAsItself() async throws {
+		let saved = ConnectFlowSupport.SavedDefaults()
+		let autoconnect = UserDefaults.autoconnectOnDiscovery
+		defer {
+			saved.restore()
+			UserDefaults.autoconnectOnDiscovery = autoconnect
+		}
+		UserDefaults.autoconnectOnDiscovery = true
+		let num = ConnectFlowSupport.uniqueNodeNum()
+		let radioNum = Int64(num)
+		let otherNum = Int64(num &+ 0x100)
+		let ways = threeWays(ScriptedRadio(nodeNum: num), onPort: ScriptedRadio(nodeNum: num &+ 0x100))
+		let manager = ways.manager
+		// The other radio is one of the user's: connected with this version, as the store says, which
+		// is where the user's radios are read from (`knownRadios`, reloaded as discovery starts).
+		_ = try insertRadio(otherNum, on: UUID(), transport: .ble)
+		try await waitWithThePortListed(radioNum, ways)
+
+		try await ConnectFlowSupport.waitUntil { manager.activeConnection?.device.id == ways.serial.id && manager.connectAttempts.isEmpty }
+		#expect(manager.activeConnection?.nodeNum == otherNum, "the radio there connects as itself")
+		#expect(!manager.isRadioConnected(nodeNum: radioNum))
+		#expect(manager.additionalRadioReconnects[ways.ble.id] != nil, "the radio goes on waiting over Bluetooth")
+		#expect(RadioDevices.radio(of: ways.serial.id, store: manager.radioDevicesStore) == otherNum, "the port is the other radio's now")
+		let row = OfflineRadio(deviceId: ways.serial.id, nodeNum: radioNum, name: "Radio")
+		#expect(manager.status(of: row) == .notSeenYet, "the port listed isn't a sighting of it")
+		#expect(manager.connectTarget(for: row) == nil)
+
+		// Discovery sees it over Bluetooth: it joins the other radio.
+		manager.devices.append(ways.ble)
+		manager.radioSeen(ways.ble.id)
+		try await ConnectFlowSupport.waitUntil { manager.additionalRadios[ways.ble.id] != nil && manager.connectAttempts.isEmpty }
+		#expect(manager.connectedSession(forRadio: radioNum)?.device.id == ways.ble.id)
+		try await endRadios(manager, nums: [radioNum, otherNum])
+	}
+
+	@Test("A radio the user disconnected, plugged into another radio's old serial port, stays off with its Disconnect recorded, and nothing is recorded for it; the other radio's wait over Bluetooth isn't held (T473)")
+	func disconnectedRadioOnAnotherRadiosPortStaysOff() async throws {
+		let saved = ConnectFlowSupport.SavedDefaults()
+		let autoconnect = UserDefaults.autoconnectOnDiscovery
+		defer {
+			saved.restore()
+			UserDefaults.autoconnectOnDiscovery = autoconnect
+		}
+		UserDefaults.autoconnectOnDiscovery = true
+		let num = ConnectFlowSupport.uniqueNodeNum()
+		let radioNum = Int64(num)
+		let otherNum = Int64(num &+ 0x100)
+		let ways = threeWays(ScriptedRadio(nodeNum: num), onPort: ScriptedRadio(nodeNum: num &+ 0x100))
+		let manager = ways.manager
+		// The other radio is one of the user's, connected over Bluetooth before and disconnected by
+		// the user.
+		let otherBle = UUID()
+		_ = try insertRadio(otherNum, on: otherBle, transport: .ble, remembered: false)
+		UserDefaults.standard.noteRadio(otherNum, disconnectedByUser: true)
+		try await waitWithThePortListed(radioNum, ways)
+
+		try await waitLonger { manager.devicesLeftUntilLost.contains(ways.serial.id) && manager.connectAttempts.isEmpty }
+		#expect(manager.devicesLeftUntilLost.contains(ways.serial.id), "left alone until it's unplugged")
+		#expect(manager.activeConnection == nil && !manager.isRadioConnected(nodeNum: otherNum), "not connected")
+		#expect(UserDefaults.standard.radiosDisconnectedByUser.contains(otherNum), "its Disconnect still recorded")
+		#expect(try storedRow(otherNum)?.autoConnect == false)
+		#expect(RadioDevices.devices(of: otherNum, store: manager.radioDevicesStore) == [RadioDevices.Entry(id: otherBle, kind: .ble)], "only its own device from before: the port isn't recorded for it")
+		#expect(RadioDevices.radio(of: ways.serial.id, store: manager.radioDevicesStore) == radioNum)
+		#expect(PreferredRadio.peripheralId == ways.serial.id.uuidString && PreferredRadio.nodeNum == radioNum)
+		#expect(manager.lastConnectionError == nil && manager.radioConnectErrors[ways.serial.id] == nil, "no failure shown for it")
+		#expect(!manager.isRadioConnecting(radioNum, onDeviceOtherThan: ways.ble.id), "the wait over Bluetooth isn't held")
+
+		manager.devices.append(ways.ble)
+		manager.radioSeen(ways.ble.id)
+		try await waitLonger { manager.activeConnection?.device.id == ways.ble.id && manager.connectAttempts.isEmpty }
+		#expect(manager.activeConnection?.device.id == ways.ble.id, "the radio comes back over Bluetooth")
+		try await endRadios(manager, nums: [radioNum])
+	}
+
+	@Test("A stranger's radio on a remembered serial port isn't connected on its own, with several radios or one: nothing is recorded, and the port is left alone (T473)", arguments: [true, false])
+	func strangerOnARememberedPortIsLeftAlone(severalRadios: Bool) async throws {
+		let saved = ConnectFlowSupport.SavedDefaults()
+		let autoconnect = UserDefaults.autoconnectOnDiscovery
+		defer {
+			saved.restore()
+			UserDefaults.autoconnectOnDiscovery = autoconnect
+		}
+		UserDefaults.autoconnectOnDiscovery = true
+		let num = ConnectFlowSupport.uniqueNodeNum()
+		let radioNum = Int64(num)
+		let strangerNum = Int64(num &+ 0x100)
+		let ways = threeWays(ScriptedRadio(nodeNum: num), onPort: ScriptedRadio(nodeNum: num &+ 0x100))
+		let manager = ways.manager
+		if severalRadios {
+			manager.knownRadios = [StoredRadio(nodeNum: radioNum, name: "Radio"), StoredRadio(nodeNum: radioNum &+ 0x200, name: "Another")]
+			try await waitWithThePortListed(radioNum, ways)
+		} else {
+			// With one radio, discovery's auto-connect of the preferred radio, on its port.
+			try rememberLastOverUSB(radioNum, ways)
+			await manager.seedKnownNodeNums()
+			manager.knownRadios = [StoredRadio(nodeNum: radioNum, name: "Only")]
+			manager.isSwitchingDevices = false
+			manager.devices = [ways.serial]
+			manager.preferredAutoConnectDecided()
+		}
+
+		try await waitLonger { manager.devicesLeftUntilLost.contains(ways.serial.id) && manager.connectAttempts.isEmpty }
+		#expect(manager.devicesLeftUntilLost.contains(ways.serial.id), "left alone until it's unplugged")
+		#expect(manager.activeConnection == nil && !manager.isRadioConnected(nodeNum: strangerNum), "not connected")
+		#expect(try storedRow(strangerNum) == nil, "nothing stored for it")
+		#expect(RadioDevices.devices(of: strangerNum, store: manager.radioDevicesStore).isEmpty)
+		#expect(PreferredRadio.peripheralId == ways.serial.id.uuidString && PreferredRadio.nodeNum == radioNum, "not the preferred radio")
+		#expect(manager.lastConnectionError == nil)
+		await MeshPackets.shared.flushDebouncedSaves()
+		let strangerNodes = try ModelContext(PersistenceController.shared.container).fetch(FetchDescriptor<NodeInfoEntity>(predicate: #Predicate { $0.num == strangerNum }))
+		#expect(strangerNodes.isEmpty, "its own NodeInfo, sent right after its MyInfo, stored nothing")
+		let tries = ways.serialTransport.connectAttempts
+		if !severalRadios {
+			manager.knownRadios = [StoredRadio(nodeNum: radioNum, name: "Only")]
+			#expect(manager.preferredRadioDeviceFound() == nil, "not the device discovery's auto-connect connects")
+			manager.preferredAutoConnectDecided()
+		}
+		// Past the wait's pause after a try.
+		manager.radioSeen(ways.serial.id)
+		try await Task.sleep(for: AccessoryManager.reconnectRetryPause + .milliseconds(700))
+		#expect(ways.serialTransport.connectAttempts == tries, "not tried again while it stays plugged in")
+		try await endRadios(manager, nums: [radioNum])
+	}
+
+	@Test("A serial port where no radio answers isn't tried again while it stays listed, and is once it's lost and found again (T473)")
+	func portThatNeverAnswersWaitsUntilItsReplugged() async throws {
+		let saved = ConnectFlowSupport.SavedDefaults()
+		let autoconnect = UserDefaults.autoconnectOnDiscovery
+		defer {
+			saved.restore()
+			UserDefaults.autoconnectOnDiscovery = autoconnect
+		}
+		UserDefaults.autoconnectOnDiscovery = true
+		let num = ConnectFlowSupport.uniqueNodeNum()
+		let radioNum = Int64(num)
+		let ways = threeWays(ScriptedRadio(nodeNum: num))
+		let manager = ways.manager
+		// Something that isn't a radio is plugged into the port.
+		ways.serialTransport.failConnects(with: AccessoryError.connectionFailed("No answer"))
+		try await waitWithThePortListed(radioNum, ways)
+
+		try await waitLonger(seconds: 15) { manager.devicesLeftUntilLost.contains(ways.serial.id) && manager.connectAttempts.isEmpty }
+		#expect(manager.devicesLeftUntilLost.contains(ways.serial.id))
+		#expect(!manager.isRadioConnecting(radioNum, onDeviceOtherThan: ways.ble.id), "the wait over Bluetooth isn't held")
+		let tries = ways.serialTransport.connectAttempts
+		#expect(tries > 0)
+		// Past the wait's pause after its own failure.
+		manager.radioSeen(ways.serial.id)
+		try await Task.sleep(for: AccessoryManager.reconnectFailurePause + .seconds(1))
+		#expect(ways.serialTransport.connectAttempts == tries, "not tried again while it stays listed")
+
+		// Unplugged and plugged back in.
+		manager.discoveryLost(ways.serial.id)
+		#expect(!manager.devicesLeftUntilLost.contains(ways.serial.id))
+		manager.devices = [ways.serial]
+		manager.radioSeen(ways.serial.id)
+		try await waitLonger(seconds: 15) { ways.serialTransport.connectAttempts > tries }
+		#expect(ways.serialTransport.connectAttempts > tries, "tried again")
+		try await endRadios(manager, nums: [radioNum])
+	}
+
+	/// Radio `radioNum` waits on its serial port, listed as plug-in `identity`, where nothing answers:
+	/// the port is left alone.
+	private func portLeftAlone(_ radioNum: Int64, _ ways: ThreeWays, identity: String) async throws {
+		ways.serialTransport.failConnects(with: AccessoryError.connectionFailed("No answer"))
+		try rememberLastOverUSB(radioNum, ways)
+		let manager = ways.manager
+		await manager.seedKnownNodeNums()
+		manager.isSwitchingDevices = false
+		manager.scheduleAdditionalRadioReconnect(ways.serial, radio: radioNum)
+		var plugged = ways.serial
+		plugged.plugIdentity = identity
+		manager.devices = [plugged]
+		manager.radioSeen(ways.serial.id)
+		try await waitLonger(seconds: 15) { manager.devicesLeftUntilLost.contains(ways.serial.id) && manager.connectAttempts.isEmpty }
+		#expect(manager.isLeftAlone(ways.serial.id), "left alone")
+	}
+
+	@Test("A port left alone, unplugged and plugged in again while discovery wasn't running, is tried again once it's reported with its new identity: the radio connects over USB (T473)")
+	func replugWhileNotScanningIsNoticed() async throws {
+		let saved = ConnectFlowSupport.SavedDefaults()
+		let autoconnect = UserDefaults.autoconnectOnDiscovery
+		defer {
+			saved.restore()
+			UserDefaults.autoconnectOnDiscovery = autoconnect
+		}
+		UserDefaults.autoconnectOnDiscovery = true
+		let num = ConnectFlowSupport.uniqueNodeNum()
+		let radioNum = Int64(num)
+		let ways = threeWays(ScriptedRadio(nodeNum: num))
+		let manager = ways.manager
+		try await portLeftAlone(radioNum, ways, identity: "4294970001 GADGET")
+
+		// Discovery stops; meanwhile the gadget is unplugged and the radio plugged in, unseen.
+		manager.stopDiscovery()
+		ways.serialTransport.failConnects(with: nil)
+		// Discovery runs again, and reports the port with its new plug-in's identity.
+		var replugged = ways.serial
+		replugged.plugIdentity = "4294970002 RADIO"
+		manager.noteReported(replugged)
+		#expect(!manager.devicesLeftUntilLost.contains(ways.serial.id), "tried on its own again")
+		manager.devices = [replugged]
+		manager.radioSeen(ways.serial.id)
+		try await waitLonger(seconds: 15) { manager.activeConnection?.device.id == ways.serial.id && manager.connectAttempts.isEmpty }
+		#expect(manager.connectedSession(forRadio: radioNum)?.device.id == ways.serial.id, "connected over USB")
+		try await endRadios(manager, nums: [radioNum])
+	}
+
+	@Test("A port left alone that discovery reports again with the same identity, as when it only started again, stays left alone (T473)")
+	func sameIdentityAfterARestartStaysLeftAlone() async throws {
+		let saved = ConnectFlowSupport.SavedDefaults()
+		let autoconnect = UserDefaults.autoconnectOnDiscovery
+		defer {
+			saved.restore()
+			UserDefaults.autoconnectOnDiscovery = autoconnect
+		}
+		UserDefaults.autoconnectOnDiscovery = true
+		let num = ConnectFlowSupport.uniqueNodeNum()
+		let radioNum = Int64(num)
+		let ways = threeWays(ScriptedRadio(nodeNum: num))
+		let manager = ways.manager
+		try await portLeftAlone(radioNum, ways, identity: "4294970001 GADGET")
+		let tries = ways.serialTransport.connectAttempts
+
+		// Discovery stops and starts again, and reports the port as it was.
+		manager.stopDiscovery()
+		var again = ways.serial
+		again.plugIdentity = "4294970001 GADGET"
+		manager.noteReported(again)
+		manager.devices = [again]
+		#expect(manager.isLeftAlone(ways.serial.id), "still left alone")
+		// Past the wait's pause after its own failure.
+		manager.radioSeen(ways.serial.id)
+		try await Task.sleep(for: AccessoryManager.reconnectFailurePause + .seconds(1))
+		#expect(ways.serialTransport.connectAttempts == tries, "not tried again")
+		try await endRadios(manager, nums: [radioNum])
+	}
+
+	@Test("A device a store from main kept without its transport counts as Bluetooth only when it looks like a CoreBluetooth id; either way it's known as its radio's (T473)")
+	func mainStoreDevicesWithoutATransport() async throws {
+		let manager = AccessoryManager(transports: [])
+		let bleNum = Int64(ConnectFlowSupport.uniqueNodeNum())
+		let otherNum = bleNum &+ 0x100
+		let bleId = UUID()
+		var bytes = UUID().uuid
+		bytes.6 = (bytes.6 & 0x0F) | 0x10
+		let hashedId = UUID(uuid: bytes)
+		#expect(RadioDevices.looksLikeBluetoothId(bleId))
+		#expect(!RadioDevices.looksLikeBluetoothId(hashedId))
+		let context = PersistenceController.shared.context
+		for (num, id) in [(bleNum, bleId), (otherNum, hashedId)] {
+			let row = MyInfoEntity()
+			row.myNodeNum = num
+			row.peripheralId = id.uuidString
+			context.insert(row)
+		}
+		try context.save()
+
+		await manager.seedKnownNodeNums()
+		#expect(RadioDevices.devices(of: bleNum, store: manager.radioDevicesStore) == [RadioDevices.Entry(id: bleId, kind: .ble)])
+		#expect(RadioDevices.devices(of: otherNum, store: manager.radioDevicesStore) == [RadioDevices.Entry(id: hashedId, kind: .unknown)])
+		#expect(manager.knownNodeNums[bleId] == bleNum)
+		#expect(manager.knownNodeNums[hashedId] == otherNum, "still known as its radio's")
+		#expect(manager.bluetoothTarget(for: OfflineRadio(deviceId: bleId, nodeNum: bleNum, name: "Bluetooth"))?.id == bleId)
+		#expect(manager.bluetoothTarget(for: OfflineRadio(deviceId: hashedId, nodeNum: otherNum, name: "Hashed")) == nil, "no Bluetooth Connect that can't work")
+	}
+
+	@Test("A device is one radio's, the last that reported its number on it; what the store knew from before only fills in (T473)")
+	func radioDevicesBelongToOneRadio() {
+		let store = MemoryRadioDevicesStore()
+		let ble = RadioDevices.Entry(id: UUID(), kind: .ble)
+		let port = RadioDevices.Entry(id: UUID(), kind: .serial)
+		RadioDevices.note(ble, for: 1, store: store)
+		RadioDevices.note(port, for: 1, store: store)
+		#expect(RadioDevices.devices(of: 1, store: store) == [port, ble], "every one, the last first")
+		RadioDevices.note(port, for: 2, store: store)
+		#expect(RadioDevices.devices(of: 1, store: store) == [ble], "another radio on the port takes it over")
+		RadioDevices.seed(port, for: 1, store: store)
+		#expect(RadioDevices.radio(of: port.id, store: store) == 2)
+		RadioDevices.renumber(from: 1, to: 3, store: store)
+		#expect(RadioDevices.devices(of: 3, store: store) == [ble], "a renumbered radio keeps its devices")
+	}
+}

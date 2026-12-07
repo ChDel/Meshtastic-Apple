@@ -215,13 +215,47 @@ extension AccessoryManager {
 		}
 	}
 
-	/// Fills `knownNodeNums` from the store's radios, at launch (review V11 W7).
+	/// Fills `knownNodeNums` from the store's radios, at launch (review V11 W7): every device each
+	/// has connected on (`RadioDevices`, T473). What was known before that record is added to it
+	/// first: each radio's last device in the store, and the preferred radio's device, which can be
+	/// its Bluetooth peripheral when the store has its serial port.
 	func seedKnownNodeNums() async {
-		for (peripheralId, nodeNum) in await MeshPackets.shared.radioPeripheralIds() {
-			if let id = UUID(uuidString: peripheralId), knownNodeNums[id] == nil {
-				knownNodeNums[id] = nodeNum
+		let records = await MeshPackets.shared.radioConnectRecords()
+		for record in records {
+			guard record.nodeNum != 0, let id = record.peripheralId.flatMap(UUID.init(uuidString:)) else { continue }
+			RadioDevices.seed(RadioDevices.Entry(id: id, kind: storedDeviceKind(id, transport: record.transport)), for: record.nodeNum, store: radioDevicesStore)
+		}
+		let preferredNum = PreferredRadio.nodeNum
+		if preferredNum != 0, records.contains(where: { $0.nodeNum == preferredNum }), let id = UUID(uuidString: PreferredRadio.peripheralId) {
+			let transport = records.first { $0.peripheralId == PreferredRadio.peripheralId }?.transport
+			if transport != nil || UserDefaults.isPairedPeripheral(id) || isSavedManualConnection(id) {
+				RadioDevices.seed(RadioDevices.Entry(id: id, kind: storedDeviceKind(id, transport: transport)), for: preferredNum, store: radioDevicesStore)
 			}
 		}
+		for (radioNum, entries) in RadioDevices.all(store: radioDevicesStore) {
+			for entry in entries where knownNodeNums[entry.id] == nil {
+				knownNodeNums[entry.id] = radioNum
+			}
+		}
+	}
+
+	/// The kind of device `id`, a radio's device the store or the preferred radio has, by the
+	/// transport stored with it (T473). A saved manual connection is an address. With no transport,
+	/// as in a store from `main`: Bluetooth only for an id that looks like CoreBluetooth's, else
+	/// unknown, kept out of `bluetoothTarget(for:)` until it connects again.
+	private func storedDeviceKind(_ id: UUID, transport: String?) -> RadioDevices.Kind {
+		switch transport.flatMap(TransportType.init(rawValue:)) {
+		case .serial?: return .serial
+		case .tcp?: return isSavedManualConnection(id) ? .manualTCP : .tcp
+		case .ble?: return .ble
+		case nil:
+			if isSavedManualConnection(id) { return .manualTCP }
+			return RadioDevices.looksLikeBluetoothId(id) ? .ble : .unknown
+		}
+	}
+
+	private func isSavedManualConnection(_ id: UUID) -> Bool {
+		ManualConnectionList.shared.connectionsList.contains { $0.id == id }
 	}
 
 	/// After the store was cleared or replaced (Clear App Data, a backup restore): the radios it
@@ -242,6 +276,10 @@ extension AccessoryManager {
 			}
 			radioRemoved.send(RadioRemoval(nodeNum: radio, deviceIds: deviceIds))
 			RadioRenumbers.forget(radio)
+		}
+		// The devices each radio connected on go with it (T473).
+		for radio in Set(RadioDevices.all(store: radioDevicesStore).keys).subtracting(stored) where !isRadioConnected(nodeNum: radio) {
+			RadioDevices.forget(radio, store: radioDevicesStore)
 		}
 		await seedKnownNodeNums()
 	}
@@ -270,7 +308,7 @@ extension AccessoryManager {
 			// It reboots: the one window keeps it for a while, as after a drop (T472).
 			noteFirstPlaceEmptied()
 		}
-		guard reconnectsEveryRadio || device.id.uuidString != PreferredRadio.peripheralId, !isRadioConnected(device.id) else { return }
+		guard reconnectsEveryRadio || !isPreferredRadiosDevice(device.id), !isRadioConnected(device.id) else { return }
 		scheduleAdditionalRadioReconnect(device)
 	}
 
@@ -318,8 +356,8 @@ extension AccessoryManager {
 	/// for automatic attempts and for a radio discovery doesn't list; otherwise a user's tap waits
 	/// as long as the transport does. Throws when a radio alongside didn't connect,
 	/// `NoRadioToJoinError` when the radio it was to join went before its turn, or the first
-	/// radio's place emptied meanwhile.
-	func connectAdditionalRadio(_ device: Device, connectTimeout: Duration? = nil) async throws {
+	/// radio's place emptied meanwhile. `start` says who asked: a wait on its own (T473), or the user.
+	func connectAdditionalRadio(_ device: Device, connectTimeout: Duration? = nil, startedBy start: ConnectStart = .user) async throws {
 		let takesFirstPlace = !hasRadioToJoin || (firstPlaceIsEmpty && !isOtherDeviceOfConnectedRadio(device))
 		if hasRadioToJoin {
 			guard !isRadioConnected(device.id) else {
@@ -334,11 +372,11 @@ extension AccessoryManager {
 			defer {
 				if firstConnectClaim == device.id { firstConnectClaim = nil }
 			}
-			try await connect(to: device, connectTimeout: connectTimeout)
+			try await connect(to: device, connectTimeout: connectTimeout, startedBy: start)
 			return
 		}
 		Logger.transport.notice("🔗➕ [Additional] Connecting \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)) alongside \(self.activeConnection?.device.name ?? "?", privacy: .public)")
-		try await connect(to: device, asFirst: false, connectTimeout: connectTimeout)
+		try await connect(to: device, asFirst: false, connectTimeout: connectTimeout, startedBy: start)
 		Logger.transport.info("🔗➕ [Additional] \(device.name, privacy: .public) connected; \(self.connectedRadioCount) radios connected")
 	}
 
@@ -568,6 +606,116 @@ extension AccessoryManager {
 
 	// MARK: - Reconnect (T063, review V45-2, T472)
 
+	/// Brings back radio `radio`, by default the one known on `device`, on every device it has
+	/// connected on (T473): a wait on `device` (`waitToReconnect(on:)`), and one on each other device
+	/// it's remembered on (`RadioDevices`), its Bluetooth peripheral once its USB cable is out, say.
+	/// Whichever discovery sees first connects it; the others hold while it connects
+	/// (`isRadioConnecting`) and end once it's connected (`endOtherWaits`). On a serial port or a
+	/// manual TCP address only the radio there counts, once it reports its number (W-03). Not on any
+	/// of its devices once its pairing was lost this session (T462). Which devices it waits on is
+	/// logged when that changes; macOS keeps the line.
+	func scheduleAdditionalRadioReconnect(_ device: Device, radio: Int64? = nil) {
+		let radioNum = radio ?? device.num ?? knownNodeNums[device.id]
+		if let radioNum, !reconnectSuspendedRadios.contains(device.id), isPairingLost(ofRadio: radioNum) {
+			Logger.transport.info("🔗🔁 [Additional] Not bringing back \(device.name, privacy: .public): its pairing was lost on another device it's known by")
+			return
+		}
+		let waitsBefore = radioNum.map { waitedDevices(of: $0) } ?? []
+		waitToReconnect(on: device)
+		guard let radioNum, !reconnectSuspendedRadios.contains(device.id), !isRadioConnected(nodeNum: radioNum) else { return }
+		for other in reconnectDevices(ofRadio: radioNum, name: device.name) where other.id != device.id && !isRadioConnected(other.id) {
+			if knownNodeNums[other.id] == nil {
+				knownNodeNums[other.id] = radioNum
+			}
+			waitToReconnect(on: other)
+		}
+		let waits = waitedDevices(of: radioNum)
+		guard waits.count > 1, waits != waitsBefore else { return }
+		let name = knownRadios.first { $0.nodeNum == radioNum }?.name ?? device.name
+		Logger.transport.notice("🔗🔁 [Additional] \(name, privacy: .public) (\(radioNum.toHex(), privacy: .public)) waits to come back on every device it has connected on: \(self.waitedDevicesDescription(of: radioNum), privacy: .public)")
+	}
+
+	/// The devices radio `radioNum` waits on, in a fixed order.
+	func waitedDevices(of radioNum: Int64) -> [UUID] {
+		RadioDeviceIds.devices(of: radioNum, among: additionalRadioReconnects.keys, nodeNums: knownNodeNums)
+	}
+
+	/// The devices radio `radioNum` waits on, each with how it reaches the radio, for the log (T473).
+	func waitedDevicesDescription(of radioNum: Int64) -> String {
+		let kinds = Dictionary(RadioDevices.devices(of: radioNum, store: radioDevicesStore).map { ($0.id, $0.kind.rawValue) }) { first, _ in first }
+		return waitedDevices(of: radioNum).map { "\($0.uuidString) (\(kinds[$0] ?? "unrecorded"))" }.joined(separator: ", ")
+	}
+
+	/// The devices radio `radioNum` can come back on, one for each it has connected on
+	/// (`RadioDevices`), the last one first (T473): as discovery lists it, or a saved manual
+	/// connection; else by its id, which a Bluetooth connect resolves without a scan and discovery's
+	/// sighting of a serial port or a Bonjour service matches. Not a manual TCP address that's no
+	/// longer saved.
+	func reconnectDevices(ofRadio radioNum: Int64, name: String) -> [Device] {
+		RadioDevices.devices(of: radioNum, store: radioDevicesStore).compactMap { entry -> Device? in
+			if let listed = devices.first(where: { $0.id == entry.id }) ?? recentlyDiscoveredDevices[entry.id] {
+				return listed
+			}
+			if let manual = ManualConnectionList.shared.connectionsList.first(where: { $0.id == entry.id }) {
+				return manual
+			}
+			guard entry.kind != .manualTCP else { return nil }
+			// Of an unknown kind, as a port, the safer guess: discovery lists it as it is before it's
+			// connected.
+			return Device(id: entry.id, name: name, transportType: entry.kind.transport ?? .serial, identifier: entry.id.uuidString, num: radioNum)
+		}
+	}
+
+	/// Radio `radioNum` is connecting, or claimed for a connect as the first radio, on a device
+	/// other than `deviceId` (T473): a wait on another device it's known by that saw it first, or the
+	/// user's Connect. By the radio on each device (`radioNumsNow`); on a serial port or a manual TCP
+	/// address whose radio hasn't reported its number yet, the one last known there, so its other
+	/// waits hold until it does rather than connect it twice.
+	func isRadioConnecting(_ radioNum: Int64, onDeviceOtherThan deviceId: UUID?) -> Bool {
+		let nums = radioNumsNow
+		// Not once a try there has failed or found another radio, while it ends (T473).
+		return Set(connectAttempts.keys).union([firstConnectClaim].compactMap { $0 })
+			.contains { $0 != deviceId && !isLeftAlone($0) && (nums[$0] ?? knownNodeNums[$0]) == radioNum }
+	}
+
+	/// Nothing connects serial port or manual TCP address `device` on its own until it's unplugged
+	/// and plugged in again (`devicesLeftUntilLost`, `isLeftAlone`, T473): an automatic connect there
+	/// ended before a radio answered, or the radio that did may not connect on its own. Kept with
+	/// the identity of the plug-in that was tried (`Device.plugIdentity`). A radio's wait on it holds
+	/// meanwhile, and its waits on other devices don't hold for it.
+	func leaveUntilLost(_ device: Device) {
+		if let identity = device.plugIdentity ?? devices.first(where: { $0.id == device.id })?.plugIdentity {
+			leftAlonePlugIdentities[device.id] = identity
+		}
+		guard devicesLeftUntilLost.insert(device.id).inserted else { return }
+		objectWillChange.send()
+		Logger.transport.notice("🔗🔁 [Additional] Nothing to connect on its own on \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)); not tried on its own again until it's unplugged or gone (T473)")
+	}
+
+	/// Whether radio `radioNum`, which answered an automatic connect on a serial port or manual TCP
+	/// address, may connect there (T473): the radio the connect was for (`expected`), or another of
+	/// the user's radios (`knownRadios`, or the store's before they're loaded), the same radio
+	/// renumbered by a firmware update included (by its hardware id, `hardwareId`); not a radio the
+	/// user disconnected (`radiosDisconnectedByUser`), which stays off until Connect, nor a stranger's.
+	func mayConnectOnItsOwn(_ radioNum: Int64, for expected: Int64?, hardwareId: Data) async -> Bool {
+		let disconnected = UserDefaults.standard.radiosDisconnectedByUser
+		var radios = Set(knownRadios.map(\.nodeNum))
+		if !knownRadiosLoaded {
+			radios.formUnion(await MeshPackets.shared.radiosConnectedWithThisVersion().map(\.nodeNum))
+		}
+		let isUsers = { (num: Int64) in !disconnected.contains(num) && (num == expected || radios.contains(num)) }
+		if isUsers(radioNum) { return true }
+		guard !hardwareId.isEmpty, let stored = await MeshPackets.shared.radioNum(hardwareId: hardwareId), stored != radioNum else { return false }
+		return isUsers(stored)
+	}
+
+	/// Radio `radioNum`'s pairing was lost this session, or a PIN this platform can't enter stopped
+	/// it, on any device it's known by (T462): nothing brings it back on its own on any of them, as
+	/// with one radio (T473).
+	func isPairingLost(ofRadio radioNum: Int64) -> Bool {
+		reconnectSuspendedRadios.contains { knownNodeNums[$0] == radioNum }
+	}
+
 	/// Brings back a radio as `main` brings back its radio: it connects when discovery lists it,
 	/// alongside the connected radios, or as the first radio when there's none to join or the first
 	/// radio's place is empty after a drop (`firstPlaceIsEmpty`), until it's back or the user
@@ -577,8 +725,9 @@ extension AccessoryManager {
 	/// A connect that fails tries again a moment later while discovery still lists it, as `main`'s
 	/// restarted discovery reports the radios it knows again. Nothing connects while automatic
 	/// connecting is off, as on `main`, nor once its pairing is lost (`reconnectSuspendedRadios`).
-	/// It ends once its radio is connected on any device it's known by (W-03).
-	func scheduleAdditionalRadioReconnect(_ device: Device) {
+	/// It ends once its radio is connected on any device it's known by (W-03). One wait per device:
+	/// `scheduleAdditionalRadioReconnect` starts one on each device of the radio (T473).
+	private func waitToReconnect(on device: Device) {
 		guard additionalRadioReconnects[device.id] == nil else { return }
 		guard !reconnectSuspendedRadios.contains(device.id) else {
 			Logger.transport.info("🔗🔁 [Additional] Not bringing back \(device.name, privacy: .public): its pairing was lost")
@@ -621,13 +770,19 @@ extension AccessoryManager {
 					Logger.transport.info("🔗🔁 [Additional] \(device.name, privacy: .public) is connected another way; its wait on \(device.id.uuidString, privacy: .public) ends")
 					return
 				}
-				if !self.devices.contains(where: { $0.id == device.id }) || !UserDefaults.autoconnectOnDiscovery {
+				// A serial port or manual TCP address left alone waits until it's lost and found again,
+				// unplugged and back, say (T473).
+				if !self.devices.contains(where: { $0.id == device.id }) || !UserDefaults.autoconnectOnDiscovery || self.isLeftAlone(device.id) {
 					guard await nextSighting.next() != nil else { return }
 				}
 				guard !Task.isCancelled, let thisLoop = handle.task, self.additionalRadioReconnects[device.id] == thisLoop else { return }
 				if self.activeConnection?.device.id == device.id || self.additionalRadios[device.id] != nil { return }
 				guard UserDefaults.autoconnectOnDiscovery else {
 					hold("Automatically Connect is off in App Settings")
+					continue
+				}
+				guard !self.isLeftAlone(device.id) else {
+					hold("nothing there it may connect on its own answered; tried again once it's unplugged and back")
 					continue
 				}
 				// As discovery knows it now: a TCP radio's current address, say.
@@ -644,13 +799,15 @@ extension AccessoryManager {
 				// first place (T472).
 				var pause = Self.reconnectRetryPause
 				// A connect of it that's running (as the first radio, or the user's) is waited for
-				// rather than ending the loop, so one that fails is tried again (review V13 Z1).
-				if self.connectAttempts[device.id] == nil {
+				// rather than ending the loop, so one that fails is tried again (review V13 Z1). So is
+				// one on another device it's known by: its wait there saw it first, say (T473).
+				let connectingElsewhere = radioNum.map { self.isRadioConnecting($0, onDeviceOtherThan: device.id) } ?? false
+				if self.connectAttempts[device.id] == nil, !connectingElsewhere {
 					if self.mayConnectAsFirst(target) {
 						lastHold = nil
 						// No radio left for it to join (review V13 Z1), or the first radio's place
 						// empty after a drop (T472): it comes back as the first radio.
-						await self.connectAsFirst(target)
+						await self.connectAsFirst(target, radio: radioNum)
 						if self.activeConnection?.device.id == device.id { return }
 						if self.radioConnectErrors[device.id] != nil {
 							pause = Self.reconnectFailurePause
@@ -659,7 +816,7 @@ extension AccessoryManager {
 						if self.canConnectAnotherRadio {
 							lastHold = nil
 							do {
-								try await self.connectAdditionalRadio(target, connectTimeout: Self.additionalReconnectTimeout)
+								try await self.connectAdditionalRadio(target, connectTimeout: Self.additionalReconnectTimeout, startedBy: .automatic(radio: radioNum))
 								// A drop as its connect was ending disconnected it again, and left
 								// bringing it back to this loop (T462).
 								if self.additionalRadios[device.id] != nil {
@@ -682,7 +839,7 @@ extension AccessoryManager {
 						hold(self.reasonNotConnectingAsFirst(target))
 					}
 				} else {
-					hold("a connect of it is running")
+					hold(self.connectAttempts[device.id] != nil ? "a connect of it is running" : "it's connecting on another device it's known by")
 				}
 				try? await Task.sleep(for: pause)
 			}
@@ -739,7 +896,8 @@ extension AccessoryManager {
 	/// Automatically Connect was turned on or off in App Settings (T470). Off, the reconnect loops
 	/// wait on without connecting and their radios read as off, with Connect (`bringsRadiosBack`).
 	/// On again, what discovery lists now connects, as when discovery first sees it: with one
-	/// radio, the preferred radio, as discovery's own auto-connect would; otherwise every wait whose
+	/// radio, the preferred radio, on any of its devices listed, as discovery's own auto-connect
+	/// would (T473); otherwise every wait whose
 	/// radio is listed is woken, and the first to connect takes the first place, the others join it
 	/// (T472). The others go on waiting to be seen; scanning starts again if it stopped while nothing
 	/// could connect the first radio. The views and the radio shown follow either way.
@@ -751,7 +909,7 @@ extension AccessoryManager {
 		if !isSwitchingDevices, awaitsFirstRadio || !additionalRadioReconnects.isEmpty {
 			startDiscovery()
 		}
-		if !isSwitchingDevices, awaitsFirstRadio, let preferred = devices.first(where: { $0.id.uuidString == PreferredRadio.peripheralId }) {
+		if !isSwitchingDevices, awaitsFirstRadio, let preferred = preferredRadioDeviceFound() {
 			connectToPreferredDevice(device: preferred)
 			return
 		}
@@ -762,14 +920,16 @@ extension AccessoryManager {
 
 	/// After a connect of radio `deviceId` ended with a lost bond or a PIN this platform can't
 	/// enter, which no retry fixes: nothing brings it back on its own for the rest of the app
-	/// session (T462). Its reconnect loop ends: its entry goes, not cancelled, since the loop may
-	/// be the task running that connect. The user can still connect it.
+	/// session (T462), on any device it's known by (T473). Its reconnect loops end: their entries
+	/// go, not cancelled, since one may be the task running that connect. The user can still
+	/// connect it.
 	func suspendAutomaticReconnect(of deviceId: UUID) {
 		reconnectSuspendedRadios.insert(deviceId)
-		if additionalRadioReconnects[deviceId] != nil {
-			additionalRadioReconnects.removeValue(forKey: deviceId)
+		let others = knownNodeNums[deviceId].map { waitedDevices(of: $0) } ?? []
+		for waitId in Set(others).union([deviceId]) {
+			additionalRadioReconnects.removeValue(forKey: waitId)
+			radioSightings.removeValue(forKey: waitId)?.finish()
 		}
-		radioSightings.removeValue(forKey: deviceId)?.finish()
 	}
 
 	/// A reconnect loop's own task, set as it's created.
@@ -808,7 +968,8 @@ extension AccessoryManager {
 	/// radio's place empty (`firstPlaceIsEmpty`), as the first radio (review V13 Z1, V45-3, T472),
 	/// bounded as its other connects are. Whichever radio discovery sees first takes the first
 	/// place; the others join it. A connect that fails leaves its reconnect loop to try again.
-	func connectAsFirst(_ device: Device) async {
+	/// Started on its own, for `radio` when it's known (T473).
+	func connectAsFirst(_ device: Device, radio: Int64? = nil) async {
 		// Claimed before any wait: two waits seeing their radios at once would otherwise both start a
 		// connect as the first radio, and one would fail as "Already connected".
 		guard mayConnectAsFirst(device) else { return }
@@ -819,7 +980,7 @@ extension AccessoryManager {
 		}
 		Logger.transport.notice("🔗🔁 [Additional] \(why, privacy: .public): connecting \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)) as the first radio")
 		do {
-			try await connect(to: device, connectTimeout: Self.additionalReconnectTimeout)
+			try await connect(to: device, connectTimeout: Self.additionalReconnectTimeout, startedBy: .automatic(radio: radio))
 		} catch {
 			// Mostly refused before its steps ran ("Already connected to a device", say): a failure
 			// in the steps is logged by `connect` itself. Kept by macOS (T469).
@@ -838,9 +999,10 @@ extension AccessoryManager {
 
 	/// Every one of the user's radios that the user hasn't disconnected (`MyInfoEntity.autoConnect`)
 	/// and isn't connected waits for discovery to see it (review V45-3), as `main`'s radio does at
-	/// launch: with no radio connected the first one seen connects as the first radio, the others
-	/// alongside. With several radios the preferred radio waits as the others do, and none waits for
-	/// another (T472); with one, it comes back through discovery's own auto-connect, as on `main`.
+	/// launch, on every device it has connected on (T473): with no radio connected the first one seen
+	/// connects as the first radio, the others alongside. With several radios the preferred radio
+	/// waits as the others do, and none waits for another (T472); with one, it comes back through
+	/// discovery's own auto-connect, as on `main`, on any of its devices.
 	/// With a radio connected, a wait already running for a radio discovery lists connects it now
 	/// (T471). Once the store is ready and the radios were remembered once (`rememberedRadiosMigration`).
 	func awaitRememberedRadios() async {
@@ -855,22 +1017,32 @@ extension AccessoryManager {
 		let preferredId = PreferredRadio.peripheralId
 		var radios: [String] = []
 		for radio in remembered {
-			guard everyRadio || radio.peripheralId != preferredId else {
+			guard everyRadio || !isPreferredRadio(radio.nodeNum, peripheralId: radio.peripheralId) else {
 				radios.append("\(radio.name) (\(radio.nodeNum.toHex()), \(radio.peripheralId), \(radio.transport.rawValue)): the preferred radio, which discovery connects")
 				continue
 			}
-			guard let device = device(for: radio) ?? placeholderDevice(for: radio), !isRadioConnected(device.id) else {
+			// It waits on every device it has connected on (T473), from the last one that's free: not
+			// a serial port another radio is connected on now, say.
+			let stored = device(for: radio) ?? placeholderDevice(for: radio)
+			let candidates = reconnectDevices(ofRadio: radio.nodeNum, name: radio.name) + [stored].compactMap { $0 }
+			guard !isRadioConnecting(radio.nodeNum, onDeviceOtherThan: nil), let device = candidates.first(where: { !isRadioConnected($0.id) }) else {
 				radios.append("\(radio.name) (\(radio.nodeNum.toHex()), \(radio.peripheralId), \(radio.transport.rawValue)): connecting or without a device id")
 				continue
 			}
-			let hadWait = additionalRadioReconnects[device.id] != nil
-			scheduleAdditionalRadioReconnect(device)
+			var hadWaits = Set(waitedDevices(of: radio.nodeNum))
+			if additionalRadioReconnects[device.id] != nil {
+				hadWaits.insert(device.id)
+			}
+			scheduleAdditionalRadioReconnect(device, radio: radio.nodeNum)
 			// A wait parked while Automatically Connect was off, for a radio discovery lists, joins the
 			// radio connected now (T471): serial and Bonjour TCP report a radio found only once.
-			if hadWait, hasRadioToJoin, devices.contains(where: { $0.id == device.id }) {
-				radioSeen(device.id)
+			if hasRadioToJoin {
+				for waitId in hadWaits.sorted(by: { $0.uuidString < $1.uuidString }) where devices.contains(where: { $0.id == waitId }) {
+					radioSeen(waitId)
+				}
 			}
-			let wait = additionalRadioReconnects[device.id] != nil ? "waits for discovery to see it" : "not waited for, its pairing was lost"
+			let wait = additionalRadioReconnects[device.id] != nil
+				? "waits for discovery to see it on \(waitedDevicesDescription(of: radio.nodeNum))" : "not waited for, its pairing was lost"
 			radios.append("\(radio.name) (\(radio.nodeNum.toHex()), \(radio.peripheralId), \(radio.transport.rawValue)): \(wait)")
 		}
 		// The user's other radios: ones the user disconnected, which only Connect brings back (W-02).
@@ -879,7 +1051,7 @@ extension AccessoryManager {
 		let accountedFor = Set(remembered.map(\.nodeNum)).union(connectedNums)
 		for record in await MeshPackets.shared.radioConnectRecords() {
 			let radioNum = record.nodeNum
-			guard radioNum != 0, let peripheralId = record.peripheralId, !peripheralId.isEmpty, everyRadio || peripheralId != preferredId,
+			guard radioNum != 0, let peripheralId = record.peripheralId, !peripheralId.isEmpty, everyRadio || !isPreferredRadio(radioNum, peripheralId: peripheralId),
 				  knownRadios.contains(where: { $0.nodeNum == radioNum }), !accountedFor.contains(radioNum), !isRadioConnected(nodeNum: radioNum) else { continue }
 			let name = knownRadios.first { $0.nodeNum == radioNum }?.name ?? radioNum.toHex()
 			radios.append("\(name) (\(radioNum.toHex()), \(peripheralId), \(record.transport ?? "no transport")): disconnected by the user, not brought back until Connect")

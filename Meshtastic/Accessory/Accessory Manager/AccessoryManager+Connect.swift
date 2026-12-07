@@ -23,6 +23,17 @@ struct NoRadioToJoinError: LocalizedError {
 	}
 }
 
+/// Who started a connect (T473).
+enum ConnectStart: Equatable {
+	/// The user: Connect, Add a Radio, a pick of a radio. Whatever radio answers connects.
+	case user
+	/// The app on its own, bringing back `radio` when it's known: a wait, or with one radio
+	/// discovery's auto-connect of the preferred radio. On a serial port or a manual TCP address only
+	/// that radio, or another of the user's radios the user hasn't disconnected, connects
+	/// (`mayConnectOnItsOwn`).
+	case automatic(radio: Int64?)
+}
+
 /// One run of the connect steps for one radio (feature 022, T070). Holds the session Step 1
 /// makes, so every later step works on that radio's session and connection rather than on
 /// the first radio's.
@@ -54,6 +65,12 @@ final class ConnectAttempt {
 	/// Whether radios other than the backfill owner had observations before this radio's first
 	/// packet, for the backfill before it joins (T230). Nil when no backfill owner is set.
 	var othersObservedBeforeJoin: Bool?
+	/// The user's, or the app's own (T473).
+	var start: ConnectStart = .user
+	/// Started on its own, on a serial port or manual TCP address, it found a radio there it may not
+	/// connect on its own (`mayConnectOnItsOwn`): its link went, and nothing is recorded for that
+	/// radio, not even why it failed (T473).
+	var isRefused = false
 
 	init(device: Device, isFirst: Bool = true) {
 		self.device = device
@@ -82,7 +99,8 @@ extension AccessoryManager {
 		refreshDeviceHardwareFromAPI: Bool = false,
 		retries: Int? = nil,
 		asFirst: Bool = true,
-		connectTimeout: Duration? = nil
+		connectTimeout: Duration? = nil,
+		startedBy start: ConnectStart = .user
 	) async throws {
 		Logger.transport.notice("AccessoryManager.connect(to: \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)), withConnection: \(withConnection != nil), wantConfig: \(wantConfig), wantDatabase: \(wantDatabase), versionCheck: \(versionCheck), refreshDeviceHardwareFromAPI: \(refreshDeviceHardwareFromAPI), first: \(asFirst))")
 		// A radio writes to the store as soon as it connects; older data is brought in first.
@@ -116,6 +134,7 @@ extension AccessoryManager {
 		}
 
 		let attempt = ConnectAttempt(device: device, isFirst: asFirst)
+		attempt.start = start
 		connectAttempts[device.id] = attempt
 		// Connected when iOS ended the app in the background: one of these that drops is looked for
 		// there (T472).
@@ -254,6 +273,8 @@ extension AccessoryManager {
 				endOtherWaits(ofRadioOn: device)
 			}
 			clearConnectErrors(of: device)
+			// Connected, by the user's Connect, say: tried on its own again (T473).
+			stopLeavingAlone(device.id)
 			// Connected in the background: if it drops there, it's looked for there (T472).
 			if isInBackgroundForScanning, let radioNum = radioNumsNow[device.id] ?? device.num, radioNum != 0 {
 				radiosConnectedWhenBackgrounded.insert(radioNum)
@@ -273,24 +294,34 @@ extension AccessoryManager {
 			attempt.stepper = nil
 			try await self.cleanUpAfterFailedConnect(attempt)
 			let cancelledByUser = attempt.isCancelled || (attempt.isFirst && connectCancelGeneration != cancelGeneration)
+			// Started on its own on a serial port or manual TCP address, it ended before a radio
+			// answered there, or the one that did may not connect on its own: nothing tries the device
+			// on its own again until it's unplugged (T473).
+			if case .automatic = attempt.start, RadioDeviceIds.isByAddress(device), !cancelledByUser,
+			   attempt.isRefused || attempt.session?.hasReportedNodeNum != true {
+				leaveUntilLost(device)
+			}
 			// Its row says why, the first radio's too (T472). Not after the user's Disconnect or
-			// Remove, which cancelled it.
-			if !cancelledByUser {
+			// Remove, which cancelled it, nor for a radio refused on its own, which is left alone.
+			let leftAlone = cancelledByUser || attempt.isRefused
+			if !leftAlone {
 				radioConnectErrors[device.id] = error
 			}
 			// With several radios, one of the user's radios whose connect failed, not by the user's
 			// Disconnect or Remove, waits for discovery to see it again, as one that dropped does
 			// (T472), unless it's connected on another device it's known by. A wait running this
 			// connect goes on as it is.
-			if reconnectsEveryRadio, !cancelledByUser, !otaInProgress, !deviceIdsBeingRemoved.contains(device.id), !(appState?.isDatabaseResetting ?? false),
+			if reconnectsEveryRadio, !leftAlone, !otaInProgress, !deviceIdsBeingRemoved.contains(device.id), !(appState?.isDatabaseResetting ?? false),
 			   let radioNum = radioNumsNow[device.id] ?? device.num, knownRadios.contains(where: { $0.nodeNum == radioNum }), !isRadioConnected(nodeNum: radioNum) {
-				scheduleAdditionalRadioReconnect(device)
+				scheduleAdditionalRadioReconnect(device, radio: radioNum)
 			}
 			guard attempt.isFirst else {
 				// The caller (the reconnect loop, the Connect tab) decides what to do next.
 				throw error
 			}
-			self.lastConnectionError = error
+			if !attempt.isRefused {
+				self.lastConnectionError = error
+			}
 			if self.connectionStepper === failedStepper {
 				self.connectionStepper = nil
 			}

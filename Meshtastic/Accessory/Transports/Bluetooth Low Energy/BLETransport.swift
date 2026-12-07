@@ -836,7 +836,8 @@ actor BLETransport: Transport {
 			?? peripherals.first
 	}
 
-	/// The node number of the radio on `peripheralId`, from its `MyInfoEntity`. Before this
+	/// The node number of the radio on `peripheralId`, from its `MyInfoEntity`, or else from the
+	/// devices each radio has connected on (`RadioDevices`). Before this
 	/// feature every restore assumed the preferred radio; with several radios that's only true
 	/// for one of them.
 	@MainActor
@@ -846,6 +847,11 @@ actor BLETransport: Transport {
 		descriptor.fetchLimit = 1
 		if let myNodeNum = (try? PersistenceController.shared.context.fetch(descriptor))?.first?.myNodeNum, myNodeNum != 0 {
 			return myNodeNum
+		}
+		// Connected over TCP since, the store has that device: every one it has connected on is
+		// remembered (T473).
+		if let radioNum = RadioDevices.radio(of: peripheralId, store: AccessoryManager.shared.radioDevicesStore) {
+			return radioNum
 		}
 		guard idString == PreferredRadio.peripheralId, PreferredRadio.nodeNum != 0 else { return nil }
 		return PreferredRadio.nodeNum

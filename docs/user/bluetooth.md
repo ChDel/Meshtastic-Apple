@@ -112,7 +112,7 @@ With more than one radio connected, the passphrase sheet and the update screen s
 
 ### Reconnecting
 
-Every radio you've connected is remembered. If it drops out of range or restarts, the app reconnects it as soon as it sees it again, and its window keeps showing it meanwhile. On iPhone and iPad, when the radio the app connected first drops and isn't back within a minute, the window shows another connected radio until it is, if you haven't picked one. When you open the app, all of your radios reconnect as the app sees them, each on its own: no radio waits for another, and whichever connects first simply connects first. Radios connect one after another, a few seconds each, as the app sets each one up in turn.
+Every radio you've connected is remembered. If it drops out of range or restarts, the app reconnects it as soon as it sees it again, and its window keeps showing it meanwhile. The app remembers every way you've connected each radio, over Bluetooth, USB and the network, and reconnects it whichever way it sees it first, with a single radio too: a radio you plugged in by USB comes back over Bluetooth once you unplug it, when it's in range. On a USB port, the app connects on its own only the radio you used there, or another of your radios you haven't disconnected, which connects as itself. Anything else plugged into that port is left alone: a radio you disconnected, someone else's radio, or a device that isn't a radio. The app then doesn't try that port again until you unplug it and plug it back in, which it notices even if it wasn't looking for radios at the time. The same goes for your own radio if it doesn't answer in time, for example while another app has the port open. **Connect** still connects whatever radio is there. On iPhone and iPad, when the radio the app connected first drops and isn't back within a minute, the window shows another connected radio until it is, if you haven't picked one. When you open the app, all of your radios reconnect as the app sees them, each on its own: no radio waits for another, and whichever connects first simply connects first. Radios connect one after another, a few seconds each, as the app sets each one up in turn.
 
 Choosing **Disconnect** on a radio stops this until you press **Connect** on it again, also after you quit and reopen the app, with a single radio too.
 
@@ -127,11 +127,11 @@ If iOS closes the app in the background while Bluetooth radios are connected, it
 A radio that isn't connected says what's happening to it:
 
 - **Connecting…** while the app is connecting it, with the attempt number when it tries again. **Disconnect** stops it.
-- **Not seen yet** while the app waits to see it nearby, to reconnect it.
+- **Not seen yet** while the app waits to see it nearby, any way you've connected it, to reconnect it.
 - **Couldn't connect**, with the reason, when its last connect failed. The app tries again when it sees the radio.
 - **Not connected** when you disconnected it, or when automatic connecting is turned off.
 
-**Connect** connects the radio now, over Bluetooth or the network, also another way than it was connected before. A Bluetooth radio the app hasn't seen yet is connected by the identifier your device knows it by, as soon as it's in range, for up to 20 seconds. A radio last connected at a saved manual connection is connected at that address. A radio last connected over USB, or found on the network, needs to be seen first; until then **Connect** isn't available.
+**Connect** connects the radio now, over Bluetooth or the network, also another way than it was connected before. A radio you've connected over Bluetooth that the app hasn't seen yet is connected by the identifier your device knows it by, as soon as it's in range, for up to 20 seconds, also when you've connected it over USB or the network since. A radio last connected at a saved manual connection is connected at that address. A radio never connected over Bluetooth, last connected over USB or found on the network, needs to be seen first; until then **Connect** isn't available.
 
 On the Mac, the radio's window stays open after **Disconnect**. The Connect window lists **Your Radios**, connected or not, each with **Open**, and the **Radios** menu lists them too. macOS reopens the radio windows that were open when you quit.
 

@@ -25,6 +25,11 @@ struct Device: Identifiable, Hashable, Codable, CustomStringConvertible {
 	var connectionState: ConnectionState
 	var wasRestored: Bool = false
 	var isManualConnection: Bool = false
+	/// A serial port's identity on this plug-in, as discovery reports it: the IORegistry entry ID
+	/// of its serial service, new on every plug-in, and the USB serial number of what's plugged in
+	/// (`SerialTransport`). Another one means the port was unplugged and plugged in again, or holds
+	/// something else now (T473). Nil for other devices.
+	var plugIdentity: String?
 	
 	init(id: UUID, name: String, transportType: TransportType, identifier: String, connectionState: ConnectionState = .disconnected, rssi: Int? = nil, num: Int64? = nil, wasRestored: Bool = false, isManualConnection: Bool = false) {
 		self.id = id

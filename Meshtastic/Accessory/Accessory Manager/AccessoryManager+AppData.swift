@@ -36,6 +36,7 @@ extension AccessoryManager {
 			UserDefaults.setServiceRadio(0, for: service)
 		}
 		RadioRenumbers.forgetAll()
+		RadioDevices.forgetAll(store: radioDevicesStore)
 		// No radio is the user's any more, nor disconnected by the user (T472).
 		UserDefaults.standard.radiosDisconnectedByUser = []
 		await forgetRadiosNotInStore()

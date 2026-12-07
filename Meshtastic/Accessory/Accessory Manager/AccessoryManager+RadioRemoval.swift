@@ -54,6 +54,8 @@ extension AccessoryManager {
 	/// radio (review V12 Y3), so the next launch doesn't wait for this one.
 	func disconnectAfterFactoryReset(_ radioNum: Int64) async {
 		await takeRadioOffline(radioNum, reconnect: false)
+		// Its bonds are gone: the devices it connected on are forgotten too (T473).
+		RadioDevices.forget(radioNum, store: radioDevicesStore)
 		guard activeConnection == nil, PreferredRadio.nodeNum == radioNum else { return }
 		if !userRequestedConnectionCancellation {
 			try? await disconnect()
@@ -134,6 +136,8 @@ extension AccessoryManager {
 		radioRemoved.send(RadioRemoval(nodeNum: radioNum, deviceIds: ownDevices))
 		// A renumber recorded for it doesn't name it any more (W-03).
 		RadioRenumbers.forget(radioNum)
+		// Nor the devices it connected on (T473).
+		RadioDevices.forget(radioNum, store: radioDevicesStore)
 		// Nor the user's Disconnect: Remove forgets the radio (T472).
 		UserDefaults.standard.noteRadio(radioNum, disconnectedByUser: false)
 		// Handed on before its data is cleaned up, so what's kept goes to the new preferred radio

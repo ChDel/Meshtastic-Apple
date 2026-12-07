@@ -22,6 +22,8 @@ class SerialTransport: Transport {
 	let supportsManualConnection = false
 
 	var portsAlreadyNotified = [String]()
+	/// Each notified port's identity on its plug-in (`Device.plugIdentity`), by path.
+	var notifiedPlugIdentities = [String: String]()
 	var discoveryTask: Task<Void, Never>?
 	
 	func discoverDevices() -> AsyncStream<DiscoveryEvent> {
@@ -31,23 +33,31 @@ class SerialTransport: Transport {
 				while !Task.isCancelled {
 					let ports = self.getSerialPorts()
 					for port in ports {
-						let id = port.toUUIDFormatHash()
-						if !portsAlreadyNotified.contains(port) {
-							Logger.transport.info("🔱 [Serial] Port \(port, privacy: .public) found.")
-							let newDevice = Device(id: id,
-												   name: port.components(separatedBy: "/").last ?? port,
+						let id = port.path.toUUIDFormatHash()
+						// Found, or unplugged and plugged in again between two looks: it's reported
+						// again with its new identity (T473).
+						if !portsAlreadyNotified.contains(port.path) || notifiedPlugIdentities[port.path] != port.plugIdentity {
+							Logger.transport.info("🔱 [Serial] Port \(port.path, privacy: .public) found (\(port.plugIdentity, privacy: .public)).")
+							var newDevice = Device(id: id,
+												   name: port.path.components(separatedBy: "/").last ?? port.path,
 												transportType: .serial,
-												identifier: port)
+												identifier: port.path)
+							newDevice.plugIdentity = port.plugIdentity
 							cont.yield(.deviceFound(newDevice))
-							portsAlreadyNotified.append(port)
+							if !portsAlreadyNotified.contains(port.path) {
+								portsAlreadyNotified.append(port.path)
+							}
+							notifiedPlugIdentities[port.path] = port.plugIdentity
 						}
 					}
-					for knownPort in portsAlreadyNotified where !ports.contains(knownPort) {
+					let paths = ports.map(\.path)
+					for knownPort in portsAlreadyNotified where !paths.contains(knownPort) {
 						// Previosuly seen port is no longer available
 						Logger.transport.info("🔱 [Serial] Port \(knownPort, privacy: .public) is no longer connected.")
 						let uuid = knownPort.toUUIDFormatHash()
 						cont.yield(.deviceLost(uuid))
 						portsAlreadyNotified.removeAll(where: {$0 == knownPort})
+						notifiedPlugIdentities.removeValue(forKey: knownPort)
 					}
 					try? await Task.sleep(for: .seconds(5))
 				}
@@ -56,6 +66,7 @@ class SerialTransport: Transport {
 				self.discoveryTask?.cancel()
 				self.discoveryTask = nil
 				self.portsAlreadyNotified.removeAll()
+				self.notifiedPlugIdentities.removeAll()
 				self.status = .ready
 			}
 		}
@@ -73,10 +84,16 @@ class SerialTransport: Transport {
 //		}
 //	}
 
+	/// A USB serial port, with its identity on this plug-in (`Device.plugIdentity`, T473).
+	private struct SerialPort {
+		let path: String
+		let plugIdentity: String
+	}
+
 	// New approach, return only specific USB serial devices
-	private func getSerialPorts() -> [String] {
+	private func getSerialPorts() -> [SerialPort] {
 		var serialPortIterator: io_iterator_t = 0
-		var paths: [String] = []
+		var ports: [SerialPort] = []
 
 		// Create a matching dictionary for all serial BSD services
 		guard let matchingDict = IOServiceMatching(kIOSerialBSDServiceValue) as? [String: Any] else {
@@ -100,17 +117,20 @@ class SerialTransport: Transport {
 			serialService = IOIteratorNext(serialPortIterator)
 			if serialService != 0 {
 				// Check for USB Serial Number in the service or its parents
-				if IORegistryEntrySearchCFProperty(serialService, kIOServicePlane, usbSerialKey, kCFAllocatorDefault, searchOptions) != nil {
+				if let usbSerialNumber = IORegistryEntrySearchCFProperty(serialService, kIOServicePlane, usbSerialKey, kCFAllocatorDefault, searchOptions) {
 					// Property exists, so this is a USB serial device; get the path
 					if let path = IORegistryEntryCreateCFProperty(serialService, kIOCalloutDeviceKey as CFString, kCFAllocatorDefault, 0).takeRetainedValue() as? String {
-						paths.append(path)
+						// New for every plug-in of the port, with the serial number of what's plugged in.
+						var entryID: UInt64 = 0
+						IORegistryEntryGetRegistryEntryID(serialService, &entryID)
+						ports.append(SerialPort(path: path, plugIdentity: "\(entryID) \((usbSerialNumber as? String) ?? "")"))
 					}
 				}
 				IOObjectRelease(serialService)
 			}
 		} while serialService != 0
 
-		return paths.sorted()  // Sort for consistent UX
+		return ports.sorted { $0.path < $1.path }  // Sort for consistent UX
 	}
 
 	func connect(to device: Device) async throws -> any Connection {
