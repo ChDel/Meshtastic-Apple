@@ -246,6 +246,10 @@ extension AccessoryManager {
 		}
 
 		session.hasReportedNodeNum = true
+		// Kept by its connect across tries, each of which has a session of its own (T475).
+		if let attempt = connectAttempts[session.device.id], attempt.session === session {
+			attempt.radioReported = true
+		}
 		updateDevice(deviceId: session.device.id, key: \.num, value: Int64(myNodeInfo.myNodeNum))
 
 		// Feature 022 (shared store, T066): a radio the store hasn't seen before simply joins it;

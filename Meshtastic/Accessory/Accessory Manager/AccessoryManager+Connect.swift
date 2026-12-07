@@ -86,6 +86,9 @@ final class ConnectAttempt {
 	/// radio's row's Connect, another radio (T474). Its link went, and nothing is recorded for that
 	/// radio; why it failed only for the user's Connect.
 	var isRefused = false
+	/// A radio it may connect reported its number on any of its tries, not only the last: a serial
+	/// port or manual TCP address where one did isn't left alone when the connect fails (T475).
+	var radioReported = false
 
 	init(device: Device, isFirst: Bool = true) {
 		self.device = device
@@ -307,16 +310,15 @@ extension AccessoryManager {
 			Logger.transport.error("🔗 [Connect] Error returned by connectionStepper for \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)): \(error, privacy: .public)")
 			let failedStepper = attempt.stepper
 			attempt.stepper = nil
-			// Before the clean-up, which lets go of a radio alongside's session.
-			let radioReported = attempt.session?.hasReportedNodeNum == true
 			try await self.cleanUpAfterFailedConnect(attempt)
 			let cancelledByUser = attempt.isCancelled || (attempt.isFirst && connectCancelGeneration != cancelGeneration)
 			// Started on its own on a serial port or manual TCP address (T473), or by a radio's row's
-			// Connect on a serial port (T474), it ended before a radio answered there, or the one that
-			// did may not connect: nothing tries the device on its own again until it's unplugged, nor
-			// does the row's Connect, which takes another device of the radio next.
+			// Connect on a serial port (T474), it ended with no radio having answered there on any try
+			// (T475), or the one that did may not connect: nothing tries the device on its own again
+			// until it's unplugged, nor does the row's Connect, which takes another device of the radio
+			// next.
 			let leavesDeviceAlone = attempt.start.isAutomatic ? RadioDeviceIds.isByAddress(device) : attempt.start.requestedRadio != nil && device.transportType == .serial
-			if leavesDeviceAlone, !cancelledByUser, attempt.isRefused || !radioReported {
+			if leavesDeviceAlone, !cancelledByUser, attempt.isRefused || !attempt.radioReported {
 				leaveUntilLost(device)
 			}
 			// Its row says why, the first radio's too (T472). Not after the user's Disconnect or

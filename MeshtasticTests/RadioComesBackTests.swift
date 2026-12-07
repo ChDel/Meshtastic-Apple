@@ -1313,3 +1313,37 @@ extension RadioComesBackTests {
 		try await endRadios(manager, nums: [radioNum])
 	}
 }
+
+// MARK: - A connect's tries (T475)
+
+@MainActor
+extension RadioComesBackTests {
+
+	@Test("A serial port where the radio answered on an earlier try of a connect alongside isn't left alone when the last try fails before it answers (T475)")
+	func portWhereTheRadioAnsweredOnAnEarlierTryIsntLeftAlone() async throws {
+		let saved = ConnectFlowSupport.SavedDefaults()
+		defer { saved.restore() }
+		let num = ConnectFlowSupport.uniqueNodeNum()
+		let radioNum = Int64(num)
+		let firstNum = Int64(num &+ 0x200)
+		// Slow to answer, so its link can drop after its MyInfo, before its node database.
+		let portRadio = ScriptedRadio(nodeNum: num, replyDelay: .seconds(3))
+		let ways = threeWays(ScriptedRadio(nodeNum: num), onPort: portRadio, other: ScriptedRadio(nodeNum: num &+ 0x200))
+		let manager = ways.manager
+		try await manager.connect(to: ways.tcp)
+		manager.additionalRadioReconnects.values.forEach { $0.cancel() }
+		manager.additionalRadioReconnects.removeAll()
+
+		let connecting = Task { try await manager.connectAdditionalRadio(ways.serial, startedBy: .automatic(radio: radioNum)) }
+		try await waitLonger(seconds: 10) { manager.additionalRadios[ways.serial.id]?.hasReportedNodeNum == true }
+		let session = try #require(manager.additionalRadios[ways.serial.id])
+		#expect(session.hasReportedNodeNum, "it answered on the first try")
+		// Its link drops, and the next try can't open the port.
+		ways.serialTransport.failConnects(with: AccessoryError.connectionFailed("No answer"))
+		await manager.didReceiveAdditional(.disconnected(shouldReconnect: true), session: session)
+		await #expect(throws: (any Error).self) { try await connecting.value }
+		#expect(ways.serialTransport.connectAttempts > 1, "tried again, and that try failed before its MyInfo")
+		#expect(!manager.isLeftAlone(ways.serial.id), "a radio answered there, so it's tried on its own again")
+		try await endRadios(manager, nums: [radioNum, firstNum])
+	}
+}
