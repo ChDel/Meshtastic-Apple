@@ -63,75 +63,147 @@ extension AccessoryManager {
 					try Task.checkCancellation()
 					switch event {
 					case .deviceFound(let newDevice), .deviceUpdated(let newDevice):
-						// A port left alone that's back with another identity is tried again (T473).
-						self.noteReported(newDevice)
-						// Update existing device or add new
-						if let index = self.devices.firstIndex(where: { $0.id == newDevice.id }) {
-							// This device already exists.
-							var existing = self.devices[index]
-							existing.name = newDevice.name
-							existing.transportType = newDevice.transportType
-							existing.identifier = newDevice.identifier
-							existing.connectionState = newDevice.connectionState
-							existing.rssi = newDevice.rssi
-							if newDevice.plugIdentity != nil {
-								existing.plugIdentity = newDevice.plugIdentity
-							}
-							self.devices[index] = existing
-						} else {
-							// This is a new device, add it to our list if we are in the foreground
-							if !(self.isInBackground) {
-								self.devices.append(newDevice)
-							} else {
-								Logger.transport.debug("🔎 [Discovery] Found a new device but not in the foreground, not adding to our list: peripheral \(newDevice.name)")
-							}
-						}
-						
-						// Never auto-connect while a device switch is mid-flight: the switch's own
-						// connect must be the only one running, or its database clear/restore
-						// races a second node dump (nodes bleeding between radios). With several
-						// radios, nor ever: each comes back on its own wait, the preferred one too
-						// (T472); until the store's radios are known, the app can't tell. On any
-						// device the preferred radio has connected on (T473).
-						if self.knownRadiosLoaded, !self.reconnectsEveryRadio,
-						   self.shouldAutomaticallyConnectToPreferredPeripheralAfterError, !userRequestedConnectionCancellation,
-						   !self.autoReconnectSuspendedForSession,
-						   !self.isSwitchingDevices,
-						   UserDefaults.autoconnectOnDiscovery, self.isPreferredRadiosDevice(newDevice.id) {
-							Logger.transport.debug("🔎 [Discovery] Found preferred peripheral \(newDevice.name)")
-							self.connectToPreferredDevice(device: newDevice)
-						} else {
-							self.logPreferredCheckFailure(newDevice.id)
-						}
-						self.logUnknownDevice(newDevice)
-						
-						// Update the list of discovered devices on the main thread for presentation
-						// in the user interface
-						self.devices = devices.sorted { $0.name < $1.name }
-
-						// Feature 022 (T156): kept after discovery stops, so a remembered TCP radio found by
-						// Bonjour can still be connected.
-						self.recentlyDiscoveredDevices[newDevice.id] = newDevice
-						self.radioSeen(newDevice.id)
-						self.logSighting(newDevice.id)
-						
+						self.discoveryFound(newDevice)
 					case .deviceLost(let deviceId):
 						self.discoveryLost(deviceId)
-					
 					case .deviceReportedRssi(let deviceId, let newRssi):
-						// Seen advertising: a radio waiting to come back connects now.
-						radioSeen(deviceId)
-						logSighting(deviceId)
-						let now = ContinuousClock.now
-						guard Self.showsDiscoveryRssi(newRssi, at: now, after: shownDiscoveryRssi[deviceId]) else { break }
-						shownDiscoveryRssi[deviceId] = ShownRssi(rssi: newRssi, at: now)
-						updateDevice(deviceId: deviceId, key: \.rssi, value: newRssi)
+						self.discoveryReportedRssi(deviceId, rssi: newRssi)
 					}
 				} catch {
 					break
 				}
 			}
 		}
+	}
+
+	/// Discovery found `newDevice`, or reports it again with what's new about it.
+	func discoveryFound(_ newDevice: Device) {
+		// A port left alone that's back with another identity is tried again (T473).
+		noteReported(newDevice)
+		// One of the user's radios no device of which is known, recognised by the name it advertises
+		// over Bluetooth, before anything below asks which radio it is (T474).
+		recogniseByName(newDevice)
+		// Update existing device or add new
+		if let index = devices.firstIndex(where: { $0.id == newDevice.id }) {
+			// This device already exists.
+			var existing = devices[index]
+			existing.name = newDevice.name
+			existing.transportType = newDevice.transportType
+			existing.identifier = newDevice.identifier
+			existing.connectionState = newDevice.connectionState
+			existing.rssi = newDevice.rssi
+			if newDevice.plugIdentity != nil {
+				existing.plugIdentity = newDevice.plugIdentity
+			}
+			devices[index] = existing
+		} else if listsDevicesFound {
+			devices.append(newDevice)
+			devicesFoundUnlisted.remove(newDevice.id)
+		} else {
+			// Listed once the app is in front again (T474).
+			devicesFoundUnlisted.insert(newDevice.id)
+			Logger.transport.debug("🔎 [Discovery] Found a new device but not in the foreground, not adding to our list: peripheral \(newDevice.name)")
+		}
+
+		// Never auto-connect while a device switch is mid-flight: the switch's own
+		// connect must be the only one running, or its database clear/restore
+		// races a second node dump (nodes bleeding between radios). With several
+		// radios, nor ever: each comes back on its own wait, the preferred one too
+		// (T472); until the store's radios are known, the app can't tell. On any
+		// device the preferred radio has connected on (T473).
+		if knownRadiosLoaded, !reconnectsEveryRadio,
+		   shouldAutomaticallyConnectToPreferredPeripheralAfterError, !userRequestedConnectionCancellation,
+		   !autoReconnectSuspendedForSession,
+		   !isSwitchingDevices,
+		   UserDefaults.autoconnectOnDiscovery, isPreferredRadiosDevice(newDevice.id) {
+			Logger.transport.debug("🔎 [Discovery] Found preferred peripheral \(newDevice.name)")
+			connectToPreferredDevice(device: newDevice)
+		} else {
+			logPreferredCheckFailure(newDevice.id)
+		}
+		logUnknownDevice(newDevice)
+
+		// Update the list of discovered devices on the main thread for presentation
+		// in the user interface
+		devices = devices.sorted { $0.name < $1.name }
+
+		// Feature 022 (T156): kept after discovery stops, so a remembered TCP radio found by
+		// Bonjour can still be connected.
+		recentlyDiscoveredDevices[newDevice.id] = newDevice
+		radioSeen(newDevice.id)
+		logSighting(newDevice.id)
+	}
+
+	/// Discovery saw device `deviceId` advertising, at `rssi`.
+	func discoveryReportedRssi(_ deviceId: UUID, rssi: Int) {
+		// Found while the app wasn't in front: listed now that it is (T474). Bluetooth reports a
+		// radio it knows only by its signal from then on.
+		listDeviceFoundUnlisted(deviceId)
+		// Seen advertising: a radio waiting to come back connects now.
+		radioSeen(deviceId)
+		logSighting(deviceId)
+		let now = ContinuousClock.now
+		guard Self.showsDiscoveryRssi(rssi, at: now, after: shownDiscoveryRssi[deviceId]) else { return }
+		shownDiscoveryRssi[deviceId] = ShownRssi(rssi: rssi, at: now)
+		updateDevice(deviceId: deviceId, key: \.rssi, value: rssi)
+	}
+
+	/// Whether a device discovery finds is listed (`devices`) as it's found: in front, as on `main`;
+	/// always on the Mac, whose scan never pauses (T472), so a radio first heard while Mesh Multi's
+	/// windows are hidden is listed too (T474). One found otherwise is listed once the app is in
+	/// front (`devicesFoundUnlisted`).
+	var listsDevicesFound: Bool {
+		#if targetEnvironment(macCatalyst)
+		return true
+		#else
+		return !isInBackground || ProcessInfo.processInfo.isiOSAppOnMac
+		#endif
+	}
+
+	/// Lists device `deviceId`, found while the app wasn't in front, now that it is (T474).
+	func listDeviceFoundUnlisted(_ deviceId: UUID) {
+		guard listsDevicesFound, devicesFoundUnlisted.contains(deviceId) else { return }
+		devicesFoundUnlisted.remove(deviceId)
+		guard let found = recentlyDiscoveredDevices[deviceId], !devices.contains(where: { $0.id == deviceId }) else { return }
+		devices = (devices + [found]).sorted { $0.name < $1.name }
+	}
+
+	/// The app is in front again: the devices discovery found meanwhile are listed (T474).
+	func listDevicesFoundUnlisted() {
+		for deviceId in devicesFoundUnlisted.sorted(by: { $0.uuidString < $1.uuidString }) {
+			listDeviceFoundUnlisted(deviceId)
+		}
+	}
+
+	/// Recognises Bluetooth device `device`, which none of the user's radios is known by, as one of
+	/// them by the name it advertises (T474): the firmware names it after the radio's short name and
+	/// the last four hex digits of its node number, which are the end of its MAC address
+	/// (`RadioBluetoothName`). A radio whose store row lost its Bluetooth id, overwritten by a USB
+	/// connect before T473, is found again so. Until its MyInfo confirms it, the device is the
+	/// radio's for this session only (`nameMatchedDevices`): its wait connects it, its row counts it
+	/// as seen and connects it, and with one radio discovery's auto-connect does. A connect of it
+	/// on its own that finds another radio is refused unless that's one of the user's radios
+	/// (`mayConnectOnItsOwn`), and the device isn't matched by name again (`nameMatchesRefused`). A
+	/// radio the user disconnected gets no wait on it (W-02).
+	func recogniseByName(_ device: Device) {
+		guard device.transportType == .ble, knownNodeNums[device.id] == nil, !nameMatchesRefused.contains(device.id),
+			  let radioNum = RadioBluetoothName.radio(advertisedAs: device.name, among: radioShortNames) else { return }
+		nameMatchedDevices[device.id] = radioNum
+		knownNodeNums[device.id] = radioNum
+		let name = knownRadios.first { $0.nodeNum == radioNum }?.name ?? radioNum.toHex()
+		Logger.transport.notice("🔎 [Discovery] Found \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)), recognised by its Bluetooth name as \(name, privacy: .public) (\(radioNum.toHex(), privacy: .public)) (T474)")
+		// Waiting to come back on its other devices: it waits on this one too.
+		guard !waitedDevices(of: radioNum).isEmpty, !UserDefaults.standard.radiosDisconnectedByUser.contains(radioNum) else { return }
+		scheduleAdditionalRadioReconnect(device, radio: radioNum)
+	}
+
+	/// A MyInfo on device `deviceId`, recognised by its Bluetooth name, reported radio `reportedNum`
+	/// (T474): the device is that radio's now, as any connect records it, or, when its name matched
+	/// another radio, not matched by name again this session.
+	func forgetNameMatch(of deviceId: UUID, reported reportedNum: Int64) {
+		guard let matched = nameMatchedDevices.removeValue(forKey: deviceId), matched != reportedNum else { return }
+		nameMatchesRefused.insert(deviceId)
+		Logger.transport.notice("🔎 [Discovery] \(deviceId.uuidString, privacy: .public), recognised by its Bluetooth name as \(matched.toHex(), privacy: .public), is \(reportedNum.toHex(), privacy: .public); not matched by name again (T474)")
 	}
 
 	/// An RSSI discovery showed for a radio, and when.
@@ -372,6 +444,7 @@ extension AccessoryManager {
 		devices = devices.filter { $0.id != deviceId }
 		recentlyDiscoveredDevices.removeValue(forKey: deviceId)
 		shownDiscoveryRssi.removeValue(forKey: deviceId)
+		devicesFoundUnlisted.remove(deviceId)
 		if stopLeavingAlone(deviceId) {
 			Logger.transport.notice("🔎 [Discovery] Lost \(deviceId.uuidString, privacy: .public), left alone until now: tried on its own again once it's back (T473)")
 		}
@@ -418,6 +491,7 @@ extension AccessoryManager {
 	}
 
 	func stopDiscovery() {
+		devicesFoundUnlisted.removeAll()
 		devices.removeAll()
 		discoveryTask?.cancel()
 		discoveryTask = nil

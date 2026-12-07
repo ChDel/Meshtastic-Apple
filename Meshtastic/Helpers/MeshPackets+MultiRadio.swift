@@ -173,6 +173,24 @@ extension MeshPackets {
 		savePendingChanges()
 	}
 
+	/// Each radio's short name, "" when its node has none, by node number: the start of the name it
+	/// advertises over Bluetooth (T474).
+	func radioShortNames() -> [Int64: String] {
+		let rows = (try? modelContext.fetch(FetchDescriptor<MyInfoEntity>())) ?? []
+		var names: [Int64: String] = [:]
+		for row in rows where row.myNodeNum != 0 {
+			let num = row.myNodeNum
+			var node = row.myInfoNode
+			if node == nil {
+				var descriptor = FetchDescriptor<NodeInfoEntity>(predicate: #Predicate { $0.num == num })
+				descriptor.fetchLimit = 1
+				node = (try? modelContext.fetch(descriptor))?.first
+			}
+			names[num] = node?.user?.shortName ?? ""
+		}
+		return names
+	}
+
 	/// The radio whose hardware id (`MyInfoEntity.deviceId`) is `hardwareId`: the same radio under
 	/// an older number after a renumber, say (T473).
 	func radioNum(hardwareId: Data) -> Int64? {

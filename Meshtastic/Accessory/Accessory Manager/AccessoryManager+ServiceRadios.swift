@@ -131,7 +131,8 @@ extension AccessoryManager {
 
 	/// Reloads `knownRadios` from the store: at launch, after a connect and after a removal. With
 	/// it, the device each radio last connected on (`radioLastDeviceIds`) and its transport
-	/// (`radioLastTransports`). The first load this launch, once the user's radios were remembered
+	/// (`radioLastTransports`), and each radio's short name, by which a Bluetooth device discovery
+	/// lists is recognised as one of them (`radioShortNames`, `recogniseByName`, T474). The first load this launch, once the user's radios were remembered
 	/// (`rememberedRadiosMigration`), also decides whether a single radio the user disconnected
 	/// stays off (`keepOnlyRadioOffIfDisconnected`), then lets discovery's auto-connect of the
 	/// preferred radio go ahead (`preferredAutoConnectDecided`).
@@ -154,6 +155,11 @@ extension AccessoryManager {
 		}
 		if radios != knownRadios {
 			knownRadios = radios
+		}
+		// The radios' Bluetooth names (T474): a device found before they were known is recognised now.
+		radioShortNames = await MeshPackets.shared.radioShortNames()
+		for device in devices + recentlyDiscoveredDevices.values.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
+			recogniseByName(device)
 		}
 		if !knownRadiosLoaded {
 			knownRadiosLoaded = true

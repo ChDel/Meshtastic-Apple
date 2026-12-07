@@ -198,14 +198,36 @@ extension AccessoryManager {
 		// hasn't disconnected, connects (T473). A stranger's radio, or one the user disconnected, is
 		// left alone: its link goes, nothing is recorded for it (its devices, its connect, the
 		// preferred radio, its Disconnect), and the device isn't tried on its own again until it's
-		// unplugged. The user's Connect connects whatever radio it is.
-		if let attempt = connectAttempts[session.device.id], attempt.session === session, case .automatic(let expected) = attempt.start,
-		   RadioDeviceIds.isByAddress(session.device), !(await mayConnectOnItsOwn(reportedNum, for: expected, hardwareId: myNodeInfo.deviceID)) {
-			Logger.transport.notice("🔗 [Connect] \(session.device.name, privacy: .public) (\(session.device.id.uuidString, privacy: .public)) answered as \(reportedNum.toHex(), privacy: .public), not \(expected?.toHex() ?? "its radio", privacy: .public) nor another of the user's radios to connect on its own; left alone, nothing recorded (T473)")
+		// unplugged. Add a Radio, a pick from the radios found or a manual connection connects
+		// whatever radio it is. A radio's row's Connect connects only that radio there; another is
+		// dropped as here, and its row says why (T474).
+		// The same for a Bluetooth device recognised by its name (T474), which another radio could
+		// advertise too.
+		let nameMatch = nameMatchedDevices[session.device.id]
+		if let attempt = connectAttempts[session.device.id], attempt.session === session,
+		   await refusesRadio(reportedNum, startedBy: attempt.start, on: session.device, nameMatched: nameMatch != nil, hardwareId: myNodeInfo.deviceID) {
+			switch attempt.start {
+			case .automatic(let expected):
+				Logger.transport.notice("🔗 [Connect] \(session.device.name, privacy: .public) (\(session.device.id.uuidString, privacy: .public)) answered as \(reportedNum.toHex(), privacy: .public), not \(expected?.toHex() ?? "its radio", privacy: .public) nor another of the user's radios to connect on its own; left alone, nothing recorded (T473)")
+			case .user(let requested):
+				Logger.transport.notice("🔗 [Connect] \(session.device.name, privacy: .public) (\(session.device.id.uuidString, privacy: .public)) answered as \(reportedNum.toHex(), privacy: .public), not \(requested?.toHex() ?? "?", privacy: .public) its row's Connect is for; dropped, nothing recorded (T474)")
+			}
 			attempt.isRefused = true
 			session.isRefused = true
-			leaveUntilLost(session.device)
-			let error = AccessoryError.connectionFailed("Not a radio to connect on its own")
+			// The user's Connect leaves a serial port alone until it's unplugged, but not a saved manual
+			// TCP address: nothing tries that on its own, and it isn't unplugged, so the row's Connect
+			// may try it again (T474).
+			if attempt.start.isAutomatic || session.device.transportType == .serial {
+				leaveUntilLost(session.device)
+			}
+			// Not the radio its name matched: not matched by name again, and nothing waits on it.
+			if let nameMatch, nameMatch != reportedNum {
+				forgetNameMatch(of: session.device.id, reported: reportedNum)
+				knownNodeNums.removeValue(forKey: session.device.id)
+				additionalRadioReconnects.removeValue(forKey: session.device.id)
+				radioSightings.removeValue(forKey: session.device.id)?.finish()
+			}
+			let error = AccessoryError.connectionFailed(attempt.start.isAutomatic ? "Not a radio to connect on its own" : "A different radio answered there")
 			if let stepper = attempt.stepper, await stepper.cancelCurrentlyExecutingStep(withError: error, cancelFullProcess: true) {
 				return
 			}
@@ -215,6 +237,12 @@ extension AccessoryManager {
 				await disconnectAdditionalRadio(session.device.id)
 			}
 			return
+		}
+
+		// Recognised by its Bluetooth name: its MyInfo settles which radio it is, recorded below as for
+		// any connect (T474).
+		if nameMatch != nil {
+			forgetNameMatch(of: session.device.id, reported: reportedNum)
 		}
 
 		session.hasReportedNodeNum = true

@@ -324,6 +324,18 @@ class AccessoryManager: ObservableObject {
 	var devicesLeftUntilLost: Set<UUID> = []
 	/// Each port's identity when it was left alone (`Device.plugIdentity`), by device id.
 	var leftAlonePlugIdentities: [UUID: String] = [:]
+	/// Each of the store's radios' short name, "" when it isn't known, by node number: what its
+	/// Bluetooth name starts with (`recogniseByName`, T474). Loaded with `knownRadios`.
+	var radioShortNames: [Int64: String] = [:]
+	/// Bluetooth devices recognised as one of the user's radios by the name they advertise, until
+	/// a MyInfo on them confirms it, for this session only (T474).
+	var nameMatchedDevices: [UUID: Int64] = [:]
+	/// Bluetooth devices whose name match a MyInfo contradicted: not matched by name again this
+	/// session (T474).
+	var nameMatchesRefused: Set<UUID> = []
+	/// Devices discovery found while the app wasn't in front, not listed yet (`listsDevicesFound`,
+	/// T474).
+	var devicesFoundUnlisted: Set<UUID> = []
 	/// The radio the one window shows (iPhone, iPad), set by `OneWindowRadioScope`: it isn't
 	/// asked about by name, since the window shows its own sheets (T314).
 	var oneWindowShownRadio: UUID?
@@ -2070,6 +2082,8 @@ extension AccessoryManager {
 	func appDidBecomeActive() {
 		launchedInBackground = false
 		radiosConnectedWhenBackgrounded = []
+		// Radios found meanwhile are listed now (T474).
+		listDevicesFoundUnlisted()
 		if self.state == .uninitialized { return }
 		for session in additionalRadios.values {
 			let connection = session.connection

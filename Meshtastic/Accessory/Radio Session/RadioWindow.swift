@@ -299,6 +299,26 @@ enum RadioDevices {
 	}
 }
 
+/// The name a radio advertises over Bluetooth, which says which radio it is (T474): the firmware
+/// names it `<short name>_<xxxx>`, or `Meshtastic_<xxxx>` while its short name is the default one
+/// (and on older firmware always), `xxxx` being the last two bytes of its MAC address in hex,
+/// which are also the low 16 bits of its node number.
+enum RadioBluetoothName {
+	/// The radio among `shortNames` (each radio's short name by node number, "" when unknown) that
+	/// `name` names: the one whose node number ends in its four hex digits and whose short name
+	/// starts it, or any such radio for `Meshtastic`. Nil unless exactly one radio fits.
+	static func radio(advertisedAs name: String, among shortNames: [Int64: String]) -> Int64? {
+		guard let separator = name.lastIndex(of: "_") else { return nil }
+		let prefix = String(name[..<separator])
+		let suffix = String(name[name.index(after: separator)...])
+		guard !prefix.isEmpty, suffix.count == 4, suffix.allSatisfy(\.isHexDigit), let low = UInt16(suffix, radix: 16) else { return nil }
+		let fits = shortNames.filter { radioNum, shortName in
+			UInt16(truncatingIfNeeded: radioNum) == low && (prefix == "Meshtastic" || (!shortName.isEmpty && prefix == shortName))
+		}
+		return fits.count == 1 ? fits.first?.key : nil
+	}
+}
+
 /// Where `RadioDevices` keeps its record: `UserDefaults`, or memory.
 protocol RadioDevicesStore: AnyObject {
 	func dictionary(forKey defaultName: String) -> [String: Any]?
@@ -884,19 +904,26 @@ extension AccessoryManager {
 
 	/// The device to connect `radio`, which is off, with: one of the devices it's known by that
 	/// discovery sees now or that's saved as a manual connection, its own (`radio.deviceId`)
-	/// first, then the one it last connected on (W-03). A window opened for its serial port
-	/// connects it over Bluetooth once the cable is out, say. Another serial port or manual TCP
-	/// address it's known by isn't used: another radio may be on it now
-	/// (`RadioDeviceIds.isByAddress`). Nil until one can be connected.
+	/// first, then the one it last connected on (W-03), one recognised by its Bluetooth name
+	/// included (T474). A window opened for its serial port connects it over Bluetooth once the
+	/// cable is out, say. Its Bluetooth and Bonjour devices, which only it answers on, come before
+	/// another serial port it was known on: such a port only when nothing else of it is listed, as
+	/// another radio may be plugged in there now, which its Connect then doesn't connect (T474). Not
+	/// a port left alone (`isLeftAlone`, T473), nor another saved manual TCP address it's known by
+	/// (`RadioDeviceIds.isByAddress`). The device it's listed by counts as its while no radio is
+	/// known on it, as its status counts it (`status(of:)`, T474). Nil until one can be connected.
 	func connectTarget(for radio: OfflineRadio) -> Device? {
-		let connectable = devices + ManualConnectionList.shared.connectionsList
-		let target = RadioDeviceIds.connectTarget(
-			for: radio.nodeNum,
-			preferring: [radio.deviceId] + [deviceId(ofRadio: radio.nodeNum)].compactMap { $0 },
-			connectable: Set(connectable.map(\.id)),
-			byAddress: Set(connectable.filter(RadioDeviceIds.isByAddress).map(\.id)),
-			nodeNums: knownNodeNums
-		)
+		let listed = (devices + ManualConnectionList.shared.connectionsList).filter { !isLeftAlone($0.id) }
+		let connectable = Set(listed.map(\.id))
+		var nodeNums = knownNodeNums
+		if nodeNums[radio.deviceId] == nil {
+			nodeNums[radio.deviceId] = radio.nodeNum
+		}
+		let preferred = [radio.deviceId] + [deviceId(ofRadio: radio.nodeNum)].compactMap { $0 }
+		let byAddress = Set(listed.filter(RadioDeviceIds.isByAddress).map(\.id))
+		let ports = Set(listed.filter { $0.transportType == .serial }.map(\.id))
+		let target = RadioDeviceIds.connectTarget(for: radio.nodeNum, preferring: preferred, connectable: connectable, byAddress: byAddress, nodeNums: nodeNums)
+			?? RadioDeviceIds.connectTarget(for: radio.nodeNum, preferring: preferred, connectable: connectable, byAddress: byAddress.subtracting(ports), nodeNums: nodeNums)
 		return target.flatMap(connectableDevice)
 	}
 
@@ -914,8 +941,10 @@ extension AccessoryManager {
 	/// has to see first; a saved manual TCP address is `connectTarget`'s.
 	func bluetoothTarget(for radio: OfflineRadio) -> Device? {
 		let remembered = RadioDevices.devices(of: radio.nodeNum, store: radioDevicesStore).first { $0.kind == .ble }?.id
+		// Recognised by its Bluetooth name this session (T474).
+		let recognised = nameMatchedDevices.filter { $0.value == radio.nodeNum }.keys.min { $0.uuidString < $1.uuidString }
 		let last = radioLastTransports[radio.nodeNum] == .ble ? radioLastDeviceIds[radio.nodeNum] : nil
-		guard let id = remembered ?? last, knownNodeNums[id] == radio.nodeNum else { return nil }
+		guard let id = remembered ?? recognised ?? last, knownNodeNums[id] == radio.nodeNum else { return nil }
 		return Device(id: id, name: radio.name, transportType: .ble, identifier: id.uuidString, num: radio.nodeNum)
 	}
 

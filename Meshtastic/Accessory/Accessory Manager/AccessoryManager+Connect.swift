@@ -25,13 +25,27 @@ struct NoRadioToJoinError: LocalizedError {
 
 /// Who started a connect (T473).
 enum ConnectStart: Equatable {
-	/// The user: Connect, Add a Radio, a pick of a radio. Whatever radio answers connects.
-	case user
+	/// The user. Add a Radio, a pick from the radios found, a manual connection: whatever radio
+	/// answers connects. A radio's row's Connect, for `radio`: on a serial port or a manual TCP
+	/// address only that radio connects, as another radio may be plugged in or there now (T474).
+	case user(radio: Int64?)
 	/// The app on its own, bringing back `radio` when it's known: a wait, or with one radio
 	/// discovery's auto-connect of the preferred radio. On a serial port or a manual TCP address only
 	/// that radio, or another of the user's radios the user hasn't disconnected, connects
 	/// (`mayConnectOnItsOwn`).
 	case automatic(radio: Int64?)
+
+	/// Started by the app on its own.
+	var isAutomatic: Bool {
+		if case .automatic = self { return true }
+		return false
+	}
+
+	/// The radio a radio's row's Connect is for.
+	var requestedRadio: Int64? {
+		if case .user(let radio) = self { return radio }
+		return nil
+	}
 }
 
 /// One run of the connect steps for one radio (feature 022, T070). Holds the session Step 1
@@ -66,10 +80,11 @@ final class ConnectAttempt {
 	/// packet, for the backfill before it joins (T230). Nil when no backfill owner is set.
 	var othersObservedBeforeJoin: Bool?
 	/// The user's, or the app's own (T473).
-	var start: ConnectStart = .user
-	/// Started on its own, on a serial port or manual TCP address, it found a radio there it may not
-	/// connect on its own (`mayConnectOnItsOwn`): its link went, and nothing is recorded for that
-	/// radio, not even why it failed (T473).
+	var start: ConnectStart = .user(radio: nil)
+	/// On a serial port or manual TCP address, it found a radio there it may not connect
+	/// (`refusesRadio`): started on its own, one that may not connect on its own (T473), or by a
+	/// radio's row's Connect, another radio (T474). Its link went, and nothing is recorded for that
+	/// radio; why it failed only for the user's Connect.
 	var isRefused = false
 
 	init(device: Device, isFirst: Bool = true) {
@@ -100,7 +115,7 @@ extension AccessoryManager {
 		retries: Int? = nil,
 		asFirst: Bool = true,
 		connectTimeout: Duration? = nil,
-		startedBy start: ConnectStart = .user
+		startedBy start: ConnectStart = .user(radio: nil)
 	) async throws {
 		Logger.transport.notice("AccessoryManager.connect(to: \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)), withConnection: \(withConnection != nil), wantConfig: \(wantConfig), wantDatabase: \(wantDatabase), versionCheck: \(versionCheck), refreshDeviceHardwareFromAPI: \(refreshDeviceHardwareFromAPI), first: \(asFirst))")
 		// A radio writes to the store as soon as it connects; older data is brought in first.
@@ -292,34 +307,40 @@ extension AccessoryManager {
 			Logger.transport.error("🔗 [Connect] Error returned by connectionStepper for \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)): \(error, privacy: .public)")
 			let failedStepper = attempt.stepper
 			attempt.stepper = nil
+			// Before the clean-up, which lets go of a radio alongside's session.
+			let radioReported = attempt.session?.hasReportedNodeNum == true
 			try await self.cleanUpAfterFailedConnect(attempt)
 			let cancelledByUser = attempt.isCancelled || (attempt.isFirst && connectCancelGeneration != cancelGeneration)
-			// Started on its own on a serial port or manual TCP address, it ended before a radio
-			// answered there, or the one that did may not connect on its own: nothing tries the device
-			// on its own again until it's unplugged (T473).
-			if case .automatic = attempt.start, RadioDeviceIds.isByAddress(device), !cancelledByUser,
-			   attempt.isRefused || attempt.session?.hasReportedNodeNum != true {
+			// Started on its own on a serial port or manual TCP address (T473), or by a radio's row's
+			// Connect on a serial port (T474), it ended before a radio answered there, or the one that
+			// did may not connect: nothing tries the device on its own again until it's unplugged, nor
+			// does the row's Connect, which takes another device of the radio next.
+			let leavesDeviceAlone = attempt.start.isAutomatic ? RadioDeviceIds.isByAddress(device) : attempt.start.requestedRadio != nil && device.transportType == .serial
+			if leavesDeviceAlone, !cancelledByUser, attempt.isRefused || !radioReported {
 				leaveUntilLost(device)
 			}
 			// Its row says why, the first radio's too (T472). Not after the user's Disconnect or
-			// Remove, which cancelled it, nor for a radio refused on its own, which is left alone.
-			let leftAlone = cancelledByUser || attempt.isRefused
+			// Remove, which cancelled it, nor for a radio refused on its own, which is left alone. A
+			// radio's row's Connect another radio answered says why (T474).
+			let refusedOnItsOwn = attempt.isRefused && attempt.start.isAutomatic
+			let leftAlone = cancelledByUser || refusedOnItsOwn
 			if !leftAlone {
 				radioConnectErrors[device.id] = error
 			}
 			// With several radios, one of the user's radios whose connect failed, not by the user's
 			// Disconnect or Remove, waits for discovery to see it again, as one that dropped does
 			// (T472), unless it's connected on another device it's known by. A wait running this
-			// connect goes on as it is.
+			// connect goes on as it is. A radio's row's Connect is for its radio, also when another
+			// radio answered on a serial port or manual TCP address (T474).
 			if reconnectsEveryRadio, !leftAlone, !otaInProgress, !deviceIdsBeingRemoved.contains(device.id), !(appState?.isDatabaseResetting ?? false),
-			   let radioNum = radioNumsNow[device.id] ?? device.num, knownRadios.contains(where: { $0.nodeNum == radioNum }), !isRadioConnected(nodeNum: radioNum) {
+			   let radioNum = attempt.start.requestedRadio ?? radioNumsNow[device.id] ?? device.num, knownRadios.contains(where: { $0.nodeNum == radioNum }), !isRadioConnected(nodeNum: radioNum) {
 				scheduleAdditionalRadioReconnect(device, radio: radioNum)
 			}
 			guard attempt.isFirst else {
 				// The caller (the reconnect loop, the Connect tab) decides what to do next.
 				throw error
 			}
-			if !attempt.isRefused {
+			if !refusedOnItsOwn {
 				self.lastConnectionError = error
 			}
 			if self.connectionStepper === failedStepper {

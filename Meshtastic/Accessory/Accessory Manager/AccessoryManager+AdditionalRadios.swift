@@ -161,11 +161,12 @@ extension AccessoryManager {
 	/// `connectTimeout` bounds a connect to a radio discovery doesn't list (`connectTarget(for:)`).
 	/// Throws when it can't connect alongside. When the radio it was to join goes before its turn,
 	/// its connect failing, say, it connects as the first radio instead; that connect doesn't throw,
-	/// its row says why it failed, as for any first radio.
-	func addRadio(_ device: Device, connectTimeout: Duration? = nil) async throws {
+	/// its row says why it failed, as for any first radio. `start` is the user's, for the radio
+	/// whose row's Connect this is, if it is (T474).
+	func addRadio(_ device: Device, connectTimeout: Duration? = nil, startedBy start: ConnectStart = .user(radio: nil)) async throws {
 		for tries in 1... {
 			do {
-				try await connectAdditionalRadio(device, connectTimeout: connectTimeout)
+				try await connectAdditionalRadio(device, connectTimeout: connectTimeout, startedBy: start)
 				return
 			} catch is NoRadioToJoinError where tries < 3 {
 				Logger.transport.notice("🔗➕ [Additional] No radio left for \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)) to join after its wait for the gate; connecting it as the first radio")
@@ -273,6 +274,7 @@ extension AccessoryManager {
 			guard !isRadioConnected(nodeNum: radio), !deviceIds.contains(where: { isRadioConnected($0) }) else { continue }
 			for deviceId in deviceIds {
 				knownNodeNums.removeValue(forKey: deviceId)
+				nameMatchedDevices.removeValue(forKey: deviceId)
 			}
 			radioRemoved.send(RadioRemoval(nodeNum: radio, deviceIds: deviceIds))
 			RadioRenumbers.forget(radio)
@@ -357,7 +359,7 @@ extension AccessoryManager {
 	/// as long as the transport does. Throws when a radio alongside didn't connect,
 	/// `NoRadioToJoinError` when the radio it was to join went before its turn, or the first
 	/// radio's place emptied meanwhile. `start` says who asked: a wait on its own (T473), or the user.
-	func connectAdditionalRadio(_ device: Device, connectTimeout: Duration? = nil, startedBy start: ConnectStart = .user) async throws {
+	func connectAdditionalRadio(_ device: Device, connectTimeout: Duration? = nil, startedBy start: ConnectStart = .user(radio: nil)) async throws {
 		let takesFirstPlace = !hasRadioToJoin || (firstPlaceIsEmpty && !isOtherDeviceOfConnectedRadio(device))
 		if hasRadioToJoin {
 			guard !isRadioConnected(device.id) else {
@@ -652,7 +654,7 @@ extension AccessoryManager {
 	/// sighting of a serial port or a Bonjour service matches. Not a manual TCP address that's no
 	/// longer saved.
 	func reconnectDevices(ofRadio radioNum: Int64, name: String) -> [Device] {
-		RadioDevices.devices(of: radioNum, store: radioDevicesStore).compactMap { entry -> Device? in
+		let remembered = RadioDevices.devices(of: radioNum, store: radioDevicesStore).compactMap { entry -> Device? in
 			if let listed = devices.first(where: { $0.id == entry.id }) ?? recentlyDiscoveredDevices[entry.id] {
 				return listed
 			}
@@ -664,6 +666,11 @@ extension AccessoryManager {
 			// connected.
 			return Device(id: entry.id, name: name, transportType: entry.kind.transport ?? .serial, identifier: entry.id.uuidString, num: radioNum)
 		}
+		// Recognised by its Bluetooth name this session, as discovery lists it (T474).
+		let recognised = nameMatchedDevices.filter { $0.value == radioNum }.keys.sorted { $0.uuidString < $1.uuidString }
+			.filter { id in !remembered.contains { $0.id == id } }
+			.compactMap { id in devices.first { $0.id == id } ?? recentlyDiscoveredDevices[id] }
+		return remembered + recognised
 	}
 
 	/// Radio `radioNum` is connecting, or claimed for a connect as the first radio, on a device
@@ -680,16 +687,18 @@ extension AccessoryManager {
 
 	/// Nothing connects serial port or manual TCP address `device` on its own until it's unplugged
 	/// and plugged in again (`devicesLeftUntilLost`, `isLeftAlone`, T473): an automatic connect there
-	/// ended before a radio answered, or the radio that did may not connect on its own. Kept with
-	/// the identity of the plug-in that was tried (`Device.plugIdentity`). A radio's wait on it holds
-	/// meanwhile, and its waits on other devices don't hold for it.
+	/// ended before a radio answered, or the radio that did may not connect on its own; or a radio's
+	/// row's Connect on a serial port did, the radio that answered not being the row's (T474). Kept
+	/// with the identity of the plug-in that was tried (`Device.plugIdentity`). A radio's wait on it
+	/// holds meanwhile, its waits on other devices don't hold for it, and its row's Connect takes
+	/// another of its devices (`connectTarget(for:)`).
 	func leaveUntilLost(_ device: Device) {
 		if let identity = device.plugIdentity ?? devices.first(where: { $0.id == device.id })?.plugIdentity {
 			leftAlonePlugIdentities[device.id] = identity
 		}
 		guard devicesLeftUntilLost.insert(device.id).inserted else { return }
 		objectWillChange.send()
-		Logger.transport.notice("🔗🔁 [Additional] Nothing to connect on its own on \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)); not tried on its own again until it's unplugged or gone (T473)")
+		Logger.transport.notice("🔗🔁 [Additional] Nothing to connect on \(device.name, privacy: .public) (\(device.id.uuidString, privacy: .public)); not tried again, on its own or by a radio's Connect, until it's unplugged or gone (T473, T474)")
 	}
 
 	/// Whether radio `radioNum`, which answered an automatic connect on a serial port or manual TCP
@@ -707,6 +716,27 @@ extension AccessoryManager {
 		if isUsers(radioNum) { return true }
 		guard !hardwareId.isEmpty, let stored = await MeshPackets.shared.radioNum(hardwareId: hardwareId), stored != radioNum else { return false }
 		return isUsers(stored)
+	}
+
+	/// Whether radio `radioNum`, which answered a connect `start` started on `device`, is left alone:
+	/// its link goes, and nothing is recorded for it. Started on its own on a serial port or manual
+	/// TCP address, or on a Bluetooth device recognised by its name (`nameMatched`, T474), one that
+	/// may not connect on its own (`mayConnectOnItsOwn`, T473). By a radio's row's Connect, on a
+	/// serial port or manual TCP address, a radio other than the row's, the same radio renumbered by
+	/// a firmware update aside (T474). Add a Radio, a pick from the radios found and a manual
+	/// connection connect whatever radio answers.
+	func refusesRadio(_ radioNum: Int64, startedBy start: ConnectStart, on device: Device, nameMatched: Bool, hardwareId: Data) async -> Bool {
+		switch start {
+		case .automatic(let expected):
+			guard RadioDeviceIds.isByAddress(device) || nameMatched else { return false }
+			return !(await mayConnectOnItsOwn(radioNum, for: expected, hardwareId: hardwareId))
+		case .user(let requested?):
+			guard RadioDeviceIds.isByAddress(device), radioNum != requested else { return false }
+			guard !hardwareId.isEmpty, let stored = await MeshPackets.shared.radioNum(hardwareId: hardwareId) else { return true }
+			return stored != requested
+		case .user(nil):
+			return false
+		}
 	}
 
 	/// Radio `radioNum`'s pairing was lost this session, or a PIN this platform can't enter stopped

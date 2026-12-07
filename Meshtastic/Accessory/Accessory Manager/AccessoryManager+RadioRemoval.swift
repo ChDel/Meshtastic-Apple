@@ -129,6 +129,7 @@ extension AccessoryManager {
 		for deviceId in ownDevices {
 			additionalRadioReconnects.removeValue(forKey: deviceId)?.cancel()
 			knownNodeNums.removeValue(forKey: deviceId)
+			nameMatchedDevices.removeValue(forKey: deviceId)
 		}
 		radiosReleasedForUpdate.subtract(ownDevices)
 		// Its windows close before its data goes, by its number, whatever device they were

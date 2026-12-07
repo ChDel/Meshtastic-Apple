@@ -1388,7 +1388,7 @@ func connectManually(
 }
 
 @MainActor
-func performRadioSwitch(_ device: Device, isSwitchingRadio: Binding<Bool>, accessoryManager: AccessoryManager, router: Router, connectTimeout: Duration? = nil) async {
+func performRadioSwitch(_ device: Device, isSwitchingRadio: Binding<Bool>, accessoryManager: AccessoryManager, router: Router, connectTimeout: Duration? = nil, startedBy start: ConnectStart = .user(radio: nil)) async {
 	isSwitchingRadio.wrappedValue = true
 
 	await switchToDevice(
@@ -1397,6 +1397,7 @@ func performRadioSwitch(_ device: Device, isSwitchingRadio: Binding<Bool>, acces
 		appState: accessoryManager.appState,
 		router: router,
 		connectTimeout: connectTimeout,
+		startedBy: start,
 		onRestoreComplete: {
 			isSwitchingRadio.wrappedValue = false
 		}
@@ -1416,7 +1417,8 @@ extension AccessoryManager {
 	/// `device`, comes back on its own again from now on, also at later launches, whether this
 	/// connect works or not (T472). `connectTimeout` bounds a connect to a radio discovery doesn't
 	/// list, reached by its Bluetooth peripheral id, which CoreBluetooth would otherwise wait for
-	/// indefinitely with the scan paused.
+	/// indefinitely with the scan paused. `radioNum` is the radio whose row's Connect this is: on a
+	/// serial port or manual TCP address another radio that answers isn't connected (T474).
 	func connectPickedRadio(
 		_ device: Device,
 		radioNum: Int64? = nil,
@@ -1432,11 +1434,12 @@ extension AccessoryManager {
 		if let radio = radioNum ?? (RadioDeviceIds.isByAddress(device) ? nil : device.num ?? knownNodeNums[device.id]) {
 			await setRadioRemembered(radio, true)
 		}
+		let start = ConnectStart.user(radio: radioNum)
 		guard connectedRadioCount > 0 || (reconnectsEveryRadio && hasRadioToJoin) else {
 			if PreferredRadio.peripheralId.count > 0 && device.id.uuidString != PreferredRadio.peripheralId {
-				await performRadioSwitch(device, isSwitchingRadio: isSwitchingRadio, accessoryManager: self, router: router, connectTimeout: connectTimeout)
+				await performRadioSwitch(device, isSwitchingRadio: isSwitchingRadio, accessoryManager: self, router: router, connectTimeout: connectTimeout, startedBy: start)
 			} else {
-				try? await connect(to: device, connectTimeout: connectTimeout)
+				try? await connect(to: device, connectTimeout: connectTimeout, startedBy: start)
 			}
 			if let shown = windowRadio.deviceId, shown != device.id, isRadioConnected(device.id) {
 				selectWindowRadio(device.id)
@@ -1444,7 +1447,7 @@ extension AccessoryManager {
 			return
 		}
 		guard canConnectAnotherRadio else { return }
-		try await addRadio(device, connectTimeout: connectTimeout)
+		try await addRadio(device, connectTimeout: connectTimeout, startedBy: start)
 		if activeConnection?.device.id == device.id {
 			// The radio it was to join failed before its turn, and it took the first place
 			// (`addRadio`): shown as a first radio picked is.
@@ -1670,7 +1673,8 @@ func disconnectFirstRadio(accessoryManager: AccessoryManager) async throws {
 /// on `main` (#3139), and its window (W-03). Additional radios stay connected. If `device` is
 /// one of them, it is disconnected first and reconnects as the first radio, and the previous
 /// first radio comes back as an additional one. A radio away stays remembered: a pick or a switch
-/// never turns a radio's reconnect off, only the user's Disconnect does (T472).
+/// never turns a radio's reconnect off, only the user's Disconnect does (T472). `start` is the
+/// user's, for the radio whose row's Connect this is, if it is (T474).
 @MainActor
 func switchToDevice(
 	_ device: Device,
@@ -1679,6 +1683,7 @@ func switchToDevice(
 	keepPreviousRadio: Bool = true,
 	router: Router,
 	connectTimeout: Duration? = nil,
+	startedBy start: ConnectStart = .user(radio: nil),
 	onRestoreComplete: (@MainActor () -> Void)? = nil
 ) async {
 	Logger.transport.info("🔀 Switching the first radio from \(accessoryManager.activeConnection?.device.name ?? "none", privacy: .public) to \(device.name, privacy: .public)")
@@ -1686,9 +1691,16 @@ func switchToDevice(
 	let isAlongside = accessoryManager.additionalRadios[device.id] != nil || accessoryManager.additionalRadioReconnects[device.id] != nil
 
 	// The user's explicit choice is the new preferred radio, recorded up front so an
-	// error-path auto-reconnect retries this radio rather than the previous one.
-	PreferredRadio.peripheralId = device.id.uuidString
-	PreferredRadio.nodeNum = device.num ?? 0
+	// error-path auto-reconnect retries this radio rather than the previous one. Not a serial port
+	// or manual TCP address for a radio's row: another radio may answer there, which isn't connected
+	// and leaves the preferred radio as it was. The connect records it once its radio has answered,
+	// at Step 5, after the MyInfo that would refuse it (T474).
+	if case .user(radio: _?) = start, RadioDeviceIds.isByAddress(device) {
+		Logger.transport.info("🔀 \(device.name, privacy: .public) becomes the preferred radio once its radio answers there")
+	} else {
+		PreferredRadio.peripheralId = device.id.uuidString
+		PreferredRadio.nodeNum = device.num ?? 0
+	}
 
 	// Keeps the disconnect's teardown from re-arming discovery and auto-connect mid-switch.
 	accessoryManager.isSwitchingDevices = true
@@ -1723,7 +1735,7 @@ func switchToDevice(
 	onRestoreComplete?()
 
 	do {
-		try await accessoryManager.connect(to: device, refreshDeviceHardwareFromAPI: true, connectTimeout: connectTimeout)
+		try await accessoryManager.connect(to: device, refreshDeviceHardwareFromAPI: true, connectTimeout: connectTimeout, startedBy: start)
 		Logger.transport.info("🔀 Connected to the new first radio")
 	} catch {
 		Logger.transport.error("🔀 Failed to connect to the new first radio: \(error.localizedDescription, privacy: .public)")
